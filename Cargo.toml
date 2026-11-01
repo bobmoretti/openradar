@@ -1,0 +1,30 @@
+[package]
+name = "orng"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ash = "0.38.0"
+ash-window = "0.13.0"
+env_logger = "0.11.11"
+glam = "0.34.2"
+gpu-allocator = { version = "0.28.0", features = ["vulkan"] }
+log = "0.4.35"
+winit = "0.30.13"
+
+# Release optimizations with debug assertions on, which enables Vulkan validation,
+# the debug messenger and object names. Use: cargo run --profile release-checked
+[profile.release-checked]
+inherits = "release"
+debug-assertions = true
+
+# Make plain `cargo build` / `cargo run` optimized. dev keeps debug-assertions on, so Vulkan
+# validation, the debug messenger and object names stay enabled.
+[profile.dev]
+opt-level = 3
+
+# Cargo's stock unoptimized dev profile, for clean step-through debugging.
+# Use: cargo run --profile debug
+[profile.debug]
+inherits = "dev"
+opt-level = 0
