@@ -1,3 +1,6 @@
 /target
+/.assets
+/assets-local
+/.env
 .stfolder
 .stignore

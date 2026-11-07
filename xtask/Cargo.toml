@@ -1,0 +1,13 @@
+[package]
+name = "xtask"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.104"
+orng-assets = { path = "../crates/orng-assets", features = ["convert"] }
+dotenvy = "0.15.7"
+rusty-s3 = "0.11.0"
+ureq = "3.5.1"
+zip = "9.4.1"
+url = "2.5.8"

@@ -3,6 +3,15 @@ name = "orng"
 version = "0.1.0"
 edition = "2024"
 
+[workspace]
+members = [".", "crates/orng-assets", "xtask"]
+
+[features]
+default = ["dev-assets"]
+# Fetch missing assets and convert textures on demand. Player builds (`cargo xtask dist`) turn
+# this off and load from the bundled assets/ folder next to the executable instead.
+dev-assets = ["dep:orng-assets"]
+
 [dependencies]
 ash = "0.38.0"
 ash-window = "0.13.0"
@@ -10,6 +19,7 @@ env_logger = "0.11.11"
 glam = "0.34.2"
 gpu-allocator = { version = "0.28.0", features = ["vulkan"] }
 log = "0.4.35"
+orng-assets = { path = "crates/orng-assets", features = ["convert"], optional = true }
 winit = "0.30.13"
 
 # Release optimizations with debug assertions on, which enables Vulkan validation,

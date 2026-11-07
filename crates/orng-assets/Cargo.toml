@@ -1,0 +1,21 @@
+[package]
+name = "orng-assets"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+log = "0.4.35"
+serde = { version = "1.0.229", features = ["derive"] }
+sha2 = "0.11.1"
+thiserror = "2.0.21"
+toml = "1.2.1"
+ureq = "3.5.1"
+
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"], optional = true }
+intel_tex_2 = { version = "0.5.0", optional = true }
+ktx2 = { version = "0.5.0", optional = true }
+
+[features]
+# Local BC7/KTX2 texture conversion (intel_tex_2 ships prebuilt x86_64 and aarch64 kernels).
+# Without it, textures can only come from the derived-texture bucket.
+convert = ["dep:intel_tex_2", "dep:image", "dep:ktx2"]

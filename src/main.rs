@@ -1,3 +1,4 @@
+mod assets;
 mod graphics;
 
 use winit::{
@@ -8,8 +9,9 @@ use winit::{
     window::Window,
 };
 
-#[derive(Default)]
 struct App {
+    #[allow(dead_code)] // nothing loads assets yet
+    assets: assets::Assets,
     state: Option<Running>,
 }
 
@@ -60,6 +62,9 @@ fn main() {
 
     let event_loop = EventLoop::new().expect("Failed to create event loop.");
     event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
-    let mut app = App::default();
+    let mut app = App {
+        assets: assets::Assets::init(),
+        state: None,
+    };
     event_loop.run_app(&mut app).unwrap();
 }
