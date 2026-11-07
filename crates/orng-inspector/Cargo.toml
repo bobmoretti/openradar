@@ -1,0 +1,11 @@
+[package]
+name = "orng-inspector"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+orng-acmi = { version = "0.1.0", path = "../orng-acmi" }
+orng-world = { version = "0.1.0", path = "../orng-world" }
+ratatui = "0.30.2"
+rtrb = "0.4.1"
+triple_buffer = "9.0.1"
