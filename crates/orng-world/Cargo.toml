@@ -1,0 +1,17 @@
+[package]
+name = "orng-world"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+flate2 = "1.1.11"
+log = "0.4.35"
+orng-acmi = { path = "../orng-acmi" }
+
+[dev-dependencies]
+criterion = "0.8.2"
+orng-assets = { path = "../orng-assets" }
+
+[[bench]]
+name = "replay"
+harness = false
