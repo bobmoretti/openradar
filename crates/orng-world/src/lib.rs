@@ -7,6 +7,7 @@ pub mod entities;
 mod interner;
 mod kind;
 mod projection;
+pub mod session;
 pub mod source;
 mod world;
 
@@ -14,4 +15,5 @@ pub use entities::{Dirty, Entities, Flight, Handle, Kinematics, LockTargets, Met
 pub use interner::{Interner, Sym};
 pub use kind::Kind;
 pub use projection::Projection;
+pub use session::{Playback, Session, Status, TickStats};
 pub use world::{EventLog, Globals, Stats, World};
