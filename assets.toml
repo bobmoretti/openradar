@@ -5,3 +5,138 @@
 [remote]
 originals = "https://pub-b6ba7daa54e843ebbb1c9929cfe2e50e.r2.dev"
 derived = "https://pub-90e1a7b749174b20bb96ab06e8885bb0.r2.dev"
+
+[[asset]]
+path = "icons/OpenRadarIcon.png"
+sha256 = "6a663658b8148c35e525b02a51e6d3407e3bad7e3b3b8d3483e953f402b33601"
+size = 48450
+
+[[asset]]
+path = "icons/openradar_icon.ico"
+sha256 = "caa9eb42b973052c41ae0450ef96461b4ec098a9b81314031a94ff6f52fe40ea"
+size = 47572
+
+[[asset]]
+path = "maps/Balkans_2_color_38.png"
+sha256 = "32a1e8cd3c033ee5a0b1624cff6d4773c8eb8cb6d3ba6fd4ffb9cc49d6689a5f"
+size = 100380
+texture = true
+
+[[asset]]
+path = "maps/Balkans_4k_Skyvector_38.png"
+sha256 = "c7e74ff4b8c1a3f59afc45432e6dfdeca31009b7be4eea7bfeb6117de28691d7"
+size = 8230916
+texture = true
+
+[[asset]]
+path = "maps/BalticMap.jpg"
+sha256 = "69173e21b7f6fa332ea353103aadde9af9a29972f00ed777060afce7a3feae3d"
+size = 3079876
+texture = true
+
+[[asset]]
+path = "maps/BalticWhite.png"
+sha256 = "eacf366209529e80fc2b965b70594da31cee512050bc94a66b063fb0ff3d28de"
+size = 1961979
+texture = true
+
+[[asset]]
+path = "maps/GeorgiaMap.png"
+sha256 = "fdf11c6dbeee46f8642cb7d6ccb8f0285bebe7f4a48d5b792c11f68055b2505b"
+size = 8984579
+texture = true
+
+[[asset]]
+path = "maps/GeorgiaWhite.png"
+sha256 = "989feb83822fcbd710ad6f97565607b758023eb9703b668487af84d3365a3425"
+size = 483234
+texture = true
+
+[[asset]]
+path = "maps/Gibraltar.png"
+sha256 = "58627ae523ccff3b51b5c279484c38105260f04a8be8780f234aaa8770dc5c6f"
+size = 21584369
+texture = true
+
+[[asset]]
+path = "maps/GibraltarMap.png"
+sha256 = "778f8a316f530c24371a6d23b9244222ae9291dd46f89c06d230742e9655ee6b"
+size = 28499533
+texture = true
+
+[[asset]]
+path = "maps/GibraltarWhite.png"
+sha256 = "ce5f89cacf69ee6c920073e8f5cdf8e211782096aa31cdf9947f6667e6f2b0c4"
+size = 4700481
+texture = true
+
+[[asset]]
+path = "maps/Hellas_2_color_38.png"
+sha256 = "46a50e1a3aa8fd09ee68ea4de405ac8c6e04bb57436d045a90f2723dbdee76d5"
+size = 201454
+texture = true
+
+[[asset]]
+path = "maps/Hellas_4k_Skyvector_38.png"
+sha256 = "4cd62256e8735bca763cc99f461c34c5a634ecb92611a9238e71a87456e442d9"
+size = 6207000
+texture = true
+
+[[asset]]
+path = "maps/ITO_2_color_38.png"
+sha256 = "1c2e6d7df19ebe3a96198e4891bfbe00267b9fa4803ee13b2a4e64d2da820653"
+size = 358728
+texture = true
+
+[[asset]]
+path = "maps/ITO_4k_skyvector_38.png"
+sha256 = "d3f30ba499e04441c0a106079555ba2c412b5c5805a8857e62a6195fe843b478"
+size = 5946560
+texture = true
+
+[[asset]]
+path = "maps/Israel.jpg"
+sha256 = "83ed751f3a4e70dc34afc803f3efe970aeb511eda1dd30f15baac2761409a283"
+size = 1764101
+texture = true
+
+[[asset]]
+path = "maps/KTO_4k_Skyvector_38.png"
+sha256 = "6fe6fe96a6b28d69ee95701216131558c30e18008646afa2928c8a18bc8161bc"
+size = 5763859
+texture = true
+
+[[asset]]
+path = "maps/Korea.jpg"
+sha256 = "4a198c188fa377149b5bb457a2ebaa80124f6185168761d331334cbbceaa67f2"
+size = 1994717
+texture = true
+
+[[asset]]
+path = "maps/Korea_4k_2_color_38.png"
+sha256 = "b96ffc8d2ca7696a6b64d5b5a5e9236ae675ac7f5513d417a14212d960d9fddb"
+size = 189229
+texture = true
+
+[[asset]]
+path = "maps/Korea_Blue_AWACS_Map_8k.png"
+sha256 = "56788aa87b6d9cdd4b8ae8d33402f736f176c2d863f3563d857ce6324bbda2ea"
+size = 19346362
+texture = true
+
+[[asset]]
+path = "maps/MidEast128Map.png"
+sha256 = "6042eb7c3ec194bf58da79ff2eb627677105b2832abc12f61049e18d4200ba33"
+size = 6540878
+texture = true
+
+[[asset]]
+path = "maps/balkans_4k_airbases.png"
+sha256 = "48e71fe636cdc97d8036021da76ee9a7afafdbdf84544d1580b663abcdc4e944"
+size = 6963596
+texture = true
+
+[[asset]]
+path = "test/tacview/2024-09-16_19-09-36_converted.zip.acmi"
+sha256 = "6ab913d9030d61c76563943263f470920099296fec38ad7a3ed5afe89424b8bc"
+size = 39318348
