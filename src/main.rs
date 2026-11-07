@@ -50,9 +50,17 @@ impl ApplicationHandler for App {
                 state.vulkan.resize(size);
             }
             WindowEvent::RedrawRequested => {
-                state.window.request_redraw();
+                if let Err(err) = state.vulkan.render_frame() {
+                    log::error!("Failed to render frame: {err}");
+                }
             }
             _ => (),
+        }
+    }
+
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+        if let Some(state) = &self.state {
+            state.window.request_redraw();
         }
     }
 }

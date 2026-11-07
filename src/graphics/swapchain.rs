@@ -1,6 +1,23 @@
 use ash::{khr, vk};
 
 use super::device::Device;
+use super::image::{self, ImageState};
+
+/// Stage at which the frame's submit waits on the image-acquired semaphore. The first
+/// barrier on a freshly acquired image must use this as its source stage so it chains
+/// onto the semaphore wait; otherwise the layout transition can run before the
+/// presentation engine has released the image.
+pub(super) const ACQUIRE_WAIT_STAGE: vk::PipelineStageFlags2 =
+    vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT;
+
+/// State of an image straight out of `acquire`. Old contents are discarded (the
+/// previous frame's PRESENT layout is treated as UNDEFINED), which is what you want
+/// when the frame overwrites the whole image.
+pub(super) const ACQUIRED: ImageState = ImageState {
+    layout: vk::ImageLayout::UNDEFINED,
+    stage: ACQUIRE_WAIT_STAGE,
+    access: vk::AccessFlags2::NONE,
+};
 
 pub(super) struct Swapchain {
     loader: khr::swapchain::Device,
@@ -10,6 +27,37 @@ pub(super) struct Swapchain {
     pub format: vk::SurfaceFormatKHR,
     pub extent: vk::Extent2D,
     pub present_mode: vk::PresentModeKHR,
+    render_done: Vec<vk::Semaphore>,
+}
+
+/// An acquired swapchain image, valid for one frame. Tracks its own layout so callers
+/// only say where they want it to go next.
+pub(super) struct SwapchainImage {
+    pub index: u32,
+    pub image: vk::Image,
+    pub view: vk::ImageView,
+    pub extent: vk::Extent2D,
+    pub render_done: vk::Semaphore,
+    state: ImageState,
+}
+
+impl SwapchainImage {
+    /// Records a barrier moving the image from its current state to `to`.
+    pub fn transition(&mut self, device: &Device, cmd: vk::CommandBuffer, to: ImageState) {
+        image::transition(
+            device,
+            cmd,
+            self.image,
+            vk::ImageAspectFlags::COLOR,
+            self.state,
+            to,
+        );
+        self.state = to;
+    }
+
+    pub fn state(&self) -> ImageState {
+        self.state
+    }
 }
 
 impl Swapchain {
@@ -61,7 +109,11 @@ impl Swapchain {
         for &view in &self.image_views {
             unsafe { device.raw.destroy_image_view(view, None) };
         }
+        for &sem in &self.render_done {
+            unsafe { device.raw.destroy_semaphore(sem, None) };
+        }
         unsafe { self.loader.destroy_swapchain(self.handle, None) };
+        self.render_done.clear();
         self.image_views.clear();
         self.images.clear();
         self.handle = vk::SwapchainKHR::null();
@@ -152,17 +204,24 @@ impl Swapchain {
                     .image(image)
                     .view_type(vk::ImageViewType::TYPE_2D)
                     .format(format.format)
-                    .subresource_range(vk::ImageSubresourceRange {
-                        aspect_mask: vk::ImageAspectFlags::COLOR,
-                        base_mip_level: 0,
-                        level_count: 1,
-                        base_array_layer: 0,
-                        layer_count: 1,
-                    });
+                    .subresource_range(image::COLOR_RANGE);
                 let view = unsafe { device.raw.create_image_view(&ivci, None) }
                     .expect("Failed to create swapchain image view.");
                 device.set_name(view, &format!("swapchain image view {i}"));
                 view
+            })
+            .collect();
+
+        let render_done = (0..images.len())
+            .map(|ii| {
+                let sem = unsafe {
+                    device
+                        .raw
+                        .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
+                }
+                .expect("Failed to create swapchain semaphore");
+                device.set_name(sem, &format!("Swapchain semaphore {ii}"));
+                sem
             })
             .collect();
 
@@ -174,6 +233,47 @@ impl Swapchain {
             format,
             extent,
             present_mode,
+            render_done,
+        }
+    }
+
+    pub fn acquire(&self, signal: vk::Semaphore) -> Result<Option<SwapchainImage>, vk::Result> {
+        let result = unsafe {
+            self.loader
+                .acquire_next_image(self.handle, u64::MAX, signal, vk::Fence::null())
+        };
+        match result {
+            Ok((index, _suboptimal)) => Ok(Some(SwapchainImage {
+                index,
+                image: self.images[index as usize],
+                view: self.image_views[index as usize],
+                extent: self.extent,
+                render_done: self.render_done[index as usize],
+                state: ACQUIRED,
+            })),
+            Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Returns `Ok(true)` when the swapchain should be recreated before the next frame.
+    pub fn present(&self, queue: vk::Queue, img: SwapchainImage) -> Result<bool, vk::Result> {
+        debug_assert_eq!(
+            img.state.layout,
+            vk::ImageLayout::PRESENT_SRC_KHR,
+            "swapchain image presented without transitioning to ImageState::PRESENT"
+        );
+        let swapchains = [self.handle];
+        let indices = [img.index];
+        let waits = [img.render_done];
+        let present_info = vk::PresentInfoKHR::default()
+            .wait_semaphores(&waits)
+            .swapchains(&swapchains)
+            .image_indices(&indices);
+        match unsafe { self.loader.queue_present(queue, &present_info) } {
+            Ok(suboptimal) => Ok(suboptimal),
+            Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => Ok(true),
+            Err(e) => Err(e),
         }
     }
 }
