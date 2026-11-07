@@ -215,10 +215,15 @@ fn zip_dir(dir: &Path, prefix: &str, exe: &str, dest: &Path) -> Result<()> {
                 continue;
             }
             let rel = path.strip_prefix(dir)?.to_string_lossy().replace('\\', "/");
-            // BC7 is fixed-rate, not entropy coded: flat map textures deflate to a few percent.
+            // Textures are already zstd-supercompressed; deflating them again gains little.
+            let method = if rel.ends_with(".ktx2") {
+                CompressionMethod::Stored
+            } else {
+                CompressionMethod::Deflated
+            };
             let mode = if rel == exe { 0o755 } else { 0o644 };
             let options = SimpleFileOptions::default()
-                .compression_method(CompressionMethod::Deflated)
+                .compression_method(method)
                 .unix_permissions(mode);
             zip.start_file(format!("{prefix}/{rel}"), options)?;
             zip.write_all(&fs::read(&path)?)?;

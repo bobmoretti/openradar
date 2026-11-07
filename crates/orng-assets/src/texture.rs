@@ -1,12 +1,22 @@
 //! Conversion of source images to GPU-ready BC7 KTX2 textures.
+//!
+//! Each mip level is zstd-supercompressed inside the KTX2 (`supercompressionScheme` 2): BC7 is
+//! fixed-rate, and flat radar maps shrink to about a tenth. Loaders inflate each level with zstd
+//! and upload the result as-is.
 
 use crate::sha256_hex;
 
 /// Bump when the conversion output changes for the same input (filtering, padding, layout...).
-pub const CONVERTER_VERSION: u32 = 1;
+pub const CONVERTER_VERSION: u32 = 2;
 /// Keep in step with the intel_tex_2 version in Cargo.toml: a new encoder means new output.
 pub const ENCODER: &str = "intel_tex_2 0.5.0";
-pub const SETTINGS: &str = "BC7_SRGB_BLOCK, basic quality, triangle-filtered mips, edge-padded";
+pub const SETTINGS: &str =
+    "BC7_SRGB_BLOCK, basic quality, triangle-filtered mips, edge-padded, zstd 19 per level";
+
+/// Measured on the 8k Korea map: level 19 is ~8% smaller than 15 and decompresses just as fast;
+/// the extra encode time is paid once per source (and usually by CI).
+#[cfg(feature = "convert")]
+const ZSTD_LEVEL: i32 = 19;
 
 pub(crate) const KTX2_MAGIC: [u8; 12] = [
     0xAB, b'K', b'T', b'X', b' ', b'2', b'0', 0xBB, b'\r', b'\n', 0x1A, b'\n',
@@ -51,7 +61,25 @@ pub fn convert(image_bytes: &[u8]) -> Result<Vec<u8>, String> {
         }
         level = imageops::resize(&level, (w / 2).max(1), (h / 2).max(1), FilterType::Triangle);
     }
-    Ok(write_ktx2(width, height, &levels))
+    let compressed = levels
+        .iter()
+        .map(|l| zstd_compress(l))
+        .collect::<std::io::Result<Vec<_>>>()
+        .map_err(|e| format!("zstd: {e}"))?;
+    Ok(write_ktx2(width, height, &levels, &compressed))
+}
+
+#[cfg(feature = "convert")]
+fn zstd_compress(data: &[u8]) -> std::io::Result<Vec<u8>> {
+    use std::io::Write;
+
+    let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), ZSTD_LEVEL)?;
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    encoder.multithread(threads as u32)?;
+    encoder.include_contentsize(true)?;
+    encoder.set_pledged_src_size(Some(data.len() as u64))?;
+    encoder.write_all(data)?;
+    encoder.finish()
 }
 
 /// BC7-encodes one level, padding it to whole 4x4 blocks by repeating the edge texels and
@@ -93,24 +121,25 @@ fn encode_level(img: &image::RgbaImage, settings: &intel_tex_2::bc7::EncodeSetti
     out
 }
 
-/// Lays out a KTX2 file: header, level index, DFD, then level data smallest-first as the spec
-/// recommends, each level aligned to the 16-byte block size.
+/// Lays out a zstd-supercompressed KTX2 file: header, level index, DFD, then the compressed
+/// levels smallest-first as the spec recommends. Supercompressed levels need no alignment, and
+/// the DFD's bytesPlane0 is 0 because compressed data has no fixed block size.
 #[cfg(feature = "convert")]
-fn write_ktx2(width: u32, height: u32, levels: &[Vec<u8>]) -> Vec<u8> {
-    use ktx2::{Format, Header, Index, LevelIndex, dfd};
+fn write_ktx2(width: u32, height: u32, levels: &[Vec<u8>], compressed: &[Vec<u8>]) -> Vec<u8> {
+    use ktx2::{Format, Header, Index, LevelIndex, SupercompressionScheme, dfd};
 
     let format = Format::BC7_SRGB_BLOCK;
-    let (basic, type_size) = dfd::Basic::from_format(format).expect("BC7 has a DFD");
+    let (mut basic, type_size) = dfd::Basic::from_format(format).expect("BC7 has a DFD");
+    basic.bytes_planes = [0; 8];
     let dfd_block = dfd::Block::Basic(basic);
     let dfd_offset = Header::LENGTH + levels.len() * LevelIndex::LENGTH;
     let dfd_length = 4 + dfd_block.serialized_length();
 
-    let align = |n: usize| n.div_ceil(16) * 16;
     let mut offsets = vec![0; levels.len()];
     let mut end = dfd_offset + dfd_length;
-    for (i, level) in levels.iter().enumerate().rev() {
-        offsets[i] = align(end);
-        end = offsets[i] + level.len();
+    for (i, level) in compressed.iter().enumerate().rev() {
+        offsets[i] = end;
+        end += level.len();
     }
 
     let mut out = vec![0u8; end];
@@ -123,7 +152,7 @@ fn write_ktx2(width: u32, height: u32, levels: &[Vec<u8>]) -> Vec<u8> {
         layer_count: 0,
         face_count: 1,
         level_count: levels.len() as u32,
-        supercompression_scheme: None,
+        supercompression_scheme: Some(SupercompressionScheme::Zstandard),
         index: Index {
             dfd_byte_offset: dfd_offset as u32,
             dfd_byte_length: dfd_length as u32,
@@ -134,15 +163,15 @@ fn write_ktx2(width: u32, height: u32, levels: &[Vec<u8>]) -> Vec<u8> {
         },
     };
     out[..Header::LENGTH].copy_from_slice(&header.as_bytes());
-    for (i, level) in levels.iter().enumerate() {
+    for (i, (raw, packed)) in levels.iter().zip(compressed).enumerate() {
         let entry = LevelIndex {
             byte_offset: offsets[i] as u64,
-            byte_length: level.len() as u64,
-            uncompressed_byte_length: level.len() as u64,
+            byte_length: packed.len() as u64,
+            uncompressed_byte_length: raw.len() as u64,
         };
         out[Header::LENGTH + i * LevelIndex::LENGTH..][..LevelIndex::LENGTH]
             .copy_from_slice(&entry.as_bytes());
-        out[offsets[i]..][..level.len()].copy_from_slice(level);
+        out[offsets[i]..][..packed.len()].copy_from_slice(packed);
     }
     out[dfd_offset..][..4].copy_from_slice(&(dfd_length as u32).to_le_bytes());
     dfd_block.to_bytes(&mut out[dfd_offset + 4..dfd_offset + dfd_length]);
@@ -174,10 +203,21 @@ mod tests {
         let reader = ktx2::Reader::new(bytes.as_slice()).expect("valid KTX2");
         let header = reader.header();
         assert_eq!(header.format, Some(ktx2::Format::BC7_SRGB_BLOCK));
+        assert_eq!(
+            header.supercompression_scheme,
+            Some(ktx2::SupercompressionScheme::Zstandard)
+        );
         assert_eq!((header.pixel_width, header.pixel_height), (37, 21));
         // 37x21 -> 18x10 -> 9x5 -> 4x2 -> 2x1 -> 1x1
         assert_eq!(header.level_count, 6);
-        let sizes: Vec<usize> = reader.levels().map(|l| l.data.len()).collect();
+        let sizes: Vec<usize> = reader
+            .levels()
+            .map(|l| {
+                let raw = zstd::decode_all(l.data).expect("level inflates");
+                assert_eq!(raw.len() as u64, l.uncompressed_byte_length);
+                raw.len()
+            })
+            .collect();
         // Blocks per level, padded to 4x4: 10x6, 5x3, 3x2, 1x1, 1x1, 1x1.
         assert_eq!(sizes, [960, 240, 96, 16, 16, 16]);
     }

@@ -14,8 +14,9 @@ ureq = "3.5.1"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"], optional = true }
 intel_tex_2 = { version = "0.5.0", optional = true }
 ktx2 = { version = "0.5.0", optional = true }
+zstd = { version = "0.14.3", features = ["zstdmt"], optional = true }
 
 [features]
 # Local BC7/KTX2 texture conversion (intel_tex_2 ships prebuilt x86_64 and aarch64 kernels).
 # Without it, textures can only come from the derived-texture bucket.
-convert = ["dep:intel_tex_2", "dep:image", "dep:ktx2"]
+convert = ["dep:intel_tex_2", "dep:image", "dep:ktx2", "dep:zstd"]
