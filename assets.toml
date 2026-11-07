@@ -3,5 +3,5 @@
 # Paths under test/ are test fixtures and aren't bundled by `cargo xtask dist`.
 
 [remote]
-originals = ""
-derived = ""
+originals = "https://pub-b6ba7daa54e843ebbb1c9929cfe2e50e.r2.dev"
+derived = "https://pub-90e1a7b749174b20bb96ab06e8885bb0.r2.dev"
