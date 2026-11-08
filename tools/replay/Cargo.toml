@@ -4,5 +4,6 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+orng-assets = { version = "0.1.0", path = "../../crates/orng-assets" }
 orng-inspector = { version = "0.1.0", path = "../../crates/orng-inspector" }
 orng-world = { version = "0.1.0", path = "../../crates/orng-world" }
