@@ -1,0 +1,534 @@
+//! Background texture loading. A worker thread reads and inflates files straight into staging
+//! buffers; the owning thread records the copies, submits them on the graphics queue and tracks
+//! completion with a timeline semaphore.
+
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread::JoinHandle;
+use std::time::Instant;
+
+use ash::vk;
+use gpu_allocator::MemoryLocation;
+use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, AllocationScheme, Allocator};
+
+use super::ktx::{self, Layout};
+use super::{Texture, TextureError, TextureHandle};
+use crate::graphics::NUM_FRAMES_IN_FLIGHT;
+use crate::graphics::device::Device;
+use crate::graphics::image::{self, ImageState};
+
+pub(in crate::graphics) struct Textures {
+    slots: Vec<Slot>,
+    free_slots: Vec<u32>,
+    jobs: Option<Sender<Job>>,
+    done: Receiver<Done>,
+    worker: Option<JoinHandle<()>>,
+    pool: vk::CommandPool,
+    timeline: vk::Semaphore,
+    last_signal: u64,
+    uploads: Vec<Upload>,
+    /// Unloaded textures and the frame number at which they were unloaded.
+    retired: Vec<(Texture, u32)>,
+}
+
+struct Slot {
+    generation: u32,
+    name: String,
+    state: State,
+}
+
+enum State {
+    Free,
+    Loading { started: Instant },
+    Ready(Texture),
+    Failed,
+}
+
+struct Staging {
+    buffer: vk::Buffer,
+    allocation: Allocation,
+}
+
+struct Job {
+    handle: TextureHandle,
+    path: PathBuf,
+    layout: Layout,
+    staging: Staging,
+}
+
+struct Done {
+    job: Job,
+    result: Result<(), TextureError>,
+}
+
+struct Upload {
+    handle: TextureHandle,
+    signal: u64,
+    cmd: vk::CommandBuffer,
+    staging: Staging,
+    image: vk::Image,
+    allocation: Allocation,
+    extent: vk::Extent2D,
+    mip_levels: u32,
+}
+
+impl Textures {
+    pub fn new(device: &Device) -> Self {
+        let pool_ci = vk::CommandPoolCreateInfo::default()
+            .queue_family_index(device.queue_family)
+            .flags(vk::CommandPoolCreateFlags::TRANSIENT);
+        let pool = unsafe { device.raw.create_command_pool(&pool_ci, None) }
+            .expect("Failed to create texture upload command pool.");
+        device.set_name(pool, "texture upload command pool");
+
+        let mut type_ci = vk::SemaphoreTypeCreateInfo::default()
+            .semaphore_type(vk::SemaphoreType::TIMELINE)
+            .initial_value(0);
+        let semaphore_ci = vk::SemaphoreCreateInfo::default().push_next(&mut type_ci);
+        let timeline = unsafe { device.raw.create_semaphore(&semaphore_ci, None) }
+            .expect("Failed to create texture upload semaphore.");
+        device.set_name(timeline, "texture upload timeline");
+
+        let (jobs, job_rx) = mpsc::channel();
+        let (done_tx, done) = mpsc::channel();
+        let worker = std::thread::Builder::new()
+            .name("texture loader".into())
+            .spawn(move || run_worker(job_rx, done_tx))
+            .expect("Failed to spawn texture loader thread.");
+
+        Self {
+            slots: Vec::new(),
+            free_slots: Vec::new(),
+            jobs: Some(jobs),
+            done,
+            worker: Some(worker),
+            pool,
+            timeline,
+            last_signal: 0,
+            uploads: Vec::new(),
+            retired: Vec::new(),
+        }
+    }
+
+    /// Starts loading a KTX2 texture. The handle resolves once the upload has finished; if the
+    /// file is missing or invalid it never does, and the reason is logged.
+    pub fn load(
+        &mut self,
+        device: &Device,
+        allocator: &mut Allocator,
+        path: &Path,
+        name: &str,
+    ) -> TextureHandle {
+        let started = Instant::now();
+        let handle = self.alloc_slot(name, State::Loading { started });
+        let layout = File::open(path)
+            .map_err(TextureError::from)
+            .and_then(|mut file| ktx::read_layout(&mut file));
+        match layout {
+            Ok(layout) => {
+                let staging = Staging::new(
+                    device,
+                    allocator,
+                    layout.staging_size,
+                    &format!("{name} staging"),
+                );
+                let job = Job {
+                    handle,
+                    path: path.to_owned(),
+                    layout,
+                    staging,
+                };
+                self.jobs
+                    .as_ref()
+                    .and_then(|jobs| jobs.send(job).ok())
+                    .expect("Texture loader thread has exited.");
+            }
+            Err(err) => self.fail(handle, err),
+        }
+        handle
+    }
+
+    pub fn get(&self, handle: TextureHandle) -> Option<&Texture> {
+        match &self.slots.get(handle.index as usize)? {
+            Slot {
+                generation,
+                state: State::Ready(texture),
+                ..
+            } if *generation == handle.generation => Some(texture),
+            _ => None,
+        }
+    }
+
+    /// Releases a texture. `frame` is the number of the next frame to be submitted; the GPU
+    /// resources are destroyed once every earlier frame has finished.
+    pub fn unload(&mut self, handle: TextureHandle, frame: u32) {
+        if !self.is_current(handle) {
+            return;
+        }
+        let slot = &mut self.slots[handle.index as usize];
+        if let State::Ready(texture) = std::mem::replace(&mut slot.state, State::Free) {
+            self.retired.push((texture, frame));
+        }
+        slot.generation = slot.generation.wrapping_add(1);
+        self.free_slots.push(handle.index);
+    }
+
+    /// Submits uploads for textures the worker has finished decoding and makes finished uploads
+    /// available. Call once per tick, whether or not a frame is rendered.
+    pub fn update(&mut self, device: &Device, allocator: &mut Allocator) {
+        while let Ok(Done { job, result }) = self.done.try_recv() {
+            if !self.is_current(job.handle) {
+                unsafe { job.staging.free(device, allocator) };
+                continue;
+            }
+            match result {
+                Ok(()) => self.submit_upload(device, allocator, job),
+                Err(err) => {
+                    unsafe { job.staging.free(device, allocator) };
+                    self.fail(job.handle, err);
+                }
+            }
+        }
+
+        if self.uploads.is_empty() {
+            return;
+        }
+        let completed = unsafe { device.raw.get_semaphore_counter_value(self.timeline) }
+            .expect("Failed to read texture upload semaphore.");
+        let (finished, pending) = std::mem::take(&mut self.uploads)
+            .into_iter()
+            .partition(|upload| upload.signal <= completed);
+        self.uploads = pending;
+        for upload in finished {
+            self.finish_upload(device, allocator, upload);
+        }
+    }
+
+    /// Destroys unloaded textures that no frame can still be using. `completed_frame` is a frame
+    /// number whose fence has been waited on.
+    pub fn retire(&mut self, device: &Device, allocator: &mut Allocator, completed_frame: u32) {
+        let mut i = 0;
+        while i < self.retired.len() {
+            if completed_frame.wrapping_sub(self.retired[i].1) >= NUM_FRAMES_IN_FLIGHT as u32 {
+                let (texture, _) = self.retired.swap_remove(i);
+                unsafe { texture.destroy(device, allocator) };
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    /// Stops the worker and destroys every texture and upload resource.
+    ///
+    /// # Safety
+    /// The GPU must be idle.
+    pub unsafe fn destroy(&mut self, device: &Device, allocator: &mut Allocator) {
+        self.jobs = None;
+        if let Some(worker) = self.worker.take()
+            && worker.join().is_err()
+        {
+            log::error!("Texture loader thread panicked.");
+        }
+        unsafe {
+            while let Ok(done) = self.done.try_recv() {
+                done.job.staging.free(device, allocator);
+            }
+            for upload in self.uploads.drain(..) {
+                upload.staging.free(device, allocator);
+                device.raw.destroy_image(upload.image, None);
+                allocator
+                    .free(upload.allocation)
+                    .expect("Failed to free texture memory.");
+            }
+            for slot in &mut self.slots {
+                if let State::Ready(texture) = std::mem::replace(&mut slot.state, State::Free) {
+                    texture.destroy(device, allocator);
+                }
+            }
+            for (texture, _) in self.retired.drain(..) {
+                texture.destroy(device, allocator);
+            }
+            // Destroying the pool frees any upload command buffers too.
+            device.raw.destroy_command_pool(self.pool, None);
+            device.raw.destroy_semaphore(self.timeline, None);
+        }
+    }
+
+    fn alloc_slot(&mut self, name: &str, state: State) -> TextureHandle {
+        let index = self.free_slots.pop().unwrap_or_else(|| {
+            self.slots.push(Slot {
+                generation: 0,
+                name: String::new(),
+                state: State::Free,
+            });
+            self.slots.len() as u32 - 1
+        });
+        let slot = &mut self.slots[index as usize];
+        slot.name = name.to_owned();
+        slot.state = state;
+        TextureHandle {
+            index,
+            generation: slot.generation,
+        }
+    }
+
+    fn is_current(&self, handle: TextureHandle) -> bool {
+        self.slots
+            .get(handle.index as usize)
+            .is_some_and(|slot| slot.generation == handle.generation)
+    }
+
+    fn fail(&mut self, handle: TextureHandle, err: TextureError) {
+        let slot = &mut self.slots[handle.index as usize];
+        log::warn!("Failed to load texture {}: {err}", slot.name);
+        slot.state = State::Failed;
+    }
+
+    fn submit_upload(&mut self, device: &Device, allocator: &mut Allocator, job: Job) {
+        let Job {
+            handle,
+            layout,
+            staging,
+            ..
+        } = job;
+        let name = self.slots[handle.index as usize].name.clone();
+        let mip_levels = layout.levels.len() as u32;
+
+        let image_ci = vk::ImageCreateInfo::default()
+            .image_type(vk::ImageType::TYPE_2D)
+            .format(ktx::FORMAT)
+            .extent(vk::Extent3D {
+                width: layout.extent.width,
+                height: layout.extent.height,
+                depth: 1,
+            })
+            .mip_levels(mip_levels)
+            .array_layers(1)
+            .samples(vk::SampleCountFlags::TYPE_1)
+            .tiling(vk::ImageTiling::OPTIMAL)
+            .usage(vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED)
+            .sharing_mode(vk::SharingMode::EXCLUSIVE)
+            .initial_layout(vk::ImageLayout::UNDEFINED);
+        let image = unsafe { device.raw.create_image(&image_ci, None) }
+            .expect("Failed to create texture image.");
+        let requirements = unsafe { device.raw.get_image_memory_requirements(image) };
+        let allocation = allocator
+            .allocate(&AllocationCreateDesc {
+                name: &name,
+                requirements,
+                location: MemoryLocation::GpuOnly,
+                linear: false,
+                allocation_scheme: AllocationScheme::GpuAllocatorManaged,
+            })
+            .expect("Failed to allocate texture memory.");
+        unsafe {
+            device
+                .raw
+                .bind_image_memory(image, allocation.memory(), allocation.offset())
+        }
+        .expect("Failed to bind texture memory.");
+        device.set_name(image, &name);
+
+        let cmd_ai = vk::CommandBufferAllocateInfo::default()
+            .command_pool(self.pool)
+            .command_buffer_count(1);
+        let cmd = unsafe { device.raw.allocate_command_buffers(&cmd_ai) }
+            .expect("Failed to allocate texture upload command buffer.")[0];
+        device.set_name(cmd, &format!("{name} upload"));
+
+        let begin_info = vk::CommandBufferBeginInfo::default()
+            .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+        unsafe { device.raw.begin_command_buffer(cmd, &begin_info) }
+            .expect("Failed to begin texture upload command buffer.");
+        let color = vk::ImageAspectFlags::COLOR;
+        image::transition(
+            device,
+            cmd,
+            image,
+            color,
+            ImageState::UNDEFINED,
+            ImageState::TRANSFER_DST,
+        );
+        let regions: Vec<vk::BufferImageCopy> = layout
+            .levels
+            .iter()
+            .enumerate()
+            .map(|(mip, level)| {
+                vk::BufferImageCopy::default()
+                    .buffer_offset(level.staging_offset)
+                    .image_subresource(vk::ImageSubresourceLayers {
+                        aspect_mask: color,
+                        mip_level: mip as u32,
+                        base_array_layer: 0,
+                        layer_count: 1,
+                    })
+                    .image_extent(vk::Extent3D {
+                        width: level.extent.width,
+                        height: level.extent.height,
+                        depth: 1,
+                    })
+            })
+            .collect();
+        unsafe {
+            device.raw.cmd_copy_buffer_to_image(
+                cmd,
+                staging.buffer,
+                image,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                &regions,
+            )
+        };
+        image::transition(
+            device,
+            cmd,
+            image,
+            color,
+            ImageState::TRANSFER_DST,
+            ImageState::SHADER_READ,
+        );
+        unsafe { device.raw.end_command_buffer(cmd) }
+            .expect("Failed to end texture upload command buffer.");
+
+        self.last_signal += 1;
+        let cmd_info = [vk::CommandBufferSubmitInfo::default().command_buffer(cmd)];
+        let signal_info = [vk::SemaphoreSubmitInfo::default()
+            .semaphore(self.timeline)
+            .value(self.last_signal)
+            .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
+        let submit_info = vk::SubmitInfo2::default()
+            .command_buffer_infos(&cmd_info)
+            .signal_semaphore_infos(&signal_info);
+        unsafe {
+            device
+                .raw
+                .queue_submit2(device.queue, &[submit_info], vk::Fence::null())
+        }
+        .expect("Failed to submit texture upload.");
+
+        self.uploads.push(Upload {
+            handle,
+            signal: self.last_signal,
+            cmd,
+            staging,
+            image,
+            allocation,
+            extent: layout.extent,
+            mip_levels,
+        });
+    }
+
+    fn finish_upload(&mut self, device: &Device, allocator: &mut Allocator, upload: Upload) {
+        unsafe {
+            device.raw.free_command_buffers(self.pool, &[upload.cmd]);
+            upload.staging.free(device, allocator);
+        }
+
+        let slot = &mut self.slots[upload.handle.index as usize];
+        let started = match slot.state {
+            State::Loading { started } if slot.generation == upload.handle.generation => started,
+            _ => {
+                unsafe { device.raw.destroy_image(upload.image, None) };
+                allocator
+                    .free(upload.allocation)
+                    .expect("Failed to free texture memory.");
+                return;
+            }
+        };
+
+        let view_ci = vk::ImageViewCreateInfo::default()
+            .image(upload.image)
+            .view_type(vk::ImageViewType::TYPE_2D)
+            .format(ktx::FORMAT)
+            .subresource_range(vk::ImageSubresourceRange {
+                aspect_mask: vk::ImageAspectFlags::COLOR,
+                base_mip_level: 0,
+                level_count: upload.mip_levels,
+                base_array_layer: 0,
+                layer_count: 1,
+            });
+        let view = unsafe { device.raw.create_image_view(&view_ci, None) }
+            .expect("Failed to create texture image view.");
+        device.set_name(view, &format!("{} view", slot.name));
+
+        log::info!(
+            "Loaded texture {} ({}x{}, {} mips) in {:.0?}",
+            slot.name,
+            upload.extent.width,
+            upload.extent.height,
+            upload.mip_levels,
+            started.elapsed()
+        );
+        slot.state = State::Ready(Texture {
+            image: upload.image,
+            view,
+            extent: upload.extent,
+            mip_levels: upload.mip_levels,
+            allocation: upload.allocation,
+        });
+    }
+}
+
+impl Staging {
+    fn new(device: &Device, allocator: &mut Allocator, size: u64, name: &str) -> Self {
+        let buffer_ci = vk::BufferCreateInfo::default()
+            .size(size)
+            .usage(vk::BufferUsageFlags::TRANSFER_SRC)
+            .sharing_mode(vk::SharingMode::EXCLUSIVE);
+        let buffer = unsafe { device.raw.create_buffer(&buffer_ci, None) }
+            .expect("Failed to create staging buffer.");
+        let requirements = unsafe { device.raw.get_buffer_memory_requirements(buffer) };
+        let allocation = allocator
+            .allocate(&AllocationCreateDesc {
+                name,
+                requirements,
+                location: MemoryLocation::CpuToGpu,
+                linear: true,
+                allocation_scheme: AllocationScheme::GpuAllocatorManaged,
+            })
+            .expect("Failed to allocate staging memory.");
+        unsafe {
+            device
+                .raw
+                .bind_buffer_memory(buffer, allocation.memory(), allocation.offset())
+        }
+        .expect("Failed to bind staging memory.");
+        device.set_name(buffer, name);
+        Self { buffer, allocation }
+    }
+
+    /// # Safety
+    /// The GPU must no longer be using the buffer.
+    unsafe fn free(self, device: &Device, allocator: &mut Allocator) {
+        unsafe { device.raw.destroy_buffer(self.buffer, None) };
+        allocator
+            .free(self.allocation)
+            .expect("Failed to free staging memory.");
+    }
+}
+
+fn run_worker(jobs: Receiver<Job>, done: Sender<Done>) {
+    let mut decompressor =
+        zstd::bulk::Decompressor::new().expect("Failed to create zstd decompressor.");
+    for mut job in jobs {
+        let result = decode(&mut decompressor, &mut job);
+        if done.send(Done { job, result }).is_err() {
+            return;
+        }
+    }
+}
+
+/// Inflates into system memory first: zstd reads back its own output, and staging memory is
+/// usually write-combined, where CPU reads are very slow.
+fn decode(decompressor: &mut zstd::bulk::Decompressor, job: &mut Job) -> Result<(), TextureError> {
+    let file = std::fs::read(&job.path)?;
+    let mut inflated = vec![0u8; job.layout.staging_size as usize];
+    ktx::inflate_into(decompressor, &file, &job.layout, &mut inflated)?;
+    let staging = job
+        .staging
+        .allocation
+        .mapped_slice_mut()
+        .expect("Staging memory is host-visible.");
+    staging[..inflated.len()].copy_from_slice(&inflated);
+    Ok(())
+}

@@ -37,8 +37,23 @@ impl Device {
 
         let device_extensions = [khr::swapchain::NAME.as_ptr()];
 
-        let vk10 = vk::PhysicalDeviceFeatures::default().sampler_anisotropy(true);
+        let bc7 = unsafe {
+            instance
+                .raw
+                .get_physical_device_format_properties(gpu, vk::Format::BC7_SRGB_BLOCK)
+        };
+        assert!(
+            bc7.optimal_tiling_features.contains(
+                vk::FormatFeatureFlags::SAMPLED_IMAGE | vk::FormatFeatureFlags::TRANSFER_DST
+            ),
+            "GPU does not support BC7 textures."
+        );
+
+        let vk10 = vk::PhysicalDeviceFeatures::default()
+            .sampler_anisotropy(true)
+            .texture_compression_bc(true);
         let mut vk12 = vk::PhysicalDeviceVulkan12Features::default()
+            .timeline_semaphore(true)
             .descriptor_indexing(true)
             .shader_sampled_image_array_non_uniform_indexing(true)
             .descriptor_binding_variable_descriptor_count(true)

@@ -3,14 +3,16 @@ mod graphics;
 
 use winit::{
     application::ApplicationHandler,
-    event::WindowEvent,
+    event::{ElementState, WindowEvent},
     event_loop::{ActiveEventLoop, EventLoop},
+    keyboard::{KeyCode, PhysicalKey},
     raw_window_handle::{HasDisplayHandle, HasWindowHandle},
     window::Window,
 };
 
+const MAP: &str = "maps/Korea_Blue_AWACS_Map_8k.png";
+
 struct App {
-    #[allow(dead_code)] // nothing loads assets yet
     assets: assets::Assets,
     state: Option<Running>,
 }
@@ -19,6 +21,7 @@ struct Running {
     // order matters here, as the VulkanCore instance can't be dropped after the window
     vulkan: graphics::VulkanCore,
     window: Window,
+    map: Option<graphics::TextureHandle>,
 }
 
 impl ApplicationHandler for App {
@@ -26,12 +29,17 @@ impl ApplicationHandler for App {
         let window = event_loop
             .create_window(Window::default_attributes())
             .unwrap();
-        let vulkan = graphics::VulkanCore::new(
+        let mut vulkan = graphics::VulkanCore::new(
             window.window_handle().unwrap(),
             window.display_handle().unwrap(),
             window.inner_size(),
         );
-        self.state = Some(Running { vulkan, window });
+        let map = Some(vulkan.load_texture(&self.assets.texture(MAP), MAP));
+        self.state = Some(Running {
+            vulkan,
+            window,
+            map,
+        });
     }
 
     fn window_event(
@@ -45,6 +53,22 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => {
                 log::info!("Close button pressed; stopping");
                 event_loop.exit()
+            }
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == ElementState::Pressed
+                    && !event.repeat
+                    && event.physical_key == PhysicalKey::Code(KeyCode::KeyT) =>
+            {
+                match state.map.take() {
+                    Some(map) => {
+                        let resident = state.vulkan.texture(map).is_some();
+                        log::info!("Unloading {MAP} (resident: {resident})");
+                        state.vulkan.unload_texture(map);
+                    }
+                    None => {
+                        state.map = Some(state.vulkan.load_texture(&self.assets.texture(MAP), MAP))
+                    }
+                }
             }
             WindowEvent::Resized(size) => {
                 state.vulkan.resize(size);

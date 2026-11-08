@@ -2336,9 +2336,13 @@ dependencies = [
  "env_logger",
  "glam",
  "gpu-allocator",
+ "image",
+ "ktx2",
  "log",
  "orng-assets",
+ "thiserror 2.0.21",
  "winit",
+ "zstd",
 ]
 
 [[package]]

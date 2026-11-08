@@ -18,9 +18,16 @@ ash-window = "0.13.0"
 env_logger = "0.11.11"
 glam = "0.34.2"
 gpu-allocator = { version = "0.28.0", features = ["vulkan"] }
+ktx2 = "0.5.0"
 log = "0.4.35"
 orng-assets = { path = "crates/orng-assets", features = ["convert"], optional = true }
+thiserror = "2.0.21"
 winit = "0.30.13"
+zstd = "0.14.3"
+
+[dev-dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+orng-assets = { path = "crates/orng-assets", features = ["convert"] }
 
 # Release optimizations with debug assertions on, which enables Vulkan validation,
 # the debug messenger and object names. Use: cargo run --profile release-checked

@@ -1,4 +1,5 @@
 use std::mem::ManuallyDrop;
+use std::path::Path;
 use std::time::Instant;
 
 use ash::{khr, vk};
@@ -11,12 +12,15 @@ mod frame;
 mod image;
 mod instance;
 mod swapchain;
+mod texture;
 mod timing;
 
 use device::Device;
 use instance::Instance;
 use image::ImageState;
 use swapchain::Swapchain;
+use texture::Textures;
+pub use texture::{Texture, TextureHandle};
 use timing::FrameTimings;
 
 use crate::graphics::frame::Frame;
@@ -33,6 +37,7 @@ pub(super) struct VulkanCore {
     swapchain: Swapchain,
     frames: [frame::Frame; NUM_FRAMES_IN_FLIGHT],
     frame_count: u32,
+    textures: Textures,
     /// Latest window size from winit; the swapchain is rebuilt to match it lazily.
     window_extent: vk::Extent2D,
     /// Set by resize / SUBOPTIMAL / OUT_OF_DATE; consumed at the start of the next frame.
@@ -84,6 +89,7 @@ impl VulkanCore {
 
         let frames: [frame::Frame; NUM_FRAMES_IN_FLIGHT] =
             std::array::from_fn(|idx| Frame::new(idx as u32, &device));
+        let textures = Textures::new(&device);
 
         VulkanCore {
             instance,
@@ -94,6 +100,7 @@ impl VulkanCore {
             swapchain,
             frames,
             frame_count: 0,
+            textures,
             window_extent,
             swapchain_dirty: false,
             timings: FrameTimings::new(),
@@ -131,7 +138,24 @@ impl VulkanCore {
         );
     }
 
+    /// Starts loading a KTX2 texture in the background; see [`VulkanCore::texture`].
+    pub fn load_texture(&mut self, path: &Path, name: &str) -> TextureHandle {
+        self.textures
+            .load(&self.device, &mut self.allocator, path, name)
+    }
+
+    /// The texture, once it has finished loading.
+    pub fn texture(&self, handle: TextureHandle) -> Option<&Texture> {
+        self.textures.get(handle)
+    }
+
+    pub fn unload_texture(&mut self, handle: TextureHandle) {
+        self.textures.unload(handle, self.frame_count);
+    }
+
     pub fn render_frame(&mut self) -> Result<(), vk::Result> {
+        self.textures.update(&self.device, &mut self.allocator);
+
         // A zero-sized swapchain is invalid; skip rendering until the window is restored.
         if self.is_minimized() {
             return Ok(());
@@ -143,6 +167,8 @@ impl VulkanCore {
         let t0 = Instant::now();
         let frame = &self.frames[self.frame_count as usize % NUM_FRAMES_IN_FLIGHT];
         frame.wait(&self.device)?;
+        self.textures
+            .retire(&self.device, &mut self.allocator, self.frame_count);
         let t_wait = Instant::now();
         let acquired = self.swapchain.acquire(frame.image_acq_sem)?;
         let t_acq = Instant::now();
@@ -184,9 +210,11 @@ impl VulkanCore {
 
 impl Drop for VulkanCore {
     fn drop(&mut self) {
-        // Reverse creation order: frames -> swapchain -> allocator -> device -> surface -> instance.
+        // Reverse creation order: textures -> frames -> swapchain -> allocator -> device ->
+        // surface -> instance.
         unsafe {
             let _ = self.device.raw.device_wait_idle();
+            self.textures.destroy(&self.device, &mut self.allocator);
             for frame in &mut self.frames {
                 frame.destroy(&self.device);
             }
