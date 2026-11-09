@@ -7,17 +7,22 @@ use gpu_allocator::vulkan::{Allocator, AllocatorCreateDesc};
 use winit::dpi::PhysicalSize;
 use winit::raw_window_handle::{DisplayHandle, WindowHandle};
 
+mod bindless;
 mod device;
 mod frame;
 mod image;
 mod instance;
+mod map_pipeline;
 mod swapchain;
 mod texture;
 mod timing;
 
+use bindless::Bindless;
 use device::Device;
-use instance::Instance;
 use image::ImageState;
+use instance::Instance;
+use map_pipeline::MapPipeline;
+pub use map_pipeline::Quad;
 use swapchain::Swapchain;
 use texture::Textures;
 pub use texture::{Texture, TextureHandle};
@@ -26,6 +31,15 @@ use timing::FrameTimings;
 use crate::graphics::frame::Frame;
 
 const NUM_FRAMES_IN_FLIGHT: usize = 2;
+
+const CLEAR_COLOR: [f32; 4] = [0.05, 0.05, 0.08, 1.0];
+
+/// What to draw in a frame.
+#[derive(Default)]
+pub struct FrameView {
+    /// The theater map texture and where it goes on screen.
+    pub map: Option<(TextureHandle, Quad)>,
+}
 
 pub(super) struct VulkanCore {
     instance: Instance,
@@ -38,6 +52,8 @@ pub(super) struct VulkanCore {
     frames: [frame::Frame; NUM_FRAMES_IN_FLIGHT],
     frame_count: u32,
     textures: Textures,
+    bindless: Bindless,
+    map_pipeline: MapPipeline,
     /// Latest window size from winit; the swapchain is rebuilt to match it lazily.
     window_extent: vk::Extent2D,
     /// Set by resize / SUBOPTIMAL / OUT_OF_DATE; consumed at the start of the next frame.
@@ -90,6 +106,8 @@ impl VulkanCore {
         let frames: [frame::Frame; NUM_FRAMES_IN_FLIGHT] =
             std::array::from_fn(|idx| Frame::new(idx as u32, &device));
         let textures = Textures::new(&device);
+        let bindless = Bindless::new(&device);
+        let map_pipeline = MapPipeline::new(&device, bindless.layout, swapchain.format.format);
 
         VulkanCore {
             instance,
@@ -101,6 +119,8 @@ impl VulkanCore {
             frames,
             frame_count: 0,
             textures,
+            bindless,
+            map_pipeline,
             window_extent,
             swapchain_dirty: false,
             timings: FrameTimings::new(),
@@ -136,6 +156,11 @@ impl VulkanCore {
             self.swapchain.extent.width,
             self.swapchain.extent.height
         );
+        let format = self.swapchain.format.format;
+        if format != self.map_pipeline.format {
+            unsafe { self.map_pipeline.destroy(&self.device) };
+            self.map_pipeline = MapPipeline::new(&self.device, self.bindless.layout, format);
+        }
     }
 
     /// Starts loading a KTX2 texture in the background; see [`VulkanCore::texture`].
@@ -153,8 +178,11 @@ impl VulkanCore {
         self.textures.unload(handle, self.frame_count);
     }
 
-    pub fn render_frame(&mut self) -> Result<(), vk::Result> {
+    pub fn render_frame(&mut self, view: &FrameView) -> Result<(), vk::Result> {
         self.textures.update(&self.device, &mut self.allocator);
+        for (slot, image_view) in self.textures.take_ready() {
+            self.bindless.write_texture(&self.device, slot, image_view);
+        }
 
         // A zero-sized swapchain is invalid; skip rendering until the window is restored.
         if self.is_minimized() {
@@ -181,19 +209,45 @@ impl VulkanCore {
 
         let cmd = frame.begin(&self.device);
 
-        img.transition(&self.device, cmd, ImageState::TRANSFER_DST);
-        let clear = vk::ClearColorValue {
-            float32: [0.05, 0.05, 0.08, 1.0],
+        img.transition(&self.device, cmd, ImageState::COLOR_ATTACHMENT);
+        let attachments = [vk::RenderingAttachmentInfo::default()
+            .image_view(img.view)
+            .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+            .load_op(vk::AttachmentLoadOp::CLEAR)
+            .store_op(vk::AttachmentStoreOp::STORE)
+            .clear_value(vk::ClearValue {
+                color: vk::ClearColorValue {
+                    float32: CLEAR_COLOR,
+                },
+            })];
+        let area = vk::Rect2D {
+            offset: vk::Offset2D::default(),
+            extent: img.extent,
+        };
+        let rendering = vk::RenderingInfo::default()
+            .render_area(area)
+            .layer_count(1)
+            .color_attachments(&attachments);
+        let viewport = vk::Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: img.extent.width as f32,
+            height: img.extent.height as f32,
+            min_depth: 0.0,
+            max_depth: 1.0,
         };
         unsafe {
-            self.device.raw.cmd_clear_color_image(
-                cmd,
-                img.image,
-                img.state().layout,
-                &clear,
-                &[image::COLOR_RANGE],
-            )
-        };
+            self.device.raw.cmd_begin_rendering(cmd, &rendering);
+            self.device.raw.cmd_set_viewport(cmd, 0, &[viewport]);
+            self.device.raw.cmd_set_scissor(cmd, 0, &[area]);
+        }
+        if let Some((handle, quad)) = view.map
+            && let Some(texture) = self.textures.get(handle)
+        {
+            self.map_pipeline
+                .draw(&self.device, cmd, self.bindless.set, quad, texture.slot);
+        }
+        unsafe { self.device.raw.cmd_end_rendering(cmd) };
         img.transition(&self.device, cmd, ImageState::PRESENT);
 
         frame.submit(&self.device, img.render_done);
@@ -202,7 +256,10 @@ impl VulkanCore {
             self.swapchain_dirty = true;
         }
         let t_pres = Instant::now();
-        self.timings.record(t0, [t_wait - t0, t_acq - t_wait, t_sub - t_acq, t_pres - t_sub]);
+        self.timings.record(
+            t0,
+            [t_wait - t0, t_acq - t_wait, t_sub - t_acq, t_pres - t_sub],
+        );
         self.frame_count = self.frame_count.wrapping_add(1);
         Ok(())
     }
@@ -210,11 +267,13 @@ impl VulkanCore {
 
 impl Drop for VulkanCore {
     fn drop(&mut self) {
-        // Reverse creation order: textures -> frames -> swapchain -> allocator -> device ->
+        // Reverse creation order: textures -> pipelines -> descriptors -> frames -> swapchain -> allocator -> device ->
         // surface -> instance.
         unsafe {
             let _ = self.device.raw.device_wait_idle();
             self.textures.destroy(&self.device, &mut self.allocator);
+            self.map_pipeline.destroy(&self.device);
+            self.bindless.destroy(&self.device);
             for frame in &mut self.frames {
                 frame.destroy(&self.device);
             }

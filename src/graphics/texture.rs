@@ -10,6 +10,8 @@ pub(super) use manager::Textures;
 
 /// A sampled image resident on the GPU, in `READ_ONLY_OPTIMAL` layout.
 pub struct Texture {
+    /// Index into the bindless texture array.
+    pub slot: u32,
     pub image: vk::Image,
     pub view: vk::ImageView,
     #[allow(dead_code)]

@@ -12,7 +12,6 @@ pub(super) struct ImageState {
 }
 
 impl ImageState {
-    #[allow(dead_code)]
     pub const COLOR_ATTACHMENT: Self = Self {
         layout: vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
         stage: vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,

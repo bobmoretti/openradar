@@ -9,6 +9,7 @@ pub(super) struct Device {
     pub raw: ash::Device,
     pub queue_family: u32,
     pub queue: vk::Queue,
+    pub properties: vk::PhysicalDeviceProperties,
     debug_utils: Option<debug_utils::Device>,
 }
 
@@ -57,6 +58,9 @@ impl Device {
             .descriptor_indexing(true)
             .shader_sampled_image_array_non_uniform_indexing(true)
             .descriptor_binding_variable_descriptor_count(true)
+            .descriptor_binding_partially_bound(true)
+            .descriptor_binding_sampled_image_update_after_bind(true)
+            .descriptor_binding_update_unused_while_pending(true)
             .runtime_descriptor_array(true)
             .buffer_device_address(true);
         let mut vk13 = vk::PhysicalDeviceVulkan13Features::default()
@@ -75,6 +79,7 @@ impl Device {
 
         let queue = unsafe { raw.get_device_queue(queue_family, 0) };
 
+        let properties = unsafe { instance.raw.get_physical_device_properties(gpu) };
         let debug_utils = instance
             .debug_utils_enabled
             .then(|| debug_utils::Device::new(&instance.raw, &raw));
@@ -84,6 +89,7 @@ impl Device {
             raw,
             queue_family,
             queue,
+            properties,
             debug_utils,
         };
         device.set_name(gpu, &get_name(&instance.raw, gpu));

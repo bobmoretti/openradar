@@ -1,5 +1,7 @@
 mod assets;
 mod graphics;
+mod theater;
+mod view;
 
 use std::{
     fs::File,
@@ -9,6 +11,7 @@ use std::{
 };
 
 use clap::Parser;
+use glam::DVec2;
 use orng_world::{Playback, Session};
 use winit::{
     application::ApplicationHandler,
@@ -80,6 +83,9 @@ struct Running {
     vulkan: graphics::VulkanCore,
     window: Window,
     map: Option<graphics::TextureHandle>,
+    view: view::Controller,
+    input: view::Input,
+    last_frame: Instant,
 }
 
 impl ApplicationHandler for App {
@@ -93,10 +99,17 @@ impl ApplicationHandler for App {
             window.inner_size(),
         );
         let map = Some(vulkan.load_texture(&self.assets.texture(MAP), MAP));
+        let size = window.inner_size();
+        let viewport = DVec2::new(size.width.max(1) as f64, size.height.max(1) as f64);
+        let view = view::Controller::new(viewport, theater::Theater::for_map(MAP).rect());
+        let input = view::Input::new(&window);
         self.state = Some(Running {
             vulkan,
             window,
             map,
+            view,
+            input,
+            last_frame: Instant::now(),
         });
     }
 
@@ -107,6 +120,7 @@ impl ApplicationHandler for App {
         event: winit::event::WindowEvent,
     ) {
         let Some(state) = &mut self.state else { return };
+        state.input.window_event(&mut state.view, &state.window, &event);
         match event {
             WindowEvent::CloseRequested => {
                 log::info!("Close button pressed; stopping");
@@ -124,15 +138,29 @@ impl ApplicationHandler for App {
                         state.vulkan.unload_texture(map);
                     }
                     None => {
-                        state.map = Some(state.vulkan.load_texture(&self.assets.texture(MAP), MAP))
+                        state.map = Some(state.vulkan.load_texture(&self.assets.texture(MAP), MAP));
+                        state
+                            .view
+                            .set_theater(theater::Theater::for_map(MAP).rect());
                     }
                 }
             }
             WindowEvent::Resized(size) => {
                 state.vulkan.resize(size);
+                // Some platforms block the event loop while an edge is dragged; keep drawing.
+                state.window.request_redraw();
             }
             WindowEvent::RedrawRequested => {
-                if let Err(err) = state.vulkan.render_frame() {
+                let now = Instant::now();
+                let dt = (now - state.last_frame).as_secs_f64().min(0.1);
+                state.last_frame = now;
+                state.view.update(dt);
+                let frame = graphics::FrameView {
+                    map: state.map.zip(state.view.theater_quad()).map(|(map, quad)| {
+                        (map, graphics::Quad { ndc: quad.ndc, uv: quad.uv })
+                    }),
+                };
+                if let Err(err) = state.vulkan.render_frame(&frame) {
                     log::error!("Failed to render frame: {err}");
                 }
             }

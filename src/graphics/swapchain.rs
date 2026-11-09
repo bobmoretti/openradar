@@ -54,10 +54,6 @@ impl SwapchainImage {
         );
         self.state = to;
     }
-
-    pub fn state(&self) -> ImageState {
-        self.state
-    }
 }
 
 impl Swapchain {

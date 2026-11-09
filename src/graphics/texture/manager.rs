@@ -28,6 +28,8 @@ pub(in crate::graphics) struct Textures {
     timeline: vk::Semaphore,
     last_signal: u64,
     uploads: Vec<Upload>,
+    /// Slots that became ready since the last `take_ready`.
+    ready: Vec<u32>,
     /// Unloaded textures and the frame number at which they were unloaded.
     retired: Vec<(Texture, u32)>,
 }
@@ -107,6 +109,7 @@ impl Textures {
             timeline,
             last_signal: 0,
             uploads: Vec::new(),
+            ready: Vec::new(),
             retired: Vec::new(),
         }
     }
@@ -161,17 +164,29 @@ impl Textures {
     }
 
     /// Releases a texture. `frame` is the number of the next frame to be submitted; the GPU
-    /// resources are destroyed once every earlier frame has finished.
+    /// resources are destroyed once every earlier frame has finished. A resident texture's slot
+    /// is only reused after that, so its descriptor is never rewritten while a frame reads it.
     pub fn unload(&mut self, handle: TextureHandle, frame: u32) {
         if !self.is_current(handle) {
             return;
         }
         let slot = &mut self.slots[handle.index as usize];
-        if let State::Ready(texture) = std::mem::replace(&mut slot.state, State::Free) {
-            self.retired.push((texture, frame));
-        }
         slot.generation = slot.generation.wrapping_add(1);
-        self.free_slots.push(handle.index);
+        match std::mem::replace(&mut slot.state, State::Free) {
+            State::Ready(texture) => self.retired.push((texture, frame)),
+            _ => self.free_slots.push(handle.index),
+        }
+    }
+
+    /// Textures that became resident since the last call, as slot and image view.
+    pub fn take_ready(&mut self) -> Vec<(u32, vk::ImageView)> {
+        std::mem::take(&mut self.ready)
+            .into_iter()
+            .filter_map(|index| match &self.slots[index as usize].state {
+                State::Ready(texture) => Some((index, texture.view)),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Submits uploads for textures the worker has finished decoding and makes finished uploads
@@ -212,6 +227,7 @@ impl Textures {
         while i < self.retired.len() {
             if completed_frame.wrapping_sub(self.retired[i].1) >= NUM_FRAMES_IN_FLIGHT as u32 {
                 let (texture, _) = self.retired.swap_remove(i);
+                self.free_slots.push(texture.slot);
                 unsafe { texture.destroy(device, allocator) };
             } else {
                 i += 1;
@@ -460,12 +476,14 @@ impl Textures {
             started.elapsed()
         );
         slot.state = State::Ready(Texture {
+            slot: upload.handle.index,
             image: upload.image,
             view,
             extent: upload.extent,
             mip_levels: upload.mip_levels,
             allocation: upload.allocation,
         });
+        self.ready.push(upload.handle.index);
     }
 }
 
