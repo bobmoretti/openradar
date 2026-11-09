@@ -19,7 +19,7 @@ pub mod texture;
 
 pub use error::{Error, Result};
 pub use hash::{sha256_file, sha256_hex};
-pub use manifest::{Asset, MANIFEST_FILE, Manifest, Remote, normalize_path};
+pub use manifest::{Asset, MANIFEST_FILE, Manifest, Remote, SearchError, normalize_path};
 pub use store::{Progress, Store};
 
 /// Path to an asset for use in tests, downloading it if needed.

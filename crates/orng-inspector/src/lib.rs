@@ -11,6 +11,10 @@ mod view;
 
 use std::{
     io,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     thread::JoinHandle,
     time::{Duration, Instant},
 };
@@ -40,23 +44,28 @@ pub struct Host {
     commands: Consumer<Command>,
     views: Input<View>,
     thread: Option<JoinHandle<io::Result<()>>>,
+    stop: Arc<AtomicBool>,
     selected: Option<ObjectId>,
     quit: bool,
     last_publish: Instant,
     ticks: view::TickWindow,
 }
 
-/// Starts the inspector on its own thread. The terminal is taken over until [`Host::finish`].
+/// Starts the inspector on its own thread. The terminal is taken over until [`Host::finish`] (or
+/// until the `Host` is dropped).
 pub fn spawn() -> io::Result<Host> {
     let (command_tx, commands) = RingBuffer::new(256);
     let (views, view_rx) = TripleBuffer::new(&View::default()).split();
+    let stop = Arc::new(AtomicBool::new(false));
+    let ui_stop = Arc::clone(&stop);
     let thread = std::thread::Builder::new()
         .name("inspector".into())
-        .spawn(move || ui::run(command_tx, view_rx))?;
+        .spawn(move || ui::run(command_tx, view_rx, ui_stop))?;
     Ok(Host {
         commands,
         views,
         thread: Some(thread),
+        stop,
         selected: None,
         quit: false,
         last_publish: Instant::now() - PUBLISH_INTERVAL,
@@ -89,12 +98,24 @@ impl Host {
         !self.quit && !self.thread.as_ref().is_none_or(|t| t.is_finished())
     }
 
-    /// Waits for the inspector to restore the terminal, returning its error if it failed.
+    /// Closes the inspector and restores the terminal, returning the inspector's error if it
+    /// failed.
     pub fn finish(mut self) -> io::Result<()> {
+        self.stop_thread()
+    }
+
+    fn stop_thread(&mut self) -> io::Result<()> {
+        self.stop.store(true, Ordering::Relaxed);
         match self.thread.take().map(|t| t.join()) {
             Some(Ok(result)) => result,
             Some(Err(_)) => Err(io::Error::other("inspector thread panicked")),
             None => Ok(()),
         }
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        let _ = self.stop_thread();
     }
 }

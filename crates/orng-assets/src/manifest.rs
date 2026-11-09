@@ -83,6 +83,29 @@ impl Manifest {
         self.assets.iter().find(|a| a.path == path)
     }
 
+    /// The asset ending in `suffix` whose path contains `query`, ignoring case. Without a query
+    /// there must be exactly one such asset.
+    pub fn search(&self, query: Option<&str>, suffix: &str) -> Result<&Asset, SearchError> {
+        let needle = query.unwrap_or("").to_lowercase();
+        let candidates = || self.assets.iter().filter(|a| a.path.ends_with(suffix));
+        let matches: Vec<&Asset> = candidates()
+            .filter(|a| a.path.to_lowercase().contains(&needle))
+            .collect();
+        let paths = |assets: &[&Asset]| assets.iter().map(|a| a.path.clone()).collect();
+        match matches.as_slice() {
+            [one] => Ok(one),
+            [] => {
+                let all: Vec<&Asset> = candidates().collect();
+                Err(if all.is_empty() {
+                    SearchError::None(suffix.to_owned())
+                } else {
+                    SearchError::NoMatch(paths(&all))
+                })
+            }
+            many => Err(SearchError::Ambiguous(paths(many))),
+        }
+    }
+
     /// Adds `asset`, replacing any existing entry with the same path.
     pub fn upsert(&mut self, asset: Asset) {
         match self.assets.iter_mut().find(|a| a.path == asset.path) {
@@ -110,6 +133,29 @@ impl Manifest {
         out
     }
 }
+
+/// Why [`Manifest::search`] found no single asset. Each variant lists the candidates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SearchError {
+    /// No asset ends in this suffix.
+    None(String),
+    NoMatch(Vec<String>),
+    Ambiguous(Vec<String>),
+}
+
+impl std::fmt::Display for SearchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (message, paths) = match self {
+            SearchError::None(suffix) => return write!(f, "assets.toml has no {suffix} assets"),
+            SearchError::NoMatch(paths) => ("nothing in assets.toml matches; available:", paths),
+            SearchError::Ambiguous(paths) => ("several assets match; be more specific:", paths),
+        };
+        f.write_str(message)?;
+        paths.iter().try_for_each(|p| write!(f, "\n  {p}"))
+    }
+}
+
+impl std::error::Error for SearchError {}
 
 #[derive(Serialize)]
 struct RemoteTable<'a> {
@@ -159,6 +205,33 @@ mod tests {
         assert_eq!(back.assets, m.assets);
         assert_eq!(back.assets[0].path, "fonts/a.ttf");
         assert!(!text.contains("texture = false"));
+    }
+
+    #[test]
+    fn search_by_substring() {
+        let asset = |path: &str| Asset {
+            path: path.into(),
+            sha256: String::new(),
+            size: 0,
+            texture: false,
+        };
+        let mut m = Manifest {
+            assets: vec![asset("maps/korea.png"), asset("test/tacview/flight.zip.acmi")],
+            ..Manifest::default()
+        };
+        assert_eq!(m.search(None, ".acmi").unwrap().path, "test/tacview/flight.zip.acmi");
+        assert_eq!(m.search(Some("TACVIEW"), ".acmi").unwrap().path, "test/tacview/flight.zip.acmi");
+        let err = m.search(Some("korea"), ".acmi").unwrap_err();
+        assert_eq!(err, SearchError::NoMatch(vec!["test/tacview/flight.zip.acmi".into()]));
+
+        m.assets = vec![asset("test/a/one.acmi"), asset("test/b/two.zip.acmi")];
+        let err = m.search(None, ".acmi").unwrap_err();
+        assert!(matches!(&err, SearchError::Ambiguous(p) if p.len() == 2));
+        assert!(err.to_string().contains("\n  test/b/two.zip.acmi"));
+        assert_eq!(m.search(Some("two"), ".acmi").unwrap().path, "test/b/two.zip.acmi");
+
+        m.assets.clear();
+        assert_eq!(m.search(None, ".acmi"), Err(SearchError::None(".acmi".into())));
     }
 
     #[test]

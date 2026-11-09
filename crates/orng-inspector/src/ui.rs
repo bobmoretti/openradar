@@ -1,6 +1,13 @@
 //! The TUI thread: terminal setup, input, and drawing from the latest [`View`].
 
-use std::{io, time::Duration};
+use std::{
+    io,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use orng_acmi::ObjectId;
 use orng_world::{Kind, Playback};
@@ -17,10 +24,17 @@ use triple_buffer::Output;
 
 use crate::{Command, View};
 
-pub(crate) fn run(mut commands: Producer<Command>, mut views: Output<View>) -> io::Result<()> {
+pub(crate) fn run(
+    mut commands: Producer<Command>,
+    mut views: Output<View>,
+    stop: Arc<AtomicBool>,
+) -> io::Result<()> {
     let mut terminal = ratatui::try_init()?;
     let mut app = App::default();
     let result = (|| loop {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         if views.update() {
             app.refresh(views.output_buffer());
         }

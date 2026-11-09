@@ -15,12 +15,15 @@ dev-assets = ["dep:orng-assets"]
 [dependencies]
 ash = "0.38.0"
 ash-window = "0.13.0"
+clap = { version = "4.6.4", features = ["derive"] }
 env_logger = "0.11.11"
 glam = "0.34.2"
 gpu-allocator = { version = "0.28.0", features = ["vulkan"] }
 ktx2 = "0.5.0"
 log = "0.4.35"
 orng-assets = { path = "crates/orng-assets", features = ["convert"], optional = true }
+orng-inspector = { version = "0.1.0", path = "crates/orng-inspector" }
+orng-world = { version = "0.1.0", path = "crates/orng-world" }
 thiserror = "2.0.21"
 winit = "0.30.13"
 zstd = "0.14.3"

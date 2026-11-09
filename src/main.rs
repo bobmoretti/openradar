@@ -1,6 +1,15 @@
 mod assets;
 mod graphics;
 
+use std::{
+    fs::File,
+    path::PathBuf,
+    process::ExitCode,
+    time::Instant,
+};
+
+use clap::Parser;
+use orng_world::{Playback, Session};
 use winit::{
     application::ApplicationHandler,
     event::{ElementState, WindowEvent},
@@ -12,9 +21,58 @@ use winit::{
 
 const MAP: &str = "maps/Korea_Blue_AWACS_Map_8k.png";
 
+#[derive(Parser)]
+#[command(version, about = "OpenRadar NG")]
+struct Cli {
+    /// Play an ACMI recording: a file, or part of a recording's path in assets.toml. Without a
+    /// value, plays the only recording in assets.toml.
+    #[arg(long, value_name = "RECORDING", num_args = 0..=1, default_missing_value = "")]
+    replay: Option<String>,
+
+    /// Show the terminal inspector for the replay. The log goes to a file meanwhile.
+    #[arg(long, requires = "replay")]
+    inspector: bool,
+
+    /// Log file to use while the inspector has the terminal [default: orng.log in the temp dir]
+    #[arg(long, value_name = "FILE", requires = "inspector")]
+    log_file: Option<PathBuf>,
+}
+
 struct App {
     assets: assets::Assets,
+    replay: Option<Replay>,
     state: Option<Running>,
+}
+
+struct Replay {
+    session: Session,
+    inspector: Option<orng_inspector::Host>,
+    last_tick: Instant,
+    ended: bool,
+}
+
+impl Replay {
+    /// Advances playback. Returns false when the inspector asked to quit.
+    fn tick(&mut self) -> bool {
+        let now = Instant::now();
+        let stats = self.session.tick(now - self.last_tick);
+        self.last_tick = now;
+        let keep_running = match &mut self.inspector {
+            Some(inspector) => inspector.pump(&mut self.session, stats),
+            None => true,
+        };
+        if !self.ended {
+            match self.session.status().playback {
+                Playback::Ended => log::info!("Replay finished"),
+                Playback::Failed(err) => log::error!("Replay failed: {err}"),
+                _ => return keep_running,
+            }
+            self.ended = true;
+        }
+        // Nothing draws the world yet, so nothing else consumes the change tracking.
+        self.session.world_mut().clear_dirty();
+        keep_running
+    }
 }
 
 struct Running {
@@ -82,21 +140,85 @@ impl ApplicationHandler for App {
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(replay) = &mut self.replay
+            && !replay.tick()
+        {
+            event_loop.exit();
+        }
         if let Some(state) = &self.state {
             state.window.request_redraw();
         }
     }
 }
 
-fn main() {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+
+    let mut logger = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"));
+    let log_file = cli
+        .inspector
+        .then(|| cli.log_file.clone().unwrap_or_else(|| std::env::temp_dir().join("orng.log")));
+    if let Some(path) = &log_file {
+        match File::create(path) {
+            Ok(file) => {
+                logger.target(env_logger::Target::Pipe(Box::new(file)));
+            }
+            Err(err) => {
+                eprintln!("orng: can't create log file {}: {err}", path.display());
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    logger.init();
+
+    let assets = assets::Assets::init();
+    let replay = match cli.replay.as_deref() {
+        None => None,
+        Some(query) => match start_replay(&assets, query, cli.inspector) {
+            Ok(replay) => Some(replay),
+            Err(err) => {
+                eprintln!("orng: {err}");
+                return ExitCode::from(2);
+            }
+        },
+    };
 
     let event_loop = EventLoop::new().expect("Failed to create event loop.");
     event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
     let mut app = App {
-        assets: assets::Assets::init(),
+        assets,
+        replay,
         state: None,
     };
-    event_loop.run_app(&mut app).unwrap();
+    let result = event_loop.run_app(&mut app);
+
+    // Give the terminal back before printing anything.
+    let inspector = app.replay.take().and_then(|r| r.inspector);
+    let inspector_result = inspector.map(|i| i.finish());
+    if let Some(path) = &log_file {
+        eprintln!("log written to {}", path.display());
+    }
+    if let Some(Err(err)) = inspector_result {
+        eprintln!("orng: inspector: {err}");
+        return ExitCode::FAILURE;
+    }
+    result.unwrap();
+    ExitCode::SUCCESS
+}
+
+fn start_replay(assets: &assets::Assets, query: &str, inspector: bool) -> Result<Replay, String> {
+    let path = assets.recording(Some(query).filter(|q| !q.is_empty()))?;
+    let session = Session::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    log::info!("Replaying {}", path.display());
+    let inspector = inspector
+        .then(orng_inspector::spawn)
+        .transpose()
+        .map_err(|e| format!("inspector: {e}"))?;
+    Ok(Replay {
+        session,
+        inspector,
+        last_tick: Instant::now(),
+        ended: false,
+    })
 }

@@ -7,7 +7,7 @@
 // Nothing loads assets yet.
 #![allow(dead_code)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[cfg(feature = "dev-assets")]
 pub struct Assets(orng_assets::Store);
@@ -43,6 +43,21 @@ impl Assets {
             .texture(name)
             .unwrap_or_else(|e| panic!("texture {name}: {e}"))
     }
+
+    /// An ACMI recording: `query` if it's a file, otherwise the recording in `assets.toml` whose
+    /// path contains it (or the only recording, without a query).
+    pub fn recording(&self, query: Option<&str>) -> Result<PathBuf, String> {
+        if let Some(q) = query
+            && Path::new(q).is_file()
+        {
+            return Ok(q.into());
+        }
+        let asset = self.0.manifest().search(query, ".acmi").map_err(|e| match query {
+            Some(q) => format!("{q:?} isn't a file, and {e}"),
+            None => e.to_string(),
+        })?;
+        self.0.get(&asset.path).map_err(|e| e.to_string())
+    }
 }
 
 #[cfg(not(feature = "dev-assets"))]
@@ -66,5 +81,14 @@ impl Assets {
     /// Must match `orng_assets::texture::bundled_name`.
     pub fn texture(&self, name: &str) -> PathBuf {
         self.0.join(format!("{name}.ktx2"))
+    }
+
+    /// Player builds don't ship recordings, so only files on disk work.
+    pub fn recording(&self, query: Option<&str>) -> Result<PathBuf, String> {
+        match query {
+            Some(q) if Path::new(q).is_file() => Ok(q.into()),
+            Some(q) => Err(format!("{q:?} isn't a file")),
+            None => Err("pass the recording to play".into()),
+        }
     }
 }
