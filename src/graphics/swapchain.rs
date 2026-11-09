@@ -2,6 +2,7 @@ use ash::{khr, vk};
 
 use super::device::Device;
 use super::image::{self, ImageState};
+use super::instance::Instance;
 
 /// Stage at which the frame's submit waits on the image-acquired semaphore. The first
 /// barrier on a freshly acquired image must use this as its source stage so it chains
@@ -21,6 +22,10 @@ pub(super) const ACQUIRED: ImageState = ImageState {
 
 pub(super) struct Swapchain {
     loader: khr::swapchain::Device,
+    surface_caps2: Option<khr::get_surface_capabilities2::Instance>,
+    /// Created with one-to-one present scaling anchored top-left, so it can keep being
+    /// presented after the window is resized; the uncovered part of the window is blank.
+    pub scaled: bool,
     pub handle: vk::SwapchainKHR,
     pub images: Vec<vk::Image>,
     pub image_views: Vec<vk::ImageView>,
@@ -58,15 +63,16 @@ impl SwapchainImage {
 
 impl Swapchain {
     pub fn new(
-        instance: &ash::Instance,
+        instance: &Instance,
         device: &Device,
         surface_loader: &khr::surface::Instance,
         surface: vk::SurfaceKHR,
         desired_extent: vk::Extent2D,
     ) -> Self {
-        let loader = khr::swapchain::Device::new(instance, &device.raw);
+        let loader = khr::swapchain::Device::new(&instance.raw, &device.raw);
         Self::create(
             loader,
+            instance.surface_caps2.clone(),
             device,
             surface_loader,
             surface,
@@ -76,25 +82,25 @@ impl Swapchain {
     }
 
     /// Rebuilds the swapchain (e.g. after a resize or OUT_OF_DATE), handing the old one
-    /// to the driver via `old_swapchain` and then destroying it.
+    /// to the driver via `old_swapchain`. Returns the old one, which the caller destroys once
+    /// its presents are done.
     pub fn recreate(
         &mut self,
         device: &Device,
         surface_loader: &khr::surface::Instance,
         surface: vk::SurfaceKHR,
         desired_extent: vk::Extent2D,
-    ) {
-        unsafe { device.raw.device_wait_idle() }.expect("Failed to wait for device idle.");
+    ) -> Swapchain {
         let new = Self::create(
             self.loader.clone(),
+            self.surface_caps2.clone(),
             device,
             surface_loader,
             surface,
             desired_extent,
             self.handle,
         );
-        let mut old = std::mem::replace(self, new);
-        unsafe { old.destroy(device) };
+        std::mem::replace(self, new)
     }
 
     /// Destroys the image views and the swapchain.
@@ -117,6 +123,7 @@ impl Swapchain {
 
     fn create(
         loader: khr::swapchain::Device,
+        surface_caps2: Option<khr::get_surface_capabilities2::Instance>,
         device: &Device,
         surface_loader: &khr::surface::Instance,
         surface: vk::SurfaceKHR,
@@ -169,7 +176,16 @@ impl Swapchain {
             image_count = image_count.min(caps.max_image_count);
         }
 
-        let sci = vk::SwapchainCreateInfoKHR::default()
+        let scaled = device.swapchain_maintenance1.is_some()
+            && surface_caps2.as_ref().is_some_and(|caps2| {
+                one_to_one_top_left_supported(caps2, gpu, surface, present_mode)
+            });
+        let mut scaling = vk::SwapchainPresentScalingCreateInfoEXT::default()
+            .scaling_behavior(vk::PresentScalingFlagsEXT::ONE_TO_ONE)
+            .present_gravity_x(vk::PresentGravityFlagsEXT::MIN)
+            .present_gravity_y(vk::PresentGravityFlagsEXT::MIN);
+
+        let mut sci = vk::SwapchainCreateInfoKHR::default()
             .surface(surface)
             .min_image_count(image_count)
             .image_format(format.format)
@@ -183,6 +199,9 @@ impl Swapchain {
             .present_mode(present_mode)
             .clipped(true)
             .old_swapchain(old_swapchain);
+        if scaled {
+            sci = sci.push_next(&mut scaling);
+        }
 
         let handle =
             unsafe { loader.create_swapchain(&sci, None) }.expect("Failed to create swapchain.");
@@ -223,6 +242,8 @@ impl Swapchain {
 
         Swapchain {
             loader,
+            surface_caps2,
+            scaled,
             handle,
             images,
             image_views,
@@ -252,6 +273,21 @@ impl Swapchain {
         }
     }
 
+    /// Gives an acquired image back without presenting it. The semaphore passed to `acquire`
+    /// still gets signaled; the caller has to consume that signal before reusing it.
+    /// Requires VK_EXT_swapchain_maintenance1.
+    pub fn release(&self, device: &Device, img: SwapchainImage) -> Result<(), vk::Result> {
+        let maintenance1 = device
+            .swapchain_maintenance1
+            .as_ref()
+            .expect("Releasing a swapchain image needs VK_EXT_swapchain_maintenance1.");
+        let indices = [img.index];
+        let info = vk::ReleaseSwapchainImagesInfoEXT::default()
+            .swapchain(self.handle)
+            .image_indices(&indices);
+        unsafe { maintenance1.release_swapchain_images(&info) }
+    }
+
     /// Returns `Ok(true)` when the swapchain should be recreated before the next frame.
     pub fn present(&self, queue: vk::Queue, img: SwapchainImage) -> Result<bool, vk::Result> {
         debug_assert_eq!(
@@ -272,4 +308,32 @@ impl Swapchain {
             Err(e) => Err(e),
         }
     }
+}
+
+/// Whether presenting with `present_mode` can scale one-to-one with top-left gravity, so a
+/// swapchain stays presentable while the window is resized.
+fn one_to_one_top_left_supported(
+    caps2: &khr::get_surface_capabilities2::Instance,
+    gpu: vk::PhysicalDevice,
+    surface: vk::SurfaceKHR,
+    present_mode: vk::PresentModeKHR,
+) -> bool {
+    let mut mode = vk::SurfacePresentModeEXT::default().present_mode(present_mode);
+    let info = vk::PhysicalDeviceSurfaceInfo2KHR::default()
+        .surface(surface)
+        .push_next(&mut mode);
+    let mut scaling = vk::SurfacePresentScalingCapabilitiesEXT::default();
+    let mut caps = vk::SurfaceCapabilities2KHR::default().push_next(&mut scaling);
+    if unsafe { caps2.get_physical_device_surface_capabilities2(gpu, &info, &mut caps) }.is_err() {
+        return false;
+    }
+    scaling
+        .supported_present_scaling
+        .contains(vk::PresentScalingFlagsEXT::ONE_TO_ONE)
+        && scaling
+            .supported_present_gravity_x
+            .contains(vk::PresentGravityFlagsEXT::MIN)
+        && scaling
+            .supported_present_gravity_y
+            .contains(vk::PresentGravityFlagsEXT::MIN)
 }

@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 const REPORT_PERIOD: Duration = Duration::from_secs(10);
-const NAMES: [&str; 5] = ["between", "fence", "acquire", "record+submit", "present"];
+const NAMES: [&str; 5] = ["between", "record+submit", "present", "fence", "acquire"];
 
 /// Accumulates per-phase CPU timings of `render_frame` and logs a summary (fps, avg/max
 /// per phase) at debug level every `REPORT_PERIOD`.
@@ -27,8 +27,8 @@ impl FrameTimings {
         }
     }
 
-    /// `start` is when the frame began; `phases` are fence, acquire, record+submit and
-    /// present durations.
+    /// `start` is when the frame began; `phases` are record+submit, present, and the waits
+    /// for the next frame's fence (including any swapchain rebuild) and image.
     pub fn record(&mut self, start: Instant, phases: [Duration; 4]) {
         let between = self.last_end.map_or(Duration::ZERO, |e| start - e);
         let all = [between, phases[0], phases[1], phases[2], phases[3]];

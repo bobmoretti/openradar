@@ -101,6 +101,22 @@ impl Frame {
         .expect("Failed to submit frame.");
     }
 
+    /// Consumes the pending signal on `image_acq_sem` after its image was acquired but not
+    /// rendered (released or abandoned). Submits a batch that only waits on it, fenced with the
+    /// frame fence, so the next `wait` also guarantees the semaphore is idle again.
+    pub fn consume_acquire(&self, device: &Device) -> Result<(), vk::Result> {
+        unsafe { device.raw.reset_fences(&[self.render_fence]) }?;
+        let wait_info = [vk::SemaphoreSubmitInfo::default()
+            .semaphore(self.image_acq_sem)
+            .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
+        let submit_info = vk::SubmitInfo2::default().wait_semaphore_infos(&wait_info);
+        unsafe {
+            device
+                .raw
+                .queue_submit2(device.queue, &[submit_info], self.render_fence)
+        }
+    }
+
     /// Caller must ensure the GPU is no longer using this frame (e.g. after `device_wait_idle`).
     pub unsafe fn destroy(&mut self, device: &Device) {
         unsafe {

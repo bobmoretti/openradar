@@ -2359,6 +2359,7 @@ dependencies = [
  "orng-inspector",
  "orng-world",
  "thiserror 2.0.21",
+ "windows-sys 0.52.0",
  "winit",
  "zstd",
 ]
