@@ -1,6 +1,7 @@
 use ash::{khr, vk};
 
 use super::device::Device;
+use crate::config::Vsync;
 use super::image::{self, ImageState};
 
 /// Stage at which the frame's submit waits on the image-acquired semaphore. The first
@@ -27,6 +28,8 @@ pub(super) struct Swapchain {
     pub format: vk::SurfaceFormatKHR,
     pub extent: vk::Extent2D,
     pub present_mode: vk::PresentModeKHR,
+    /// What the present mode was chosen for; takes effect when the swapchain is rebuilt.
+    pub vsync: Vsync,
     render_done: Vec<vk::Semaphore>,
 }
 
@@ -63,6 +66,7 @@ impl Swapchain {
         surface_loader: &khr::surface::Instance,
         surface: vk::SurfaceKHR,
         desired_extent: vk::Extent2D,
+        vsync: Vsync,
     ) -> Self {
         let loader = khr::swapchain::Device::new(instance, &device.raw);
         Self::create(
@@ -71,6 +75,7 @@ impl Swapchain {
             surface_loader,
             surface,
             desired_extent,
+            vsync,
             vk::SwapchainKHR::null(),
         )
     }
@@ -91,6 +96,7 @@ impl Swapchain {
             surface_loader,
             surface,
             desired_extent,
+            self.vsync,
             self.handle,
         );
         let mut old = std::mem::replace(self, new);
@@ -121,6 +127,7 @@ impl Swapchain {
         surface_loader: &khr::surface::Instance,
         surface: vk::SurfaceKHR,
         desired_extent: vk::Extent2D,
+        vsync: Vsync,
         old_swapchain: vk::SwapchainKHR,
     ) -> Self {
         let gpu = device.gpu;
@@ -142,11 +149,16 @@ impl Swapchain {
             })
             .unwrap_or(formats[0]);
 
-        // Use FIFO relaxed and min_image_count to minimize latency
-        let present_mode = modes
+        // FIFO is the only mode every surface supports.
+        let wanted: &[vk::PresentModeKHR] = match vsync {
+            Vsync::Relaxed => &[vk::PresentModeKHR::FIFO_RELAXED],
+            Vsync::On => &[],
+            Vsync::Off => &[vk::PresentModeKHR::IMMEDIATE, vk::PresentModeKHR::MAILBOX],
+        };
+        let present_mode = wanted
             .iter()
             .copied()
-            .find(|&m| m == vk::PresentModeKHR::FIFO_RELAXED)
+            .find(|mode| modes.contains(mode))
             .unwrap_or(vk::PresentModeKHR::FIFO);
 
         // u32::MAX means the surface size is determined by the swapchain extent.
@@ -229,6 +241,7 @@ impl Swapchain {
             format,
             extent,
             present_mode,
+            vsync,
             render_done,
         }
     }

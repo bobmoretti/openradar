@@ -38,10 +38,8 @@ impl Assets {
             .unwrap_or_else(|e| panic!("asset {name}: {e}"))
     }
 
-    pub fn texture(&self, name: &str) -> PathBuf {
-        self.0
-            .texture(name)
-            .unwrap_or_else(|e| panic!("texture {name}: {e}"))
+    pub fn texture(&self, name: &str) -> Result<PathBuf, String> {
+        self.0.texture(name).map_err(|e| e.to_string())
     }
 
     /// An ACMI recording: `query` if it's a file, otherwise the recording in `assets.toml` whose
@@ -79,8 +77,13 @@ impl Assets {
     }
 
     /// Must match `orng_assets::texture::bundled_name`.
-    pub fn texture(&self, name: &str) -> PathBuf {
-        self.0.join(format!("{name}.ktx2"))
+    pub fn texture(&self, name: &str) -> Result<PathBuf, String> {
+        let path = self.0.join(format!("{name}.ktx2"));
+        if path.is_file() {
+            Ok(path)
+        } else {
+            Err(format!("{} not found", path.display()))
+        }
     }
 
     /// Player builds don't ship recordings, so only files on disk work.

@@ -1,0 +1,235 @@
+//! Setting values that are written as strings in the file.
+
+use std::borrow::Cow;
+use std::fmt;
+use std::str::FromStr;
+
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
+use serde::de::IntoDeserializer;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use winit::keyboard::{KeyCode, ModifiersState};
+
+/// An sRGB color, written `"#rrggbb"`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Color(pub [u8; 3]);
+
+impl Color {
+    /// Linear RGBA, as an sRGB render target expects its clear value.
+    pub fn to_linear(self) -> [f32; 4] {
+        let linear = |c: u8| {
+            let c = c as f32 / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let [r, g, b] = self.0;
+        [linear(r), linear(g), linear(b), 1.0]
+    }
+}
+
+impl FromStr for Color {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        let err = || format!("{s:?} isn't a color like \"#1a2b3c\"");
+        let hex = s.strip_prefix('#').ok_or_else(err)?;
+        if hex.len() != 6 || !hex.is_ascii() {
+            return Err(err());
+        }
+        let mut rgb = [0; 3];
+        for (i, channel) in rgb.iter_mut().enumerate() {
+            *channel = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).map_err(|_| err())?;
+        }
+        Ok(Self(rgb))
+    }
+}
+
+impl fmt::Display for Color {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let [r, g, b] = self.0;
+        write!(f, "#{r:02x}{g:02x}{b:02x}")
+    }
+}
+
+impl JsonSchema for Color {
+    fn schema_name() -> Cow<'static, str> {
+        "Color".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "type": "string",
+            "pattern": "^#[0-9a-fA-F]{6}$",
+            "description": "An sRGB color, written \"#rrggbb\".",
+        })
+    }
+}
+
+/// A key with the modifiers held alongside it, written like `"Ctrl+Shift+KeyW"`.
+///
+/// Keys are named by their position on the keyboard, not the character they type, so a
+/// binding stays on the same physical key in every layout. The names are the W3C key codes:
+/// `KeyA`, `Digit1`, `ArrowLeft`, `NumpadAdd`, `Minus`, `Home`, `F5`, ...
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyChord {
+    pub mods: ModifiersState,
+    pub key: KeyCode,
+}
+
+const MODIFIERS: [(&str, ModifiersState); 4] = [
+    ("Ctrl", ModifiersState::CONTROL),
+    ("Shift", ModifiersState::SHIFT),
+    ("Alt", ModifiersState::ALT),
+    ("Super", ModifiersState::SUPER),
+];
+
+impl FromStr for KeyChord {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        let mut parts = s.split('+').map(str::trim).rev();
+        let name = parts.next().unwrap_or_default();
+        let key = KeyCode::deserialize(name.into_deserializer()).map_err(
+            |_: serde::de::value::Error| {
+                format!("{name:?} isn't a key name (expected one like KeyA, ArrowLeft or F5)")
+            },
+        )?;
+        let mut mods = ModifiersState::empty();
+        for part in parts {
+            let (_, modifier) = MODIFIERS
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(part))
+                .ok_or_else(|| {
+                    format!("{part:?} isn't a modifier (expected Ctrl, Shift, Alt or Super)")
+                })?;
+            mods |= *modifier;
+        }
+        Ok(Self { mods, key })
+    }
+}
+
+impl fmt::Display for KeyChord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (name, modifier) in MODIFIERS {
+            if self.mods.contains(modifier) {
+                write!(f, "{name}+")?;
+            }
+        }
+        write!(f, "{:?}", self.key)
+    }
+}
+
+impl JsonSchema for KeyChord {
+    fn schema_name() -> Cow<'static, str> {
+        "KeyChord".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "type": "string",
+            "description": "A key, optionally with modifiers: \"KeyW\", \"Ctrl+Home\", \
+                \"Shift+ArrowLeft\". Keys are named by position using W3C key codes (KeyA, \
+                Digit1, ArrowLeft, NumpadAdd, Minus, Equal, Home, F5, ...); modifiers are \
+                Ctrl, Shift, Alt and Super.",
+        })
+    }
+}
+
+macro_rules! string_serde {
+    ($($ty:ty),*) => {$(
+        impl Serialize for $ty {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.collect_str(self)
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $ty {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let text = Cow::<str>::deserialize(deserializer)?;
+                text.parse().map_err(serde::de::Error::custom)
+            }
+        }
+    )*};
+}
+
+string_serde!(Color, KeyChord);
+
+/// How frames are paced against the display.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Vsync {
+    /// Synchronized, but a frame that misses its refresh is shown at once rather than waiting
+    /// for the next one. Falls back to `on` where the display doesn't support it.
+    #[default]
+    Relaxed,
+    /// Always synchronized; never tears.
+    On,
+    /// Frames are shown as soon as they're drawn. May tear.
+    Off,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum MouseButton {
+    Left,
+    Right,
+    Middle,
+    Back,
+    Forward,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn color_round_trips() {
+        let color: Color = "#3F3f50".parse().unwrap();
+        assert_eq!(color, Color([0x3f, 0x3f, 0x50]));
+        assert_eq!(color.to_string(), "#3f3f50");
+        for bad in ["3f3f50", "#3f3f5", "#3f3f5g", "#3f3f50ff", "#€3f5"] {
+            assert!(bad.parse::<Color>().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn color_converts_to_linear() {
+        assert_eq!(Color([0, 0, 0]).to_linear(), [0.0, 0.0, 0.0, 1.0]);
+        let [r, g, b, _] = Color([255, 128, 0x3f]).to_linear();
+        assert_eq!(r, 1.0);
+        assert!((g - 0.2158).abs() < 1e-3);
+        assert!((b - 0.05).abs() < 1e-3);
+    }
+
+    #[test]
+    fn chord_round_trips() {
+        let chord: KeyChord = "shift + ctrl+KeyW".parse().unwrap();
+        assert_eq!(
+            chord,
+            KeyChord {
+                mods: ModifiersState::CONTROL | ModifiersState::SHIFT,
+                key: KeyCode::KeyW,
+            }
+        );
+        assert_eq!(chord.to_string(), "Ctrl+Shift+KeyW");
+        assert_eq!(
+            "NumpadAdd".parse::<KeyChord>().unwrap().to_string(),
+            "NumpadAdd"
+        );
+    }
+
+    #[test]
+    fn bad_chords_say_what_is_wrong() {
+        assert!("W".parse::<KeyChord>().unwrap_err().contains("key name"));
+        assert!(
+            "Hyper+KeyW"
+                .parse::<KeyChord>()
+                .unwrap_err()
+                .contains("modifier")
+        );
+        assert!("".parse::<KeyChord>().is_err());
+        assert!("Ctrl+".parse::<KeyChord>().is_err());
+    }
+}

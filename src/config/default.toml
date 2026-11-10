@@ -1,0 +1,84 @@
+#:schema ./config.schema.json
+
+# OpenRadar NG settings. Changes apply as soon as this file is saved, except [window].
+# Every setting is optional; delete a line to go back to its built-in default.
+
+[window]
+# Width and height of the window's contents, in pixels before display scaling. Left out,
+# the system picks a size.
+# size = [1600, 900]
+# Start maximized.
+maximized = false
+
+[map]
+# Asset path of the map shown at startup.
+default = "maps/Korea_Blue_AWACS_Map_8k.png"
+# Color behind and around the map.
+background = "#3f3f50"
+
+[graphics]
+# How frames are paced against the display:
+#   "relaxed"  synchronized, but a late frame is shown at once (lowest latency without
+#              constant tearing)
+#   "on"       always synchronized; never tears
+#   "off"      frames are shown as soon as they're drawn; may tear
+vsync = "relaxed"
+
+[camera]
+# Zoom factor per mouse wheel notch, and the most it grows to when the wheel is spun quickly.
+wheel_step = 1.25
+wheel_step_max = 1.6
+# Time constant of the wheel zoom easing, in seconds. The zoom settles in about five times this.
+zoom_tau = 0.022
+# Touchpad scroll distance, in pixels, that doubles the zoom.
+scroll_pixels_per_doubling = 250.0
+# Zoom factor per second while a zoom key is held.
+key_zoom_rate = 4.0
+# Keyboard pan speed, in viewports (shorter side) per second, and how quickly it gets there
+# (time constant, seconds).
+key_pan_speed = 0.9
+key_pan_tau = 0.08
+# Pointer travel, in pixels, before a press becomes a drag.
+drag_threshold = 5.0
+# Fraction of the viewport left around the theater when fitting it, and at the furthest zoom.
+fit_margin = 0.02
+zoom_out_margin = 0.2
+
+# The glide after the map is released mid-drag. Speeds are in pixels per second; tau is the
+# time constant of the decay, in seconds.
+[camera.fling]
+min_speed = 100.0
+max_speed = 8000.0
+tau = 0.15
+
+# Animated flights between views, such as fitting the theater. Larger rho zooms out further
+# on long moves.
+[camera.fly_to]
+rho = 1.4
+min_seconds = 0.4
+max_seconds = 1.5
+
+# Each action takes a list of keys; an empty list unbinds it. Keys are named by their
+# position on the keyboard (W3C key codes: KeyA, Digit1, ArrowLeft, NumpadAdd, Minus, Equal,
+# Home, F5, ...) and can carry modifiers: "Ctrl+Home", "Shift+ArrowLeft".
+[keys]
+pan_left = ["ArrowLeft", "KeyA"]
+pan_right = ["ArrowRight", "KeyD"]
+pan_up = ["ArrowUp", "KeyW"]
+pan_down = ["ArrowDown", "KeyS"]
+zoom_in = ["NumpadAdd", "Equal"]
+zoom_out = ["NumpadSubtract", "Minus"]
+fit_theater = ["Home"]
+toggle_map = ["KeyT"]
+
+[mouse]
+# Buttons that drag the map: "left", "right", "middle", "back", "forward".
+pan_buttons = ["right", "middle"]
+
+[theaters]
+# Side length, in kilometers, of every theater not listed below.
+default_size_km = 1024.0
+
+# Side length in kilometers, by the start of the map's file name.
+[theaters.size_km]
+Gibraltar = 2048.0

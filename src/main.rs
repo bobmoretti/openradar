@@ -1,4 +1,5 @@
 mod assets;
+mod config;
 mod graphics;
 mod theater;
 mod view;
@@ -15,14 +16,14 @@ use glam::DVec2;
 use orng_world::{Playback, Session};
 use winit::{
     application::ApplicationHandler,
-    event::{ElementState, WindowEvent},
+    dpi::LogicalSize,
+    event::WindowEvent,
     event_loop::{ActiveEventLoop, EventLoop},
-    keyboard::{KeyCode, PhysicalKey},
     raw_window_handle::{HasDisplayHandle, HasWindowHandle},
     window::Window,
 };
 
-const MAP: &str = "maps/Korea_Blue_AWACS_Map_8k.png";
+use config::Config;
 
 #[derive(Parser)]
 #[command(version, about = "OpenRadar NG")]
@@ -39,12 +40,59 @@ struct Cli {
     /// Log file to use while the inspector has the terminal [default: orng.log in the temp dir]
     #[arg(long, value_name = "FILE", requires = "inspector")]
     log_file: Option<PathBuf>,
+
+    /// Settings file to use instead of the one next to the executable or in the user's config
+    /// directory.
+    #[arg(long, value_name = "FILE")]
+    config: Option<PathBuf>,
+}
+
+enum UserEvent {
+    /// The config file was saved and loaded cleanly.
+    ConfigChanged(Box<Config>),
 }
 
 struct App {
     assets: assets::Assets,
+    config: Config,
     replay: Option<Replay>,
     state: Option<Running>,
+}
+
+impl App {
+    /// Puts a reloaded config into effect, touching only what changed.
+    fn apply_config(&mut self, new: Config) {
+        let old = std::mem::replace(&mut self.config, new);
+        let new = &self.config;
+        if *new == old {
+            return;
+        }
+        log::info!("Config reloaded");
+        if new.window != old.window {
+            log::info!("[window] settings apply the next time orng starts");
+        }
+        let Some(state) = &mut self.state else { return };
+        if new.camera != old.camera {
+            state.view.set_config(new.camera);
+        }
+        if new.keys != old.keys || new.mouse != old.mouse {
+            let bindings = view::Bindings::new(&new.keys, &new.mouse);
+            state.input.set_bindings(&mut state.view, bindings);
+        }
+        if new.map.background != old.map.background {
+            state.vulkan.set_clear_color(new.map.background.to_linear());
+        }
+        if new.graphics.vsync != old.graphics.vsync {
+            state.vulkan.set_vsync(new.graphics.vsync);
+        }
+        if new.map.default != old.map.default {
+            state.unload_map();
+            state.load_map(&self.assets, new);
+        } else if new.theaters != old.theaters {
+            let theater = theater::Theater::for_map(&new.map.default, &new.theaters);
+            state.view.set_theater(theater.rect());
+        }
+    }
 }
 
 struct Replay {
@@ -88,29 +136,61 @@ struct Running {
     last_frame: Instant,
 }
 
-impl ApplicationHandler for App {
+impl Running {
+    /// Starts loading the configured map and shows its theater.
+    fn load_map(&mut self, assets: &assets::Assets, config: &Config) {
+        let name = &config.map.default;
+        match assets.texture(name) {
+            Ok(path) => self.map = Some(self.vulkan.load_texture(&path, name)),
+            Err(err) => log::error!("Can't load map {name}: {err}"),
+        }
+        let theater = theater::Theater::for_map(name, &config.theaters);
+        self.view.set_theater(theater.rect());
+    }
+
+    fn unload_map(&mut self) {
+        if let Some(map) = self.map.take() {
+            self.vulkan.unload_texture(map);
+        }
+    }
+}
+
+impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        let window = event_loop
-            .create_window(Window::default_attributes())
-            .unwrap();
-        let mut vulkan = graphics::VulkanCore::new(
+        let config = &self.config;
+        let mut attributes = Window::default_attributes().with_maximized(config.window.maximized);
+        if let Some([width, height]) = config.window.size {
+            attributes = attributes.with_inner_size(LogicalSize::new(width.max(1), height.max(1)));
+        }
+        let window = event_loop.create_window(attributes).unwrap();
+        let vulkan = graphics::VulkanCore::new(
             window.window_handle().unwrap(),
             window.display_handle().unwrap(),
             window.inner_size(),
+            config.map.background.to_linear(),
+            config.graphics.vsync,
         );
-        let map = Some(vulkan.load_texture(&self.assets.texture(MAP), MAP));
         let size = window.inner_size();
         let viewport = DVec2::new(size.width.max(1) as f64, size.height.max(1) as f64);
-        let view = view::Controller::new(viewport, theater::Theater::for_map(MAP).rect());
-        let input = view::Input::new(&window);
-        self.state = Some(Running {
+        let theater = theater::Theater::for_map(&config.map.default, &config.theaters);
+        let view = view::Controller::new(viewport, theater.rect(), config.camera);
+        let bindings = view::Bindings::new(&config.keys, &config.mouse);
+        let input = view::Input::new(&window, bindings);
+        let state = self.state.insert(Running {
             vulkan,
             window,
-            map,
+            map: None,
             view,
             input,
             last_frame: Instant::now(),
         });
+        state.load_map(&self.assets, config);
+    }
+
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
+        match event {
+            UserEvent::ConfigChanged(config) => self.apply_config(*config),
+        }
     }
 
     fn window_event(
@@ -120,30 +200,23 @@ impl ApplicationHandler for App {
         event: winit::event::WindowEvent,
     ) {
         let Some(state) = &mut self.state else { return };
-        state.input.window_event(&mut state.view, &state.window, &event);
+        let action = state
+            .input
+            .window_event(&mut state.view, &state.window, &event);
+        if action == Some(config::Action::ToggleMap) {
+            match state.map {
+                Some(map) => {
+                    let resident = state.vulkan.texture(map).is_some();
+                    log::info!("Unloading {} (resident: {resident})", self.config.map.default);
+                    state.unload_map();
+                }
+                None => state.load_map(&self.assets, &self.config),
+            }
+        }
         match event {
             WindowEvent::CloseRequested => {
                 log::info!("Close button pressed; stopping");
                 event_loop.exit()
-            }
-            WindowEvent::KeyboardInput { event, .. }
-                if event.state == ElementState::Pressed
-                    && !event.repeat
-                    && event.physical_key == PhysicalKey::Code(KeyCode::KeyT) =>
-            {
-                match state.map.take() {
-                    Some(map) => {
-                        let resident = state.vulkan.texture(map).is_some();
-                        log::info!("Unloading {MAP} (resident: {resident})");
-                        state.vulkan.unload_texture(map);
-                    }
-                    None => {
-                        state.map = Some(state.vulkan.load_texture(&self.assets.texture(MAP), MAP));
-                        state
-                            .view
-                            .set_theater(theater::Theater::for_map(MAP).rect());
-                    }
-                }
             }
             WindowEvent::Resized(size) => {
                 state.vulkan.resize(size);
@@ -198,6 +271,28 @@ fn main() -> ExitCode {
     }
     logger.init();
 
+    let location = config::locate(cli.config.as_deref());
+    let config = match &location {
+        Some(location) => match config::open(location) {
+            Ok(config) => {
+                log::info!("Settings: {}", location.path.display());
+                config
+            }
+            Err(err) if cli.config.is_some() => {
+                eprintln!("orng: {err}");
+                return ExitCode::from(2);
+            }
+            Err(err) => {
+                log::error!("{err}\nUsing the default settings.");
+                Config::default()
+            }
+        },
+        None => {
+            log::warn!("No user config directory; using the default settings");
+            Config::default()
+        }
+    };
+
     let assets = assets::Assets::init();
     let replay = match cli.replay.as_deref() {
         None => None,
@@ -210,10 +305,23 @@ fn main() -> ExitCode {
         },
     };
 
-    let event_loop = EventLoop::new().expect("Failed to create event loop.");
+    let event_loop = EventLoop::<UserEvent>::with_user_event()
+        .build()
+        .expect("Failed to create event loop.");
     event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
+
+    let _config_watcher = location.and_then(|location| {
+        let proxy = event_loop.create_proxy();
+        config::watch(location.path, move |config| {
+            let _ = proxy.send_event(UserEvent::ConfigChanged(Box::new(config)));
+        })
+        .inspect_err(|err| log::warn!("Settings won't reload when edited: {err}"))
+        .ok()
+    });
+
     let mut app = App {
         assets,
+        config,
         replay,
         state: None,
     };

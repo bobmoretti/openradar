@@ -7,4 +7,4 @@ mod input;
 
 pub use camera::Rect;
 pub use controller::Controller;
-pub use input::Input;
+pub use input::{Bindings, Input};

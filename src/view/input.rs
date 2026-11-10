@@ -4,10 +4,63 @@ use std::time::Instant;
 
 use glam::DVec2;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
+use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::Window;
 
 use super::Controller;
+use crate::config::{self, Action, KeyChord};
+
+/// Which keys and mouse buttons do what.
+pub struct Bindings {
+    keys: Vec<(KeyChord, Action)>,
+    pan_buttons: Vec<MouseButton>,
+}
+
+impl Bindings {
+    pub fn new(keys: &config::Keys, mouse: &config::Mouse) -> Self {
+        let mut pan_buttons = Vec::new();
+        for button in &mouse.pan_buttons {
+            let button = match button {
+                config::MouseButton::Left => MouseButton::Left,
+                config::MouseButton::Right => MouseButton::Right,
+                config::MouseButton::Middle => MouseButton::Middle,
+                config::MouseButton::Back => MouseButton::Back,
+                config::MouseButton::Forward => MouseButton::Forward,
+            };
+            if !pan_buttons.contains(&button) {
+                pan_buttons.push(button);
+            }
+        }
+        Self {
+            keys: keys.bindings().collect(),
+            pan_buttons,
+        }
+    }
+
+    /// The action `key` triggers when pressed with exactly `mods` held.
+    fn pressed(&self, mods: ModifiersState, key: KeyCode) -> Option<Action> {
+        let chord = KeyChord { mods, key };
+        self.keys
+            .iter()
+            .find(|(bound, _)| *bound == chord)
+            .map(|&(_, action)| action)
+    }
+
+    /// Every action `key` is bound to. A release ends them all, whichever modifiers are down
+    /// by then.
+    fn released(&self, key: KeyCode) -> impl Iterator<Item = Action> + '_ {
+        self.keys
+            .iter()
+            .filter(move |(bound, _)| bound.key == key)
+            .map(|&(_, action)| action)
+    }
+
+    /// The bit for `button` in the set of held pan buttons, if it pans.
+    fn pan_bit(&self, button: MouseButton) -> Option<u8> {
+        let index = self.pan_buttons.iter().position(|&b| b == button)?;
+        Some(1 << index)
+    }
+}
 
 #[derive(Default)]
 struct Held {
@@ -28,6 +81,19 @@ impl Held {
     fn zoom(&self) -> f64 {
         self.zoom_in as i8 as f64 - self.zoom_out as i8 as f64
     }
+
+    /// The flag behind a held action; `None` for actions that fire once.
+    fn flag(&mut self, action: Action) -> Option<&mut bool> {
+        match action {
+            Action::PanLeft => Some(&mut self.left),
+            Action::PanRight => Some(&mut self.right),
+            Action::PanUp => Some(&mut self.up),
+            Action::PanDown => Some(&mut self.down),
+            Action::ZoomIn => Some(&mut self.zoom_in),
+            Action::ZoomOut => Some(&mut self.zoom_out),
+            Action::FitTheater | Action::ToggleMap => None,
+        }
+    }
 }
 
 pub struct Input {
@@ -39,24 +105,41 @@ pub struct Input {
     position: Option<DVec2>,
     /// The next resize comes from a display scale change, not from dragging an edge.
     rescaled: bool,
+    bindings: Bindings,
+    mods: ModifiersState,
     pan_buttons: u8,
     held: Held,
 }
 
 impl Input {
-    pub fn new(window: &Window) -> Self {
+    pub fn new(window: &Window, bindings: Bindings) -> Self {
         Self {
             epoch: Instant::now(),
             scale_factor: window.scale_factor(),
             size: size_of(window),
             position: position_of(window),
             rescaled: false,
+            bindings,
+            mods: ModifiersState::empty(),
             pan_buttons: 0,
             held: Held::default(),
         }
     }
 
-    pub fn window_event(&mut self, ctl: &mut Controller, window: &Window, event: &WindowEvent) {
+    /// Swaps the bindings, letting go of whatever is held under the old ones.
+    pub fn set_bindings(&mut self, ctl: &mut Controller, bindings: Bindings) {
+        self.release_all(ctl);
+        self.bindings = bindings;
+    }
+
+    /// Feeds an event to the camera. Returns the action a key press triggered if it isn't a
+    /// camera action, for the caller to carry out.
+    pub fn window_event(
+        &mut self,
+        ctl: &mut Controller,
+        window: &Window,
+        event: &WindowEvent,
+    ) -> Option<Action> {
         let now = self.epoch.elapsed().as_secs_f64();
         match event {
             WindowEvent::MouseWheel { delta, .. } => {
@@ -77,11 +160,7 @@ impl Input {
             }
             WindowEvent::CursorLeft { .. } if !ctl.is_dragging() => ctl.cursor_left(),
             WindowEvent::MouseInput { state, button, .. } => {
-                let bit = match button {
-                    MouseButton::Right => 1,
-                    MouseButton::Middle => 2,
-                    _ => return,
-                };
+                let bit = self.bindings.pan_bit(*button)?;
                 let was_down = self.pan_buttons != 0;
                 match state {
                     ElementState::Pressed => self.pan_buttons |= bit,
@@ -95,41 +174,38 @@ impl Input {
                     _ => (),
                 }
             }
+            WindowEvent::ModifiersChanged(mods) => self.mods = mods.state(),
             WindowEvent::KeyboardInput { event, .. } => {
-                let pressed = event.state == ElementState::Pressed;
-                let held = &mut self.held;
-                let flag = match event.physical_key {
-                    PhysicalKey::Code(KeyCode::ArrowLeft | KeyCode::KeyA) => &mut held.left,
-                    PhysicalKey::Code(KeyCode::ArrowRight | KeyCode::KeyD) => &mut held.right,
-                    PhysicalKey::Code(KeyCode::ArrowUp | KeyCode::KeyW) => &mut held.up,
-                    PhysicalKey::Code(KeyCode::ArrowDown | KeyCode::KeyS) => &mut held.down,
-                    PhysicalKey::Code(KeyCode::NumpadAdd) => &mut held.zoom_in,
-                    PhysicalKey::Code(KeyCode::NumpadSubtract) => &mut held.zoom_out,
-                    _ => match event.logical_key.as_ref() {
-                        Key::Character("+" | "=") => &mut held.zoom_in,
-                        Key::Character("-" | "_") => &mut held.zoom_out,
-                        Key::Named(NamedKey::Home) => {
-                            if pressed && !event.repeat {
-                                ctl.fit_theater();
-                            }
-                            return;
-                        }
-                        _ => return,
-                    },
+                let PhysicalKey::Code(key) = event.physical_key else {
+                    return None;
                 };
-                *flag = pressed;
+                if event.state == ElementState::Pressed {
+                    let action = self.bindings.pressed(self.mods, key)?;
+                    match self.held.flag(action) {
+                        Some(flag) => *flag = true,
+                        None if event.repeat => return None,
+                        None if action == Action::FitTheater => {
+                            ctl.fit_theater();
+                            return None;
+                        }
+                        None => return Some(action),
+                    }
+                } else {
+                    let mut any = false;
+                    for action in self.bindings.released(key) {
+                        if let Some(flag) = self.held.flag(action) {
+                            *flag = false;
+                            any = true;
+                        }
+                    }
+                    if !any {
+                        return None;
+                    }
+                }
                 ctl.key_pan(self.held.pan());
                 ctl.key_zoom(self.held.zoom());
             }
-            WindowEvent::Focused(false) => {
-                self.held = Held::default();
-                ctl.key_pan(DVec2::ZERO);
-                ctl.key_zoom(0.0);
-                if self.pan_buttons != 0 {
-                    self.pan_buttons = 0;
-                    ctl.drag_end(now);
-                }
-            }
+            WindowEvent::Focused(false) => self.release_all(ctl),
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 ctl.rescale(scale_factor / self.scale_factor);
                 self.scale_factor = *scale_factor;
@@ -141,6 +217,18 @@ impl Input {
             }
             WindowEvent::Moved(_) => self.window_rect_changed(ctl, window),
             _ => (),
+        }
+        None
+    }
+
+    /// Lets go of every held key and pan button, as when the window loses focus.
+    fn release_all(&mut self, ctl: &mut Controller) {
+        self.held = Held::default();
+        ctl.key_pan(DVec2::ZERO);
+        ctl.key_zoom(0.0);
+        if self.pan_buttons != 0 {
+            self.pan_buttons = 0;
+            ctl.drag_end(self.epoch.elapsed().as_secs_f64());
         }
     }
 

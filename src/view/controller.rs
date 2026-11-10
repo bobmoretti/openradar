@@ -7,41 +7,19 @@ use glam::DVec2;
 
 use super::camera::{Camera, Rect, ScreenQuad};
 use super::fly_to::{FlyTo, View};
+use crate::config;
 use crate::theater::BMS_FT_PER_M;
 
-/// Zoom per wheel notch.
-const WHEEL_STEP: f64 = 1.25;
-/// Largest zoom per notch when notches arrive in quick succession.
-const WHEEL_STEP_MAX: f64 = 1.6;
 /// Notches closer together than this (seconds) count as one fast spin.
 const WHEEL_RAMP_WINDOW: f64 = 0.06;
 const WHEEL_RAMP_PER_NOTCH: f64 = 0.08;
-/// Time constant of the zoom easing, seconds; settles in about 100 ms.
-const ZOOM_TAU: f64 = 0.022;
-/// Log-zoom change per pixel of touchpad scroll.
-const ZOOM_PER_PIXEL: f64 = std::f64::consts::LN_2 / 250.0;
-/// Zoom factor per second while a zoom key is held.
-const KEY_ZOOM_RATE: f64 = 4.0;
 
 /// Closest zoom: 4 pixels per BMS foot.
 const MAX_SCALE: f64 = 4.0 * BMS_FT_PER_M;
-/// Viewport fraction left around the theater when fitting it.
-const FIT_MARGIN: f64 = 0.02;
-/// Viewport fraction left around the theater at the furthest zoom.
-const ZOOM_OUT_MARGIN: f64 = 0.2;
 
-/// Pointer travel, in pixels, before a press becomes a drag.
-const DRAG_THRESHOLD: f64 = 5.0;
 /// Release velocity is measured over this much of the end of the drag, seconds.
 const FLING_WINDOW: f64 = 0.05;
-const FLING_MIN_SPEED: f64 = 100.0;
-const FLING_MAX_SPEED: f64 = 8000.0;
-const FLING_TAU: f64 = 0.15;
 const FLING_STOP_SPEED: f64 = 5.0;
-
-/// Keyboard pan speed, in viewports (shorter side) per second.
-const KEY_PAN_SPEED: f64 = 0.9;
-const KEY_PAN_TAU: f64 = 0.08;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum ZoomAnchor {
@@ -57,6 +35,7 @@ struct Drag {
 }
 
 pub struct Controller {
+    cfg: config::Camera,
     camera: Camera,
     theater: Rect,
     target_log_zoom: f64,
@@ -74,10 +53,11 @@ pub struct Controller {
 
 impl Controller {
     /// A controller showing the whole theater.
-    pub fn new(viewport: DVec2, theater: Rect) -> Self {
+    pub fn new(viewport: DVec2, theater: Rect, cfg: config::Camera) -> Self {
         let mut camera = Camera::new(viewport);
-        camera.fit(theater, FIT_MARGIN);
+        camera.fit(theater, cfg.fit_margin);
         Self {
+            cfg,
             camera,
             theater,
             target_log_zoom: camera.log_zoom(),
@@ -92,6 +72,11 @@ impl Controller {
             key_zoom: 0.0,
             flight: None,
         }
+    }
+
+    /// Changes how the camera feels from here on; the view itself stays put.
+    pub fn set_config(&mut self, cfg: config::Camera) {
+        self.cfg = cfg;
     }
 
     pub fn camera(&self) -> &Camera {
@@ -111,7 +96,7 @@ impl Controller {
         }
         self.theater = theater;
         self.stop();
-        self.camera.fit(theater, FIT_MARGIN);
+        self.camera.fit(theater, self.cfg.fit_margin);
         self.target_log_zoom = self.camera.log_zoom();
     }
 
@@ -130,10 +115,10 @@ impl Controller {
             self.last_notch = Some((time, lines));
         }
         let step = if whole_notch {
-            (WHEEL_STEP * (1.0 + WHEEL_RAMP_PER_NOTCH * self.notch_streak as f64))
-                .min(WHEEL_STEP_MAX)
+            (self.cfg.wheel_step * (1.0 + WHEEL_RAMP_PER_NOTCH * self.notch_streak as f64))
+                .min(self.cfg.wheel_step_max)
         } else {
-            WHEEL_STEP
+            self.cfg.wheel_step
         };
         self.set_target(self.target_log_zoom + lines * step.ln());
     }
@@ -141,7 +126,8 @@ impl Controller {
     /// Touchpad scroll in pixels (positive zooms in). Applied immediately: the fingers already
     /// move smoothly.
     pub fn wheel_pixels(&mut self, pixels: f64, cursor: DVec2) {
-        self.zoom_now(pixels * ZOOM_PER_PIXEL, cursor);
+        let per_pixel = std::f64::consts::LN_2 / self.cfg.scroll_pixels_per_doubling;
+        self.zoom_now(pixels * per_pixel, cursor);
     }
 
     /// Pinch gesture; `delta` is the change in magnification (0.1 is 10% bigger).
@@ -153,7 +139,7 @@ impl Controller {
     pub fn cursor_moved(&mut self, cursor: DVec2, time: f64) {
         self.cursor = Some(cursor);
         let Some(drag) = &mut self.drag else { return };
-        if !drag.active && cursor.distance(drag.press) >= DRAG_THRESHOLD {
+        if !drag.active && cursor.distance(drag.press) >= self.cfg.drag_threshold {
             drag.active = true;
         }
         if drag.active {
@@ -208,8 +194,8 @@ impl Controller {
             && t1 - t0 > 1e-3
         {
             let velocity = (p1 - p0) / (t1 - t0);
-            if velocity.length() >= FLING_MIN_SPEED {
-                self.fling = velocity.clamp_length_max(FLING_MAX_SPEED);
+            if velocity.length() >= self.cfg.fling.min_speed {
+                self.fling = velocity.clamp_length_max(self.cfg.fling.max_speed);
             }
         }
         true
@@ -239,7 +225,7 @@ impl Controller {
 
     /// Animates to a view of the whole theater.
     pub fn fit_theater(&mut self) {
-        let zoom = self.camera.fit_log_zoom(self.theater, FIT_MARGIN);
+        let zoom = self.camera.fit_log_zoom(self.theater, self.cfg.fit_margin);
         self.fly_to(self.theater.center(), zoom);
     }
 
@@ -255,7 +241,7 @@ impl Controller {
             center,
             width: width(log_zoom),
         };
-        self.flight = Some(FlyTo::new(from, to));
+        self.flight = Some(FlyTo::new(from, to, &self.cfg.fly_to));
     }
 
     /// The window was resized to `viewport` pixels and its top-left corner moved by
@@ -298,11 +284,11 @@ impl Controller {
         }
 
         if self.key_zoom != 0.0 {
-            self.set_target(self.target_log_zoom + self.key_zoom * KEY_ZOOM_RATE.ln() * dt);
+            self.set_target(self.target_log_zoom + self.key_zoom * self.cfg.key_zoom_rate.ln() * dt);
         }
         let current = self.camera.log_zoom();
         if current != self.target_log_zoom {
-            let mut next = current + (self.target_log_zoom - current) * smoothing(dt, ZOOM_TAU);
+            let mut next = current + (self.target_log_zoom - current) * smoothing(dt, self.cfg.zoom_tau);
             if (self.target_log_zoom - next).abs() < 1e-4 {
                 next = self.target_log_zoom;
             }
@@ -314,17 +300,18 @@ impl Controller {
         }
 
         if self.fling != DVec2::ZERO {
-            let decay = (-dt / FLING_TAU).exp();
-            self.camera.pan_px(self.fling * FLING_TAU * (1.0 - decay));
+            let tau = self.cfg.fling.tau;
+            let decay = (-dt / tau).exp();
+            self.camera.pan_px(self.fling * tau * (1.0 - decay));
             self.fling *= decay;
             if self.fling.length() < FLING_STOP_SPEED {
                 self.fling = DVec2::ZERO;
             }
         }
 
-        let speed = KEY_PAN_SPEED * self.camera.viewport().min_element();
+        let speed = self.cfg.key_pan_speed * self.camera.viewport().min_element();
         let wanted = self.key_pan * speed;
-        self.key_pan_velocity += (wanted - self.key_pan_velocity) * smoothing(dt, KEY_PAN_TAU);
+        self.key_pan_velocity += (wanted - self.key_pan_velocity) * smoothing(dt, self.cfg.key_pan_tau);
         if wanted == DVec2::ZERO && self.key_pan_velocity.length() < 1.0 {
             self.key_pan_velocity = DVec2::ZERO;
         }
@@ -345,7 +332,7 @@ impl Controller {
         let current = self.camera.log_zoom();
         let min = self
             .camera
-            .fit_log_zoom(self.theater, ZOOM_OUT_MARGIN)
+            .fit_log_zoom(self.theater, self.cfg.zoom_out_margin)
             .min(current);
         let max = MAX_SCALE.ln().max(current);
         self.target_log_zoom = log_zoom.clamp(min, max);
@@ -380,6 +367,9 @@ mod tests {
         max: DVec2::splat(1_024_000.0),
     };
     const VIEWPORT: DVec2 = DVec2::new(1600.0, 900.0);
+    const WHEEL_STEP: f64 = 1.25;
+    const WHEEL_STEP_MAX: f64 = 1.6;
+    const ZOOM_OUT_MARGIN: f64 = 0.2;
 
     fn close(a: f64, b: f64, tol: f64) -> bool {
         (a - b).abs() <= tol
@@ -403,7 +393,7 @@ mod tests {
 
     #[test]
     fn wheel_zoom_settles_on_target() {
-        let mut ctl = Controller::new(VIEWPORT, KTO);
+        let mut ctl = Controller::new(VIEWPORT, KTO, config::Camera::default());
         let start = ctl.camera().log_zoom();
         ctl.wheel_lines(1.0, DVec2::new(400.0, 300.0), 0.0);
         run(&mut ctl, 0.2, 144.0);
@@ -418,8 +408,8 @@ mod tests {
     #[test]
     fn zoom_is_frame_rate_independent() {
         let cursor = DVec2::new(1200.0, 200.0);
-        let mut slow = Controller::new(VIEWPORT, KTO);
-        let mut fast = Controller::new(VIEWPORT, KTO);
+        let mut slow = Controller::new(VIEWPORT, KTO, config::Camera::default());
+        let mut fast = Controller::new(VIEWPORT, KTO, config::Camera::default());
         slow.wheel_lines(3.0, cursor, 0.0);
         fast.wheel_lines(3.0, cursor, 0.0);
         run(&mut slow, 0.05, 60.0);
@@ -434,7 +424,7 @@ mod tests {
 
     #[test]
     fn anchor_is_exact_on_every_frame() {
-        let mut ctl = Controller::new(VIEWPORT, KTO);
+        let mut ctl = Controller::new(VIEWPORT, KTO, config::Camera::default());
         let cursor = DVec2::new(1337.0, 123.0);
         ctl.wheel_lines(4.0, cursor, 0.0);
         let under = ctl.camera().screen_to_world(cursor);
@@ -447,7 +437,7 @@ mod tests {
 
     #[test]
     fn cursor_moving_mid_zoom_reanchors() {
-        let mut ctl = Controller::new(VIEWPORT, KTO);
+        let mut ctl = Controller::new(VIEWPORT, KTO, config::Camera::default());
         ctl.wheel_lines(4.0, DVec2::new(100.0, 100.0), 0.0);
         ctl.update(1.0 / 144.0);
         let moved = DVec2::new(900.0, 600.0);
@@ -459,7 +449,7 @@ mod tests {
 
     #[test]
     fn zoom_target_is_clamped() {
-        let mut ctl = Controller::new(VIEWPORT, KTO);
+        let mut ctl = Controller::new(VIEWPORT, KTO, config::Camera::default());
         let cursor = VIEWPORT * 0.5;
         ctl.wheel_lines(1000.0, cursor, 0.0);
         run(&mut ctl, 1.0, 60.0);
@@ -472,7 +462,7 @@ mod tests {
 
     #[test]
     fn fast_notches_ramp_up_to_cap() {
-        let mut ctl = Controller::new(VIEWPORT, KTO);
+        let mut ctl = Controller::new(VIEWPORT, KTO, config::Camera::default());
         let mut last = ctl.target_log_zoom;
         let mut steps = Vec::new();
         for i in 0..20 {
@@ -491,7 +481,7 @@ mod tests {
 
     #[test]
     fn drag_grabs_one_to_one() {
-        let mut ctl = Controller::new(VIEWPORT, KTO);
+        let mut ctl = Controller::new(VIEWPORT, KTO, config::Camera::default());
         let press = DVec2::new(500.0, 500.0);
         ctl.cursor_moved(press, 0.0);
         let grabbed = ctl.camera().screen_to_world(press);
@@ -506,7 +496,7 @@ mod tests {
 
     #[test]
     fn click_is_not_a_drag() {
-        let mut ctl = Controller::new(VIEWPORT, KTO);
+        let mut ctl = Controller::new(VIEWPORT, KTO, config::Camera::default());
         ctl.cursor_moved(DVec2::new(10.0, 10.0), 0.0);
         let before = *ctl.camera();
         ctl.drag_begin(0.0);
@@ -526,7 +516,7 @@ mod tests {
 
     #[test]
     fn fast_release_flings_and_decays() {
-        let mut ctl = Controller::new(VIEWPORT, KTO);
+        let mut ctl = Controller::new(VIEWPORT, KTO, config::Camera::default());
         fling_from(&mut ctl, 0.1);
         assert!(ctl.is_animating());
         let before = ctl.camera().center();
@@ -540,15 +530,15 @@ mod tests {
 
     #[test]
     fn stationary_release_does_not_fling() {
-        let mut ctl = Controller::new(VIEWPORT, KTO);
+        let mut ctl = Controller::new(VIEWPORT, KTO, config::Camera::default());
         fling_from(&mut ctl, 0.5);
         assert!(!ctl.is_animating());
     }
 
     #[test]
     fn fling_is_frame_rate_independent() {
-        let mut slow = Controller::new(VIEWPORT, KTO);
-        let mut fast = Controller::new(VIEWPORT, KTO);
+        let mut slow = Controller::new(VIEWPORT, KTO, config::Camera::default());
+        let mut fast = Controller::new(VIEWPORT, KTO, config::Camera::default());
         fling_from(&mut slow, 0.1);
         fling_from(&mut fast, 0.1);
         run(&mut slow, 0.1, 60.0);
@@ -558,7 +548,7 @@ mod tests {
 
     #[test]
     fn fit_theater_flies_home_and_input_cancels() {
-        let mut ctl = Controller::new(VIEWPORT, KTO);
+        let mut ctl = Controller::new(VIEWPORT, KTO, config::Camera::default());
         let home = *ctl.camera();
         ctl.fly_to(DVec2::new(200_000.0, 700_000.0), 1.0);
         run(&mut ctl, 2.0, 60.0);
@@ -577,7 +567,7 @@ mod tests {
 
     #[test]
     fn key_pan_moves_view_and_stops() {
-        let mut ctl = Controller::new(VIEWPORT, KTO);
+        let mut ctl = Controller::new(VIEWPORT, KTO, config::Camera::default());
         let start = ctl.camera().center();
         ctl.key_pan(DVec2::new(1.0, 0.0));
         run(&mut ctl, 0.5, 60.0);
@@ -589,7 +579,7 @@ mod tests {
 
     #[test]
     fn rescale_keeps_physical_size_and_center() {
-        let mut ctl = Controller::new(VIEWPORT, KTO);
+        let mut ctl = Controller::new(VIEWPORT, KTO, config::Camera::default());
         let (center, scale) = (ctl.camera().center(), ctl.camera().scale());
         ctl.rescale(1.5);
         ctl.resized_keep_center(VIEWPORT * 1.5);
@@ -600,7 +590,7 @@ mod tests {
 
     #[test]
     fn same_theater_keeps_view() {
-        let mut ctl = Controller::new(VIEWPORT, KTO);
+        let mut ctl = Controller::new(VIEWPORT, KTO, config::Camera::default());
         ctl.wheel_lines(3.0, DVec2::new(10.0, 10.0), 0.0);
         run(&mut ctl, 0.5, 60.0);
         let view = *ctl.camera();

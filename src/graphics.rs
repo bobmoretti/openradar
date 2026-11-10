@@ -28,11 +28,10 @@ use texture::Textures;
 pub use texture::{Texture, TextureHandle};
 use timing::FrameTimings;
 
+use crate::config::Vsync;
 use crate::graphics::frame::Frame;
 
 const NUM_FRAMES_IN_FLIGHT: usize = 2;
-
-const CLEAR_COLOR: [f32; 4] = [0.05, 0.05, 0.08, 1.0];
 
 /// What to draw in a frame.
 #[derive(Default)]
@@ -68,11 +67,19 @@ pub(super) struct VulkanCore {
     window_extent: vk::Extent2D,
     /// Set by resize / SUBOPTIMAL / OUT_OF_DATE; cleared when the swapchain is rebuilt.
     swapchain_dirty: bool,
+    /// Linear RGBA the frame is cleared to before the map is drawn.
+    clear_color: [f32; 4],
     timings: FrameTimings,
 }
 
 impl VulkanCore {
-    pub fn new(window: WindowHandle, display: DisplayHandle, size: PhysicalSize<u32>) -> Self {
+    pub fn new(
+        window: WindowHandle,
+        display: DisplayHandle,
+        size: PhysicalSize<u32>,
+        clear_color: [f32; 4],
+        vsync: Vsync,
+    ) -> Self {
         let instance = Instance::new(display);
 
         let surface_loader = khr::surface::Instance::new(&instance.entry, &instance.raw);
@@ -111,7 +118,9 @@ impl VulkanCore {
             &surface_loader,
             surface,
             window_extent,
+            vsync,
         );
+        log::info!("Present mode: {:?}", swapchain.present_mode);
 
         let frames: [frame::Frame; NUM_FRAMES_IN_FLIGHT] =
             std::array::from_fn(|idx| Frame::new(idx as u32, &device));
@@ -134,6 +143,7 @@ impl VulkanCore {
             map_pipeline,
             window_extent,
             swapchain_dirty: false,
+            clear_color,
             timings: FrameTimings::new(),
         }
     }
@@ -145,6 +155,16 @@ impl VulkanCore {
             width: size.width,
             height: size.height,
         };
+        self.swapchain_dirty = true;
+    }
+
+    pub fn set_clear_color(&mut self, linear_rgba: [f32; 4]) {
+        self.clear_color = linear_rgba;
+    }
+
+    /// Changes frame pacing; like a resize, the swapchain is rebuilt on the next frame.
+    pub fn set_vsync(&mut self, vsync: Vsync) {
+        self.swapchain.vsync = vsync;
         self.swapchain_dirty = true;
     }
 
@@ -167,9 +187,10 @@ impl VulkanCore {
             self.window_extent,
         );
         log::debug!(
-            "Recreated swapchain at {}x{}",
+            "Recreated swapchain at {}x{}, {:?}",
             self.swapchain.extent.width,
-            self.swapchain.extent.height
+            self.swapchain.extent.height,
+            self.swapchain.present_mode
         );
         let format = self.swapchain.format.format;
         if format != self.map_pipeline.format {
@@ -222,7 +243,7 @@ impl VulkanCore {
             .store_op(vk::AttachmentStoreOp::STORE)
             .clear_value(vk::ClearValue {
                 color: vk::ClearColorValue {
-                    float32: CLEAR_COLOR,
+                    float32: self.clear_color,
                 },
             })];
         let area = vk::Rect2D {
