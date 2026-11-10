@@ -14,6 +14,8 @@ mod gui;
 mod image;
 mod instance;
 mod map_pipeline;
+mod pipeline;
+mod pipelines;
 mod swapchain;
 mod texture;
 mod timing;
@@ -24,8 +26,8 @@ pub use gui::GuiFrame;
 use gui::GuiRenderer;
 use image::ImageState;
 use instance::Instance;
-use map_pipeline::MapPipeline;
 pub use map_pipeline::Quad;
+use pipelines::Pipelines;
 use swapchain::{Swapchain, SwapchainImage};
 use texture::Textures;
 pub use texture::{Texture, TextureHandle};
@@ -67,7 +69,7 @@ pub(super) struct VulkanCore {
     next: Option<Prepared>,
     textures: Textures,
     bindless: Bindless,
-    map_pipeline: MapPipeline,
+    pipelines: Pipelines,
     gui: GuiRenderer,
     /// Latest window size from winit; the swapchain is rebuilt to match it lazily.
     window_extent: vk::Extent2D,
@@ -132,7 +134,7 @@ impl VulkanCore {
             std::array::from_fn(|idx| Frame::new(idx as u32, &device));
         let textures = Textures::new(&device);
         let bindless = Bindless::new(&device);
-        let map_pipeline = MapPipeline::new(&device, bindless.layout, swapchain.format.format);
+        let pipelines = Pipelines::new(&device, &bindless, swapchain.format.format);
         let gui = GuiRenderer::new(&instance.raw, &device, swapchain.format.format);
 
         VulkanCore {
@@ -147,7 +149,7 @@ impl VulkanCore {
             next: None,
             textures,
             bindless,
-            map_pipeline,
+            pipelines,
             gui,
             window_extent,
             swapchain_dirty: false,
@@ -201,9 +203,12 @@ impl VulkanCore {
             self.swapchain.present_mode
         );
         let format = self.swapchain.format.format;
-        if format != self.map_pipeline.format {
-            unsafe { self.map_pipeline.destroy(&self.device) };
-            self.map_pipeline = MapPipeline::new(&self.device, self.bindless.layout, format);
+        // Recreating the swapchain waited for the device to go idle.
+        let rebuilt = unsafe {
+            self.pipelines
+                .set_format(&self.device, &self.bindless, format)
+        };
+        if rebuilt {
             self.gui.set_format(format);
         }
         Ok(())
@@ -283,8 +288,9 @@ impl VulkanCore {
         if let Some((handle, quad)) = view.map
             && let Some(texture) = self.textures.get(handle)
         {
-            self.map_pipeline
-                .draw(&self.device, cmd, self.bindless.set, quad, texture.slot);
+            self.pipelines
+                .map
+                .draw(&self.device, cmd, &self.bindless, quad, texture.slot);
         }
         if let Some(gui) = &view.gui {
             self.gui.draw(cmd, img.extent, gui);
@@ -349,7 +355,7 @@ impl Drop for VulkanCore {
             let _ = self.device.raw.device_wait_idle();
             self.textures.destroy(&self.device, &mut self.allocator);
             self.gui.destroy(&self.device);
-            self.map_pipeline.destroy(&self.device);
+            self.pipelines.destroy(&self.device);
             self.bindless.destroy(&self.device);
             for frame in &mut self.frames {
                 frame.destroy(&self.device);
