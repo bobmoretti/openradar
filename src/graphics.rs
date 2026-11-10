@@ -56,9 +56,6 @@ pub(super) struct VulkanCore {
     // ManuallyDrop so it can be dropped before the device is destroyed.
     allocator: ManuallyDrop<Allocator>,
     swapchain: Swapchain,
-    /// Replaced swapchains with the number of the first frame submitted after their last
-    /// present; destroyed once that frame has finished.
-    retired_swapchains: Vec<(Swapchain, u32)>,
     frames: [frame::Frame; NUM_FRAMES_IN_FLIGHT],
     frame_count: u32,
     /// The next frame, waited for and acquired at the end of the previous one so input
@@ -71,8 +68,6 @@ pub(super) struct VulkanCore {
     window_extent: vk::Extent2D,
     /// Set by resize / SUBOPTIMAL / OUT_OF_DATE; cleared when the swapchain is rebuilt.
     swapchain_dirty: bool,
-    /// A resize arrived since the last frame started.
-    resized: bool,
     timings: FrameTimings,
 }
 
@@ -111,7 +106,7 @@ impl VulkanCore {
             height: size.height,
         };
         let swapchain = Swapchain::new(
-            &instance,
+            &instance.raw,
             &device,
             &surface_loader,
             surface,
@@ -131,7 +126,6 @@ impl VulkanCore {
             device,
             allocator: ManuallyDrop::new(allocator),
             swapchain,
-            retired_swapchains: Vec::new(),
             frames,
             frame_count: 0,
             next: None,
@@ -140,7 +134,6 @@ impl VulkanCore {
             map_pipeline,
             window_extent,
             swapchain_dirty: false,
-            resized: false,
             timings: FrameTimings::new(),
         }
     }
@@ -153,32 +146,26 @@ impl VulkanCore {
             height: size.height,
         };
         self.swapchain_dirty = true;
-        self.resized = true;
-    }
-
-    /// Whether frames can be drawn during an interactive resize without presenting a stale
-    /// image first. Without this the caller should skip rendering until the resize ends.
-    pub fn draws_while_resizing(&self) -> bool {
-        self.device.swapchain_maintenance1.is_some()
     }
 
     fn is_minimized(&self) -> bool {
         self.window_extent.width == 0 || self.window_extent.height == 0
     }
 
-    /// Rebuilds the swapchain at the current window size without waiting for the GPU; the
-    /// old one is destroyed later by `retire_swapchains`. Must not be called while an image
-    /// is held in `next`.
+    /// Rebuilds the swapchain at the current window size, giving up any image held in `next`.
+    /// Waits for the device to go idle, so nothing in flight still references the old images.
     fn recreate_swapchain(&mut self) -> Result<(), vk::Result> {
-        debug_assert!(self.next.is_none());
+        // The held image is never presented; it goes away with its swapchain.
+        if let Some(Prepared { slot, .. }) = self.next.take() {
+            self.frames[slot].consume_acquire(&self.device)?;
+        }
         self.swapchain_dirty = false;
-        let old = self.swapchain.recreate(
+        self.swapchain.recreate(
             &self.device,
             &self.surface_loader,
             self.surface,
             self.window_extent,
         );
-        self.retired_swapchains.push((old, self.frame_count));
         log::debug!(
             "Recreated swapchain at {}x{}",
             self.swapchain.extent.width,
@@ -186,27 +173,10 @@ impl VulkanCore {
         );
         let format = self.swapchain.format.format;
         if format != self.map_pipeline.format {
-            for frame in &self.frames {
-                frame.wait(&self.device)?;
-            }
             unsafe { self.map_pipeline.destroy(&self.device) };
             self.map_pipeline = MapPipeline::new(&self.device, self.bindless.layout, format);
         }
         Ok(())
-    }
-
-    /// Destroys replaced swapchains whose presents are done. Their last present was queued
-    /// before frame `retired_at` was submitted, so it's finished once that frame's fence has
-    /// been waited on. `completed_frame` is a frame number whose fence has been waited on,
-    /// which means every frame up to `NUM_FRAMES_IN_FLIGHT` before it has finished.
-    fn retire_swapchains(&mut self, completed_frame: u32) {
-        self.retired_swapchains.retain_mut(|(swapchain, retired_at)| {
-            let done = completed_frame.wrapping_sub(*retired_at) >= NUM_FRAMES_IN_FLIGHT as u32;
-            if done {
-                unsafe { swapchain.destroy(&self.device) };
-            }
-            !done
-        });
     }
 
     /// Starts loading a KTX2 texture in the background; see [`VulkanCore::texture`].
@@ -227,23 +197,13 @@ impl VulkanCore {
     /// Records, submits and presents `view`, then waits for the next frame slot and acquires
     /// its image before returning. Doing the blocking after present means the event loop
     /// handles any input that arrived meanwhile before the next frame is built.
-    ///
-    /// `resizing` is true while the user is dragging a window edge (where the platform tells).
-    pub fn render_frame(&mut self, view: &FrameView, resizing: bool) -> Result<(), vk::Result> {
-        let resized = std::mem::take(&mut self.resized);
-        // A scaled swapchain stays presentable at the old size, so while a drag keeps
-        // resizing, frames go into it and the rebuild waits for the size to settle.
-        let defer = self.swapchain.scaled && resized && resizing;
-        if self.swapchain_dirty
-            && !defer
-            && self.device.swapchain_maintenance1.is_some()
-            && let Some(Prepared { slot, image }) = self.next.take()
-        {
-            self.swapchain.release(&self.device, image)?;
-            self.frames[slot].consume_acquire(&self.device)?;
+    pub fn render_frame(&mut self, view: &FrameView) -> Result<(), vk::Result> {
+        // A zero-sized swapchain is invalid; the rebuild waits until the window is restored.
+        if self.swapchain_dirty && !self.is_minimized() {
+            self.recreate_swapchain()?;
         }
         if self.next.is_none() {
-            self.prepare_next(true)?;
+            self.prepare_next()?;
         }
         // Nothing prepared means the window is minimized or the swapchain is out of date.
         let Some(Prepared { slot, image: mut img }) = self.next.take() else {
@@ -289,11 +249,6 @@ impl VulkanCore {
         if let Some((handle, quad)) = view.map
             && let Some(texture) = self.textures.get(handle)
         {
-            let quad = if self.swapchain.scaled {
-                fit_to_image(quad, self.window_extent, img.extent)
-            } else {
-                quad
-            };
             self.map_pipeline
                 .draw(&self.device, cmd, self.bindless.set, quad, texture.slot);
         }
@@ -307,9 +262,7 @@ impl VulkanCore {
         }
         self.frame_count = self.frame_count.wrapping_add(1);
         let t_pres = Instant::now();
-        // A scaled swapchain is rebuilt at the start of the next frame instead, once it's
-        // known whether the drag that dirtied it is still going.
-        let [t_wait, t_acq] = self.prepare_next(!self.swapchain.scaled)?;
+        let [t_wait, t_acq] = self.prepare_next()?;
         self.timings.record(
             t0,
             [t_sub - t0, t_pres - t_sub, t_wait - t_pres, t_acq - t_wait],
@@ -317,10 +270,10 @@ impl VulkanCore {
         Ok(())
     }
 
-    /// Streams textures, then (unless minimized) rebuilds a dirty swapchain if `rebuild`, waits
-    /// for the next frame slot and acquires an image into `next`. An out-of-date swapchain is
-    /// always rebuilt. Returns when the wait and the acquire finished.
-    fn prepare_next(&mut self, rebuild: bool) -> Result<[Instant; 2], vk::Result> {
+    /// Streams textures, then (unless minimized) waits for the next frame slot and acquires an
+    /// image into `next`. Holds nothing if the swapchain turns out to be out of date. Returns
+    /// when the wait and the acquire finished.
+    fn prepare_next(&mut self) -> Result<[Instant; 2], vk::Result> {
         self.textures.update(&self.device, &mut self.allocator);
         for (slot, image_view) in self.textures.take_ready() {
             self.bindless.write_texture(&self.device, slot, image_view);
@@ -331,22 +284,16 @@ impl VulkanCore {
             let now = Instant::now();
             return Ok([now, now]);
         }
-        if self.swapchain_dirty && rebuild {
-            self.recreate_swapchain()?;
-        }
 
         let slot = self.frame_count as usize % NUM_FRAMES_IN_FLIGHT;
         self.frames[slot].wait(&self.device)?;
         self.textures
             .retire(&self.device, &mut self.allocator, self.frame_count);
-        self.retire_swapchains(self.frame_count);
         let t_wait = Instant::now();
-        let mut acquired = self.swapchain.acquire(self.frames[slot].image_acq_sem)?;
-        if acquired.is_none() {
-            // The fence stays signaled (wait doesn't reset it), so the slot is still usable.
-            self.recreate_swapchain()?;
-            acquired = self.swapchain.acquire(self.frames[slot].image_acq_sem)?;
-        }
+        let acquired = self.swapchain.acquire(self.frames[slot].image_acq_sem)?;
+        // The fence stays signaled (wait doesn't reset it), so the slot is still usable after
+        // the rebuild.
+        self.swapchain_dirty |= acquired.is_none();
         self.next = acquired.map(|image| Prepared { slot, image });
         Ok([t_wait, Instant::now()])
     }
@@ -369,31 +316,11 @@ impl Drop for VulkanCore {
             for frame in &mut self.frames {
                 frame.destroy(&self.device);
             }
-            for (swapchain, _) in &mut self.retired_swapchains {
-                swapchain.destroy(&self.device);
-            }
             self.swapchain.destroy(&self.device);
             ManuallyDrop::drop(&mut self.allocator);
             self.device.destroy();
             self.surface_loader.destroy_surface(self.surface, None);
             self.instance.destroy();
         }
-    }
-}
-
-/// Maps a quad laid out for a `window`-sized target onto a smaller or larger `image` that is
-/// presented one-to-one at the window's top-left, so it stays where it is on screen.
-fn fit_to_image(quad: Quad, window: vk::Extent2D, image: vk::Extent2D) -> Quad {
-    let sx = window.width as f32 / image.width as f32;
-    let sy = window.height as f32 / image.height as f32;
-    let [x0, y0, x1, y1] = quad.ndc;
-    Quad {
-        ndc: [
-            (x0 + 1.0) * sx - 1.0,
-            (y0 + 1.0) * sy - 1.0,
-            (x1 + 1.0) * sx - 1.0,
-            (y1 + 1.0) * sy - 1.0,
-        ],
-        uv: quad.uv,
     }
 }

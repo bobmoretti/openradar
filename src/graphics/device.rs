@@ -1,9 +1,6 @@
 use std::ffi::CString;
 
-use ash::{
-    ext::{debug_utils, swapchain_maintenance1},
-    khr, vk,
-};
+use ash::{ext::debug_utils, khr, vk};
 
 use super::instance::Instance;
 
@@ -13,9 +10,6 @@ pub(super) struct Device {
     pub queue_family: u32,
     pub queue: vk::Queue,
     pub properties: vk::PhysicalDeviceProperties,
-    /// VK_EXT_swapchain_maintenance1, when the driver has it: lets an acquired image be
-    /// released without presenting it, and swapchains be created with present scaling.
-    pub swapchain_maintenance1: Option<swapchain_maintenance1::Device>,
     debug_utils: Option<debug_utils::Device>,
 }
 
@@ -42,12 +36,7 @@ impl Device {
             .queue_family_index(queue_family)
             .queue_priorities(&queue_priorities)];
 
-        let maintenance1 =
-            instance.surface_caps2.is_some() && swapchain_maintenance1_supported(&instance.raw, gpu);
-        let mut device_extensions = vec![khr::swapchain::NAME.as_ptr()];
-        if maintenance1 {
-            device_extensions.push(swapchain_maintenance1::NAME.as_ptr());
-        }
+        let device_extensions = [khr::swapchain::NAME.as_ptr()];
 
         let bc7 = unsafe {
             instance
@@ -78,19 +67,12 @@ impl Device {
             .synchronization2(true)
             .dynamic_rendering(true);
 
-        let mut maintenance1_features =
-            vk::PhysicalDeviceSwapchainMaintenance1FeaturesEXT::default()
-                .swapchain_maintenance1(true);
-
-        let mut dci = vk::DeviceCreateInfo::default()
+        let dci = vk::DeviceCreateInfo::default()
             .enabled_extension_names(&device_extensions)
             .queue_create_infos(&qcis)
             .enabled_features(&vk10)
             .push_next(&mut vk12)
             .push_next(&mut vk13);
-        if maintenance1 {
-            dci = dci.push_next(&mut maintenance1_features);
-        }
 
         let raw = unsafe { instance.raw.create_device(gpu, &dci, None) }
             .expect("Failed to create vulkan device instance.");
@@ -101,9 +83,6 @@ impl Device {
         let debug_utils = instance
             .debug_utils_enabled
             .then(|| debug_utils::Device::new(&instance.raw, &raw));
-        let swapchain_maintenance1 =
-            maintenance1.then(|| swapchain_maintenance1::Device::new(&instance.raw, &raw));
-        log::info!("VK_EXT_swapchain_maintenance1: {maintenance1}");
 
         let device = Device {
             gpu,
@@ -111,7 +90,6 @@ impl Device {
             queue_family,
             queue,
             properties,
-            swapchain_maintenance1,
             debug_utils,
         };
         device.set_name(gpu, &get_name(&instance.raw, gpu));
@@ -158,22 +136,6 @@ fn select_gpu(instance: &ash::Instance) -> vk::PhysicalDevice {
     let gpu = gpus[0];
     log::info!("Selected GPU: {}", get_name(instance, gpu));
     gpu
-}
-
-fn swapchain_maintenance1_supported(instance: &ash::Instance, gpu: vk::PhysicalDevice) -> bool {
-    let extensions =
-        unsafe { instance.enumerate_device_extension_properties(gpu) }.unwrap_or_default();
-    let listed = extensions.iter().any(|ext| {
-        ext.extension_name_as_c_str()
-            .is_ok_and(|name| name == swapchain_maintenance1::NAME)
-    });
-    if !listed {
-        return false;
-    }
-    let mut maintenance1 = vk::PhysicalDeviceSwapchainMaintenance1FeaturesEXT::default();
-    let mut features = vk::PhysicalDeviceFeatures2::default().push_next(&mut maintenance1);
-    unsafe { instance.get_physical_device_features2(gpu, &mut features) };
-    maintenance1.swapchain_maintenance1 == vk::TRUE
 }
 
 fn get_name(instance: &ash::Instance, gpu: vk::PhysicalDevice) -> String {

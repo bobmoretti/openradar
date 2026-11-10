@@ -28,13 +28,6 @@ thiserror = "2.0.21"
 winit = "0.30.13"
 zstd = "0.14.3"
 
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.52", features = [
-    "Win32_Foundation",
-    "Win32_UI_Shell",
-    "Win32_UI_WindowsAndMessaging",
-] }
-
 [dev-dependencies]
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 orng-assets = { path = "crates/orng-assets", features = ["convert"] }

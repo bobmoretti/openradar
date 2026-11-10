@@ -102,7 +102,7 @@ impl Frame {
     }
 
     /// Consumes the pending signal on `image_acq_sem` after its image was acquired but not
-    /// rendered (released or abandoned). Submits a batch that only waits on it, fenced with the
+    /// rendered. Submits a batch that only waits on it, fenced with the
     /// frame fence, so the next `wait` also guarantees the semaphore is idle again.
     pub fn consume_acquire(&self, device: &Device) -> Result<(), vk::Result> {
         unsafe { device.raw.reset_fences(&[self.render_fence]) }?;

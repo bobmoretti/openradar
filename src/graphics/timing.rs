@@ -28,7 +28,7 @@ impl FrameTimings {
     }
 
     /// `start` is when the frame began; `phases` are record+submit, present, and the waits
-    /// for the next frame's fence (including any swapchain rebuild) and image.
+    /// for the next frame's fence and image.
     pub fn record(&mut self, start: Instant, phases: [Duration; 4]) {
         let between = self.last_end.map_or(Duration::ZERO, |e| start - e);
         let all = [between, phases[0], phases[1], phases[2], phases[3]];

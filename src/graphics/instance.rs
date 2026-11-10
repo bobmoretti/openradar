@@ -2,8 +2,7 @@ use std::borrow::Cow;
 use std::ffi::{CStr, c_void};
 
 use ash::{
-    ext::{debug_utils, surface_maintenance1},
-    khr::get_surface_capabilities2,
+    ext::debug_utils,
     vk::{self, make_api_version},
 };
 use winit::raw_window_handle::DisplayHandle;
@@ -16,9 +15,6 @@ pub(super) struct Instance {
     pub raw: ash::Instance,
     /// Whether VK_EXT_debug_utils is enabled (object names, messenger).
     pub debug_utils_enabled: bool,
-    /// Loader for VK_KHR_get_surface_capabilities2, present when VK_EXT_surface_maintenance1
-    /// is enabled too (needed for VK_EXT_swapchain_maintenance1 and present scaling queries).
-    pub surface_caps2: Option<get_surface_capabilities2::Instance>,
     debug: Option<(debug_utils::Instance, vk::DebugUtilsMessengerEXT)>,
 }
 
@@ -45,12 +41,6 @@ impl Instance {
         if debug_utils_enabled {
             ext_names.push(debug_utils::NAME.as_ptr());
         }
-        let surface_maintenance = instance_extension_available(&entry, surface_maintenance1::NAME)
-            && instance_extension_available(&entry, get_surface_capabilities2::NAME);
-        if surface_maintenance {
-            ext_names.push(get_surface_capabilities2::NAME.as_ptr());
-            ext_names.push(surface_maintenance1::NAME.as_ptr());
-        }
         if validation {
             layer_names.push(VALIDATION_LAYER.as_ptr());
         }
@@ -76,14 +66,11 @@ impl Instance {
                     .expect("Failed to create debug messenger.");
             (loader, messenger)
         });
-        let surface_caps2 =
-            surface_maintenance.then(|| get_surface_capabilities2::Instance::new(&entry, &raw));
 
         Instance {
             entry,
             raw,
             debug_utils_enabled,
-            surface_caps2,
             debug,
         }
     }

@@ -1,6 +1,5 @@
 mod assets;
 mod graphics;
-mod platform;
 mod theater;
 mod view;
 
@@ -83,7 +82,6 @@ struct Running {
     // order matters here, as the VulkanCore instance can't be dropped after the window
     vulkan: graphics::VulkanCore,
     window: Window,
-    size_move: platform::SizeMove,
     map: Option<graphics::TextureHandle>,
     view: view::Controller,
     input: view::Input,
@@ -105,11 +103,9 @@ impl ApplicationHandler for App {
         let viewport = DVec2::new(size.width.max(1) as f64, size.height.max(1) as f64);
         let view = view::Controller::new(viewport, theater::Theater::for_map(MAP).rect());
         let input = view::Input::new(&window);
-        let size_move = platform::SizeMove::new(&window);
         self.state = Some(Running {
             vulkan,
             window,
-            size_move,
             map,
             view,
             input,
@@ -153,12 +149,6 @@ impl ApplicationHandler for App {
                 state.vulkan.resize(size);
             }
             WindowEvent::RedrawRequested => {
-                let resizing = state.size_move.resizing();
-                // Without a way to drop the image acquired before the resize, drawing during
-                // the drag would show stale frames and block the resize loop; wait it out.
-                if resizing && !state.vulkan.draws_while_resizing() {
-                    return;
-                }
                 let now = Instant::now();
                 let dt = (now - state.last_frame).as_secs_f64().min(0.1);
                 state.last_frame = now;
@@ -168,7 +158,7 @@ impl ApplicationHandler for App {
                         (map, graphics::Quad { ndc: quad.ndc, uv: quad.uv })
                     }),
                 };
-                if let Err(err) = state.vulkan.render_frame(&frame, resizing) {
+                if let Err(err) = state.vulkan.render_frame(&frame) {
                     log::error!("Failed to render frame: {err}");
                 }
             }
