@@ -1,19 +1,22 @@
+//! The Vulkan renderer: device and swapchain, frame pacing, texture streaming and the
+//! pipelines drawn with. It knows nothing of what is drawn; the caller records that into each
+//! frame's [`Pass`].
+
 use std::mem::ManuallyDrop;
 use std::path::Path;
 use std::time::Instant;
 
 use ash::{khr, vk};
+use bytemuck::Pod;
 use gpu_allocator::vulkan::{Allocator, AllocatorCreateDesc};
-use winit::dpi::PhysicalSize;
 use winit::raw_window_handle::{DisplayHandle, WindowHandle};
 
 mod bindless;
 mod device;
 mod frame;
-mod gui;
 mod image;
 mod instance;
-mod map_pipeline;
+mod pass;
 mod pipeline;
 mod pipelines;
 mod swapchain;
@@ -21,31 +24,22 @@ mod texture;
 mod timing;
 
 use bindless::Bindless;
-use device::Device;
-pub use gui::GuiFrame;
-use gui::GuiRenderer;
+pub use device::Device;
+use frame::Frame;
 use image::ImageState;
 use instance::Instance;
-pub use map_pipeline::Quad;
+pub use pass::Pass;
+pub(crate) use pipeline::shader;
+pub use pipeline::{Blend, PipelineDesc, PipelineHandle};
 use pipelines::Pipelines;
+pub use swapchain::PresentMode;
 use swapchain::{Swapchain, SwapchainImage};
 use texture::Textures;
 pub use texture::{Texture, TextureHandle};
 use timing::FrameTimings;
 
-use crate::config::Vsync;
-use crate::graphics::frame::Frame;
-
-const NUM_FRAMES_IN_FLIGHT: usize = 2;
-
-/// What to draw in a frame.
-#[derive(Default)]
-pub struct FrameView {
-    /// The theater map texture and where it goes on screen.
-    pub map: Option<(TextureHandle, Quad)>,
-    /// The interface drawn over it.
-    pub gui: Option<GuiFrame>,
-}
+/// How many frames can be recorded ahead of the GPU finishing them.
+pub const FRAMES_IN_FLIGHT: usize = 2;
 
 /// A frame slot whose previous submission has finished, with a swapchain image already
 /// acquired for it. Recording into it doesn't block.
@@ -54,7 +48,7 @@ struct Prepared {
     image: SwapchainImage,
 }
 
-pub(super) struct VulkanCore {
+pub struct VulkanCore {
     instance: Instance,
     surface_loader: khr::surface::Instance,
     surface: vk::SurfaceKHR,
@@ -62,7 +56,7 @@ pub(super) struct VulkanCore {
     // ManuallyDrop so it can be dropped before the device is destroyed.
     allocator: ManuallyDrop<Allocator>,
     swapchain: Swapchain,
-    frames: [frame::Frame; NUM_FRAMES_IN_FLIGHT],
+    frames: [Frame; FRAMES_IN_FLIGHT],
     frame_count: u32,
     /// The next frame, waited for and acquired at the end of the previous one so input
     /// that arrives during the wait still makes it into the frame.
@@ -70,23 +64,21 @@ pub(super) struct VulkanCore {
     textures: Textures,
     bindless: Bindless,
     pipelines: Pipelines,
-    gui: GuiRenderer,
     /// Latest window size from winit; the swapchain is rebuilt to match it lazily.
     window_extent: vk::Extent2D,
     /// Set by resize / SUBOPTIMAL / OUT_OF_DATE; cleared when the swapchain is rebuilt.
     swapchain_dirty: bool,
-    /// Linear RGBA the frame is cleared to before the map is drawn.
-    clear_color: [f32; 4],
     timings: FrameTimings,
 }
 
 impl VulkanCore {
+    /// Sets up Vulkan to draw to a window that is `width` by `height` pixels.
     pub fn new(
         window: WindowHandle,
         display: DisplayHandle,
-        size: PhysicalSize<u32>,
-        clear_color: [f32; 4],
-        vsync: Vsync,
+        width: u32,
+        height: u32,
+        present_mode: PresentMode,
     ) -> Self {
         let instance = Instance::new(display);
 
@@ -116,26 +108,22 @@ impl VulkanCore {
         })
         .expect("Failed to create GPU allocator.");
 
-        let window_extent = vk::Extent2D {
-            width: size.width,
-            height: size.height,
-        };
+        let window_extent = vk::Extent2D { width, height };
         let swapchain = Swapchain::new(
             &instance.raw,
             &device,
             &surface_loader,
             surface,
             window_extent,
-            vsync,
+            present_mode,
         );
         log::info!("Present mode: {:?}", swapchain.present_mode);
 
-        let frames: [frame::Frame; NUM_FRAMES_IN_FLIGHT] =
+        let frames: [Frame; FRAMES_IN_FLIGHT] =
             std::array::from_fn(|idx| Frame::new(idx as u32, &device));
         let textures = Textures::new(&device);
         let bindless = Bindless::new(&device);
-        let pipelines = Pipelines::new(&device, &bindless, swapchain.format.format);
-        let gui = GuiRenderer::new(&instance.raw, &device, swapchain.format.format);
+        let pipelines = Pipelines::new(swapchain.format.format);
 
         VulkanCore {
             instance,
@@ -150,32 +138,48 @@ impl VulkanCore {
             textures,
             bindless,
             pipelines,
-            gui,
             window_extent,
             swapchain_dirty: false,
-            clear_color,
             timings: FrameTimings::new(),
         }
     }
 
     /// Records the new window size; the swapchain is rebuilt lazily by `render_frame`, at most
     /// once per frame.
-    pub fn resize(&mut self, size: PhysicalSize<u32>) {
-        self.window_extent = vk::Extent2D {
-            width: size.width,
-            height: size.height,
-        };
+    pub fn resize(&mut self, width: u32, height: u32) {
+        self.window_extent = vk::Extent2D { width, height };
         self.swapchain_dirty = true;
-    }
-
-    pub fn set_clear_color(&mut self, linear_rgba: [f32; 4]) {
-        self.clear_color = linear_rgba;
     }
 
     /// Changes frame pacing; like a resize, the swapchain is rebuilt on the next frame.
-    pub fn set_vsync(&mut self, vsync: Vsync) {
-        self.swapchain.vsync = vsync;
+    pub fn set_present_mode(&mut self, mode: PresentMode) {
+        self.swapchain.wanted_mode = mode;
         self.swapchain_dirty = true;
+    }
+
+    pub fn device(&self) -> &Device {
+        &self.device
+    }
+
+    pub fn instance(&self) -> &ash::Instance {
+        &self.instance.raw
+    }
+
+    /// Format of the images frames are drawn to. It can change when the swapchain is rebuilt.
+    pub fn format(&self) -> vk::Format {
+        self.swapchain.format.format
+    }
+
+    /// Blocks until the GPU has finished everything submitted so far.
+    pub fn wait_idle(&self) {
+        unsafe { self.device.raw.device_wait_idle() }.expect("Failed to wait for device idle.");
+    }
+
+    /// Builds a pipeline whose shader takes a `P` as its push constants. `P` must be laid out
+    /// exactly like the shader's block; use `()` for a shader without one. The pipeline lasts
+    /// as long as the renderer and follows the swapchain's format by itself.
+    pub fn create_pipeline<P: Pod>(&mut self, desc: &PipelineDesc) -> PipelineHandle<P> {
+        self.pipelines.create(&self.device, &self.bindless, desc)
     }
 
     fn is_minimized(&self) -> bool {
@@ -204,13 +208,10 @@ impl VulkanCore {
         );
         let format = self.swapchain.format.format;
         // Recreating the swapchain waited for the device to go idle.
-        let rebuilt = unsafe {
+        unsafe {
             self.pipelines
                 .set_format(&self.device, &self.bindless, format)
         };
-        if rebuilt {
-            self.gui.set_format(format);
-        }
         Ok(())
     }
 
@@ -229,14 +230,17 @@ impl VulkanCore {
         self.textures.unload(handle, self.frame_count);
     }
 
-    /// Records, submits and presents `view`, then waits for the next frame slot and acquires
-    /// its image before returning. Doing the blocking after present means the event loop
-    /// handles any input that arrived meanwhile before the next frame is built.
-    pub fn render_frame(&mut self, view: &mut FrameView) -> Result<(), vk::Result> {
-        // Even a frame that ends up not drawn has to keep the GUI's textures in step.
-        if let Some(gui) = &mut view.gui {
-            self.gui.update_textures(&self.device, &mut gui.textures);
-        }
+    /// Records a frame cleared to `clear_color` (linear RGBA) with whatever `draw` adds,
+    /// submits and presents it, then waits for the next frame slot and acquires its image
+    /// before returning. Doing the blocking after present means the event loop handles any
+    /// input that arrived meanwhile before the next frame is built.
+    ///
+    /// `draw` isn't called when there is nothing to draw to, such as a minimized window.
+    pub fn render_frame(
+        &mut self,
+        clear_color: [f32; 4],
+        draw: impl FnOnce(&mut Pass),
+    ) -> Result<(), vk::Result> {
         // A zero-sized swapchain is invalid; the rebuild waits until the window is restored.
         if self.swapchain_dirty && !self.is_minimized() {
             self.recreate_swapchain()?;
@@ -261,7 +265,7 @@ impl VulkanCore {
             .store_op(vk::AttachmentStoreOp::STORE)
             .clear_value(vk::ClearValue {
                 color: vk::ClearColorValue {
-                    float32: self.clear_color,
+                    float32: clear_color,
                 },
             })];
         let area = vk::Rect2D {
@@ -285,16 +289,15 @@ impl VulkanCore {
             self.device.raw.cmd_set_viewport(cmd, 0, &[viewport]);
             self.device.raw.cmd_set_scissor(cmd, 0, &[area]);
         }
-        if let Some((handle, quad)) = view.map
-            && let Some(texture) = self.textures.get(handle)
-        {
-            self.pipelines
-                .map
-                .draw(&self.device, cmd, &self.bindless, quad, texture.slot);
-        }
-        if let Some(gui) = &view.gui {
-            self.gui.draw(cmd, img.extent, gui);
-        }
+        draw(&mut Pass {
+            device: &self.device,
+            cmd,
+            extent: img.extent,
+            format: self.swapchain.format.format,
+            bindless: &self.bindless,
+            pipelines: &self.pipelines,
+            textures: &self.textures,
+        });
         unsafe { self.device.raw.cmd_end_rendering(cmd) };
         img.transition(&self.device, cmd, ImageState::PRESENT);
 
@@ -328,7 +331,7 @@ impl VulkanCore {
             return Ok([now, now]);
         }
 
-        let slot = self.frame_count as usize % NUM_FRAMES_IN_FLIGHT;
+        let slot = self.frame_count as usize % FRAMES_IN_FLIGHT;
         self.frames[slot].wait(&self.device)?;
         self.textures
             .retire(&self.device, &mut self.allocator, self.frame_count);
@@ -354,7 +357,6 @@ impl Drop for VulkanCore {
             }
             let _ = self.device.raw.device_wait_idle();
             self.textures.destroy(&self.device, &mut self.allocator);
-            self.gui.destroy(&self.device);
             self.pipelines.destroy(&self.device);
             self.bindless.destroy(&self.device);
             for frame in &mut self.frames {

@@ -1,8 +1,20 @@
 use ash::{khr, vk};
 
 use super::device::Device;
-use crate::config::Vsync;
 use super::image::{self, ImageState};
+
+/// How frames are paced against the display.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PresentMode {
+    /// Synchronized with the display's refresh; never tears.
+    #[default]
+    Vsync,
+    /// Synchronized, but a frame that misses its refresh is shown at once rather than waiting
+    /// for the next one. Falls back to `Vsync` where the display doesn't support it.
+    RelaxedVsync,
+    /// Frames are shown as soon as they're drawn. May tear.
+    Immediate,
+}
 
 /// Stage at which the frame's submit waits on the image-acquired semaphore. The first
 /// barrier on a freshly acquired image must use this as its source stage so it chains
@@ -28,8 +40,8 @@ pub(super) struct Swapchain {
     pub format: vk::SurfaceFormatKHR,
     pub extent: vk::Extent2D,
     pub present_mode: vk::PresentModeKHR,
-    /// What the present mode was chosen for; takes effect when the swapchain is rebuilt.
-    pub vsync: Vsync,
+    /// What was asked for; takes effect when the swapchain is rebuilt.
+    pub wanted_mode: PresentMode,
     render_done: Vec<vk::Semaphore>,
 }
 
@@ -66,7 +78,7 @@ impl Swapchain {
         surface_loader: &khr::surface::Instance,
         surface: vk::SurfaceKHR,
         desired_extent: vk::Extent2D,
-        vsync: Vsync,
+        wanted_mode: PresentMode,
     ) -> Self {
         let loader = khr::swapchain::Device::new(instance, &device.raw);
         Self::create(
@@ -75,7 +87,7 @@ impl Swapchain {
             surface_loader,
             surface,
             desired_extent,
-            vsync,
+            wanted_mode,
             vk::SwapchainKHR::null(),
         )
     }
@@ -96,7 +108,7 @@ impl Swapchain {
             surface_loader,
             surface,
             desired_extent,
-            self.vsync,
+            self.wanted_mode,
             self.handle,
         );
         let mut old = std::mem::replace(self, new);
@@ -127,7 +139,7 @@ impl Swapchain {
         surface_loader: &khr::surface::Instance,
         surface: vk::SurfaceKHR,
         desired_extent: vk::Extent2D,
-        vsync: Vsync,
+        wanted_mode: PresentMode,
         old_swapchain: vk::SwapchainKHR,
     ) -> Self {
         let gpu = device.gpu;
@@ -150,10 +162,10 @@ impl Swapchain {
             .unwrap_or(formats[0]);
 
         // FIFO is the only mode every surface supports.
-        let wanted: &[vk::PresentModeKHR] = match vsync {
-            Vsync::Relaxed => &[vk::PresentModeKHR::FIFO_RELAXED],
-            Vsync::On => &[],
-            Vsync::Off => &[vk::PresentModeKHR::IMMEDIATE, vk::PresentModeKHR::MAILBOX],
+        let wanted: &[vk::PresentModeKHR] = match wanted_mode {
+            PresentMode::RelaxedVsync => &[vk::PresentModeKHR::FIFO_RELAXED],
+            PresentMode::Vsync => &[],
+            PresentMode::Immediate => &[vk::PresentModeKHR::IMMEDIATE, vk::PresentModeKHR::MAILBOX],
         };
         let present_mode = wanted
             .iter()
@@ -241,7 +253,7 @@ impl Swapchain {
             format,
             extent,
             present_mode,
-            vsync,
+            wanted_mode,
             render_done,
         }
     }

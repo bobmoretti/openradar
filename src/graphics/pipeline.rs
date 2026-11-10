@@ -11,7 +11,6 @@ use std::io::Cursor;
 use std::marker::PhantomData;
 
 use ash::vk;
-use bytemuck::Pod;
 
 use super::bindless::Bindless;
 use super::device::Device;
@@ -26,12 +25,12 @@ macro_rules! shader {
         include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv")).as_slice()
     };
 }
-pub(super) use shader;
+pub(crate) use shader;
 
 /// How a pipeline's output combines with what is already in the frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code)]
-pub(super) enum Blend {
+pub enum Blend {
     /// Replaces it.
     Opaque,
     /// Covers it by the output's alpha; for colors with alpha kept separate.
@@ -67,7 +66,8 @@ impl Blend {
 }
 
 /// What sets one pipeline apart from another.
-pub(super) struct PipelineDesc {
+#[derive(Clone, Copy)]
+pub struct PipelineDesc {
     /// For debug names and error messages.
     pub name: &'static str,
     /// From [`shader!`].
@@ -76,29 +76,44 @@ pub(super) struct PipelineDesc {
     pub blend: Blend,
 }
 
-/// A pipeline whose shader takes a `P` as its push constants. `P` must be laid out exactly
-/// like the shader's block; use `()` for a shader without one.
-pub(super) struct Pipeline<P> {
-    layout: vk::PipelineLayout,
-    pipeline: vk::Pipeline,
-    constants: PhantomData<fn(&P)>,
+/// Refers to a pipeline made by `VulkanCore::create_pipeline` whose shader takes a `P` as its
+/// push constants.
+pub struct PipelineHandle<P> {
+    pub(super) index: u32,
+    pub(super) constants: PhantomData<fn(&P)>,
 }
 
-impl<P: Pod> Pipeline<P> {
+impl<P> Clone for PipelineHandle<P> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<P> Copy for PipelineHandle<P> {}
+
+pub(super) struct Pipeline {
+    layout: vk::PipelineLayout,
+    pipeline: vk::Pipeline,
+    /// Size of the shader's push-constant block; zero for a shader without one.
+    push_size: u32,
+}
+
+impl Pipeline {
     /// Builds the pipeline to draw into color attachments of `format`.
     pub fn new(
         device: &Device,
         bindless: &Bindless,
         format: vk::Format,
         desc: &PipelineDesc,
+        push_size: u32,
     ) -> Self {
         let name = desc.name;
         let push_ranges = [vk::PushConstantRange::default()
             .stage_flags(STAGES)
-            .size(size_of::<P>() as u32)];
+            .size(push_size)];
         let set_layouts = [bindless.layout];
         let mut layout_ci = vk::PipelineLayoutCreateInfo::default().set_layouts(&set_layouts);
-        if size_of::<P>() > 0 {
+        if push_size > 0 {
             layout_ci = layout_ci.push_constant_ranges(&push_ranges);
         }
         let layout = unsafe { device.raw.create_pipeline_layout(&layout_ci, None) }
@@ -166,18 +181,18 @@ impl<P: Pod> Pipeline<P> {
         Self {
             layout,
             pipeline,
-            constants: PhantomData,
+            push_size,
         }
     }
 
     /// Makes this the pipeline the following draw calls use, with `constants` as their
-    /// parameters. Expects to be inside a rendering pass with viewport and scissor set.
+    /// parameters.
     pub fn bind(
         &self,
         device: &Device,
         cmd: vk::CommandBuffer,
         bindless: &Bindless,
-        constants: &P,
+        constants: &[u8],
     ) {
         let dev = &device.raw;
         unsafe {
@@ -195,13 +210,13 @@ impl<P: Pod> Pipeline<P> {
     }
 
     /// Changes the parameters for the draw calls that follow, while this pipeline is bound.
-    pub fn push(&self, device: &Device, cmd: vk::CommandBuffer, constants: &P) {
-        if size_of::<P>() > 0 {
-            let bytes = bytemuck::bytes_of(constants);
+    pub fn push(&self, device: &Device, cmd: vk::CommandBuffer, constants: &[u8]) {
+        debug_assert_eq!(constants.len(), self.push_size as usize);
+        if self.push_size > 0 {
             unsafe {
                 device
                     .raw
-                    .cmd_push_constants(cmd, self.layout, STAGES, 0, bytes)
+                    .cmd_push_constants(cmd, self.layout, STAGES, 0, constants)
             };
         }
     }

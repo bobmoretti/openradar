@@ -1,7 +1,7 @@
 use ash::vk::{self};
 
-use crate::graphics::Device;
-use crate::graphics::swapchain::ACQUIRE_WAIT_STAGE;
+use super::device::Device;
+use super::swapchain::ACQUIRE_WAIT_STAGE;
 
 pub(super) struct Frame {
     render_fence: vk::Fence,

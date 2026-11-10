@@ -4,7 +4,8 @@ use ash::{ext::debug_utils, khr, vk};
 
 use super::instance::Instance;
 
-pub(super) struct Device {
+/// The GPU in use and the logical device and queue everything is drawn through.
+pub struct Device {
     pub gpu: vk::PhysicalDevice,
     pub raw: ash::Device,
     pub queue_family: u32,
@@ -14,7 +15,7 @@ pub(super) struct Device {
 }
 
 impl Device {
-    pub fn new(
+    pub(super) fn new(
         instance: &Instance,
         surface_loader: &khr::surface::Instance,
         surface: vk::SurfaceKHR,
@@ -118,7 +119,7 @@ impl Device {
     /// # Safety
     /// Every object created from this device (allocator, swapchain, buffers, ...) must
     /// already be destroyed, and the GPU must be idle.
-    pub unsafe fn destroy(&mut self) {
+    pub(super) unsafe fn destroy(&mut self) {
         unsafe { self.raw.destroy_device(None) };
     }
 }

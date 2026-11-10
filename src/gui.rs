@@ -8,7 +8,7 @@ use winit::event::{ElementState, WindowEvent};
 use winit::window::Window;
 
 use crate::config::Config;
-use crate::graphics::GuiFrame;
+use crate::render::GuiFrame;
 
 /// Something the user asked for through the interface, for the app to carry out.
 pub enum Command {

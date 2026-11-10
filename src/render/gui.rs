@@ -1,13 +1,10 @@
 //! Draws the egui overlay into the frame.
 
-use std::mem::ManuallyDrop;
-
 use ash::vk;
 use egui_ash_renderer::allocator::DefaultAllocator;
 use egui_ash_renderer::{DynamicRendering, Options, RenderMode, Renderer};
 
-use super::NUM_FRAMES_IN_FLIGHT;
-use super::device::Device;
+use crate::graphics::{Device, FRAMES_IN_FLIGHT, Pass, VulkanCore};
 
 /// One frame of egui output, ready to draw.
 pub struct GuiFrame {
@@ -16,23 +13,28 @@ pub struct GuiFrame {
     pub pixels_per_point: f32,
 }
 
+/// Must be dropped before the [`VulkanCore`] it was made from, with the GPU idle.
 pub(super) struct GuiRenderer {
-    // ManuallyDrop so it can be dropped before the device is destroyed.
-    renderer: ManuallyDrop<Renderer<DefaultAllocator>>,
+    renderer: Renderer<DefaultAllocator>,
+    device: ash::Device,
     upload_pool: vk::CommandPool,
+    /// The color attachment format the renderer's pipeline is built for.
+    format: vk::Format,
     /// Textures the last frame was the final one to use.
     retired: Vec<egui::TextureId>,
 }
 
 impl GuiRenderer {
-    pub fn new(instance: &ash::Instance, device: &Device, format: vk::Format) -> Self {
+    pub fn new(core: &VulkanCore) -> Self {
+        let device = core.device();
+        let format = core.format();
         let renderer = Renderer::with_default_allocator(
-            instance,
+            core.instance(),
             device.gpu,
             device.raw.clone(),
             render_mode(format),
             Options {
-                in_flight_frames: NUM_FRAMES_IN_FLIGHT,
+                in_flight_frames: FRAMES_IN_FLIGHT,
                 srgb_framebuffer: is_srgb(format),
                 ..Default::default()
             },
@@ -47,17 +49,12 @@ impl GuiRenderer {
         device.set_name(upload_pool, "GUI texture upload pool");
 
         Self {
-            renderer: ManuallyDrop::new(renderer),
+            renderer,
+            device: device.raw.clone(),
             upload_pool,
+            format,
             retired: Vec::new(),
         }
-    }
-
-    /// Rebuilds the pipeline for a swapchain of a different format.
-    pub fn set_format(&mut self, format: vk::Format) {
-        self.renderer
-            .set_render_mode(render_mode(format))
-            .expect("Failed to rebuild the GUI pipeline.");
     }
 
     /// Applies egui's texture changes, leaving `delta` empty. Must run for every frame egui
@@ -83,21 +80,31 @@ impl GuiRenderer {
         self.retired.extend(delta.free.drain());
     }
 
-    /// Records the draw calls for `frame`. Call inside the color pass, after everything the
-    /// GUI goes on top of; it leaves its own viewport and scissor set.
-    pub fn draw(&mut self, cmd: vk::CommandBuffer, extent: vk::Extent2D, frame: &GuiFrame) {
+    /// Records the draw calls for `frame`. Call after everything the GUI goes on top of; it
+    /// leaves its own viewport and scissor set.
+    pub fn draw(&mut self, pass: &mut Pass, frame: &GuiFrame) {
+        // A rebuilt swapchain can have another format. Nothing has been submitted since the
+        // rebuild, which waited for the GPU, so the old pipeline is free to go.
+        if self.format != pass.format() {
+            self.renderer
+                .set_render_mode(render_mode(pass.format()))
+                .expect("Failed to rebuild the GUI pipeline.");
+            self.format = pass.format();
+        }
         self.renderer
-            .cmd_draw(cmd, extent, frame.pixels_per_point, &frame.primitives)
+            .cmd_draw(
+                pass.cmd(),
+                pass.extent(),
+                frame.pixels_per_point,
+                &frame.primitives,
+            )
             .expect("Failed to record the GUI.");
     }
+}
 
-    /// # Safety
-    /// The GPU must no longer be using anything the GUI drew with.
-    pub unsafe fn destroy(&mut self, device: &Device) {
-        unsafe {
-            ManuallyDrop::drop(&mut self.renderer);
-            device.raw.destroy_command_pool(self.upload_pool, None);
-        }
+impl Drop for GuiRenderer {
+    fn drop(&mut self) {
+        unsafe { self.device.destroy_command_pool(self.upload_pool, None) };
     }
 }
 

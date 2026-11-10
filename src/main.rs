@@ -2,6 +2,7 @@ mod assets;
 mod config;
 mod graphics;
 mod gui;
+mod render;
 mod state;
 mod theater;
 mod view;
@@ -92,10 +93,10 @@ impl App {
             state.input.set_bindings(&mut state.view, bindings);
         }
         if new.map.background != old.map.background {
-            state.vulkan.set_clear_color(new.map.background.to_linear());
+            state.renderer.set_clear_color(new.map.background.to_linear());
         }
         if new.graphics.vsync != old.graphics.vsync {
-            state.vulkan.set_vsync(new.graphics.vsync);
+            state.renderer.set_vsync(new.graphics.vsync);
         }
         if new.map.current != old.map.current {
             state.unload_map();
@@ -110,7 +111,7 @@ impl App {
         let Some(state) = &mut self.state else { return };
         match state.map {
             Some(map) => {
-                let resident = state.vulkan.texture(map).is_some();
+                let resident = state.renderer.texture(map).is_some();
                 log::info!("Unloading {} (resident: {resident})", self.config.map.current);
                 state.unload_map();
             }
@@ -204,8 +205,8 @@ impl Replay {
 }
 
 struct Running {
-    // order matters here, as the VulkanCore instance can't be dropped after the window
-    vulkan: graphics::VulkanCore,
+    // order matters here, as the renderer can't be dropped after the window
+    renderer: render::Renderer,
     window: Window,
     map: Option<graphics::TextureHandle>,
     view: view::Controller,
@@ -221,7 +222,7 @@ impl Running {
     fn load_map(&mut self, assets: &assets::Assets, config: &Config) {
         let name = &config.map.current;
         match assets.texture(name) {
-            Ok(path) => self.map = Some(self.vulkan.load_texture(&path, name)),
+            Ok(path) => self.map = Some(self.renderer.load_texture(&path, name)),
             Err(err) => log::error!("Can't load map {name}: {err}"),
         }
         let theater = theater::Theater::for_map(name, &config.maps);
@@ -230,7 +231,7 @@ impl Running {
 
     fn unload_map(&mut self) {
         if let Some(map) = self.map.take() {
-            self.vulkan.unload_texture(map);
+            self.renderer.unload_texture(map);
         }
     }
 }
@@ -258,14 +259,15 @@ impl ApplicationHandler<UserEvent> for App {
             }
         }
         let window = event_loop.create_window(attributes).unwrap();
-        let vulkan = graphics::VulkanCore::new(
+        let size = window.inner_size();
+        let renderer = render::Renderer::new(
             window.window_handle().unwrap(),
             window.display_handle().unwrap(),
-            window.inner_size(),
+            size.width,
+            size.height,
             config.map.background.to_linear(),
             config.graphics.vsync,
         );
-        let size = window.inner_size();
         let viewport = DVec2::new(size.width.max(1) as f64, size.height.max(1) as f64);
         let theater = theater::Theater::for_map(&config.map.current, &config.maps);
         let view = view::Controller::new(viewport, theater.rect(), config.camera);
@@ -273,7 +275,7 @@ impl ApplicationHandler<UserEvent> for App {
         let input = view::Input::new(&window, bindings);
         let gui = gui::Gui::new(&window);
         let state = self.state.insert(Running {
-            vulkan,
+            renderer,
             window,
             map: None,
             view,
@@ -322,7 +324,7 @@ impl ApplicationHandler<UserEvent> for App {
                 event_loop.exit()
             }
             WindowEvent::Resized(size) => {
-                state.vulkan.resize(size);
+                state.renderer.resize(size.width, size.height);
                 self.track_window();
             }
             WindowEvent::Moved(_) => self.track_window(),
@@ -341,13 +343,13 @@ impl ApplicationHandler<UserEvent> for App {
                     fps: state.fps,
                 };
                 let (gui, commands) = state.gui.frame(&state.window, &status);
-                let mut frame = graphics::FrameView {
+                let mut frame = render::FrameView {
                     map: state.map.zip(state.view.theater_quad()).map(|(map, quad)| {
-                        (map, graphics::Quad { ndc: quad.ndc, uv: quad.uv })
+                        (map, render::Quad { ndc: quad.ndc, uv: quad.uv })
                     }),
                     gui: Some(gui),
                 };
-                if let Err(err) = state.vulkan.render_frame(&mut frame) {
+                if let Err(err) = state.renderer.render_frame(&mut frame) {
                     log::error!("Failed to render frame: {err}");
                 }
                 for command in commands {

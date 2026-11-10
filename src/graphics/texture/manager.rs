@@ -12,13 +12,13 @@ use ash::vk;
 use gpu_allocator::MemoryLocation;
 use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, AllocationScheme, Allocator};
 
+use super::super::FRAMES_IN_FLIGHT;
+use super::super::device::Device;
+use super::super::image::{self, ImageState};
 use super::ktx::{self, Layout};
 use super::{Texture, TextureError, TextureHandle};
-use crate::graphics::NUM_FRAMES_IN_FLIGHT;
-use crate::graphics::device::Device;
-use crate::graphics::image::{self, ImageState};
 
-pub(in crate::graphics) struct Textures {
+pub(in super::super) struct Textures {
     slots: Vec<Slot>,
     free_slots: Vec<u32>,
     jobs: Option<Sender<Job>>,
@@ -225,7 +225,7 @@ impl Textures {
     pub fn retire(&mut self, device: &Device, allocator: &mut Allocator, completed_frame: u32) {
         let mut i = 0;
         while i < self.retired.len() {
-            if completed_frame.wrapping_sub(self.retired[i].1) >= NUM_FRAMES_IN_FLIGHT as u32 {
+            if completed_frame.wrapping_sub(self.retired[i].1) >= FRAMES_IN_FLIGHT as u32 {
                 let (texture, _) = self.retired.swap_remove(i);
                 self.free_slots.push(texture.slot);
                 unsafe { texture.destroy(device, allocator) };
