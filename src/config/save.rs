@@ -71,7 +71,7 @@ fn merge(doc: &mut dyn TableLike, new: &dyn TableLike, old: Option<&dyn TableLik
         let old_item = old.and_then(|old| old.get(key));
         if let Some(new_table) = new_item.as_table_like() {
             let old_table = old_item.and_then(Item::as_table_like);
-            let unchanged = old_item.is_some_and(|old| old.to_string() == new_item.to_string());
+            let unchanged = old_item.is_some_and(|old| same(old, new_item));
             if doc.get(key).and_then(Item::as_table_like).is_none() {
                 if unchanged {
                     continue;
@@ -83,7 +83,7 @@ fn merge(doc: &mut dyn TableLike, new: &dyn TableLike, old: Option<&dyn TableLik
             }
             continue;
         }
-        if old_item.is_some_and(|old| same_value(old, new_item)) {
+        if old_item.is_some_and(|old| same(old, new_item)) {
             continue;
         }
         let Some(new_value) = new_item.as_value() else {
@@ -111,11 +111,20 @@ fn merge(doc: &mut dyn TableLike, new: &dyn TableLike, old: Option<&dyn TableLik
     }
 }
 
-fn same_value(a: &Item, b: &Item) -> bool {
-    match (a.as_value(), b.as_value()) {
+/// Whether two items mean the same, however they are written.
+fn same(a: &Item, b: &Item) -> bool {
+    match (a.as_table_like(), b.as_table_like()) {
         (Some(a), Some(b)) => {
-            a.clone().decorated("", "").to_string() == b.clone().decorated("", "").to_string()
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(key, item)| b.get(key).is_some_and(|other| same(item, other)))
         }
+        (None, None) => match (a.as_value(), b.as_value()) {
+            (Some(a), Some(b)) => {
+                a.clone().decorated("", "").to_string() == b.clone().decorated("", "").to_string()
+            }
+            _ => false,
+        },
         _ => false,
     }
 }
@@ -123,6 +132,7 @@ fn same_value(a: &Item, b: &Item) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::MapInfo;
     use crate::config::load::parse;
 
     fn loaded(text: &str) -> Config {
@@ -156,8 +166,14 @@ mod tests {
         let mut config = loaded(text);
         config.camera.zoom_tau = 0.05;
         config.camera.fling.tau = 0.3;
-        config.map.default = "maps/other.png".into();
-        config.window.size = Some([800, 600]);
+        config.map.current = "maps/other.png".into();
+        config.maps.insert(
+            "maps/N.png".into(),
+            MapInfo {
+                name: Some("Nevada".into()),
+                size_km: None,
+            },
+        );
         let saved = merged(text, &config).unwrap();
         assert_eq!(loaded(&saved), config);
         assert!(
@@ -172,15 +188,14 @@ mod tests {
 
     #[test]
     fn cleared_and_removed_settings_go_away() {
-        let text =
-            "[window]\nsize = [800, 600]\n[theaters.size_km]\nGibraltar = 2048.0\nNevada = 512.0\n";
+        let text = "[maps.\"maps/A.png\"]\nname = \"A\"\nsize_km = 512.0\n[maps.\"maps/B.png\"]\nname = \"B\"\n";
         let mut config = loaded(text);
-        config.window.size = None;
-        config.theaters.size_km.remove("Nevada");
+        config.maps.get_mut("maps/A.png").unwrap().size_km = None;
+        config.maps.remove("maps/B.png");
         let saved = merged(text, &config).unwrap();
         assert_eq!(loaded(&saved), config);
-        assert!(!saved.contains("size = ["), "{saved}");
-        assert!(!saved.contains("Nevada"), "{saved}");
+        assert!(!saved.contains("size_km"), "{saved}");
+        assert!(!saved.contains("B.png"), "{saved}");
     }
 
     #[test]

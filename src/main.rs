@@ -2,6 +2,7 @@ mod assets;
 mod config;
 mod graphics;
 mod gui;
+mod state;
 mod theater;
 mod view;
 
@@ -9,7 +10,7 @@ use std::{
     fs::File,
     path::PathBuf,
     process::ExitCode,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use clap::Parser;
@@ -17,7 +18,7 @@ use glam::DVec2;
 use orng_world::{Playback, Session};
 use winit::{
     application::ApplicationHandler,
-    dpi::LogicalSize,
+    dpi::{PhysicalPosition, PhysicalSize},
     event::WindowEvent,
     event_loop::{ActiveEventLoop, EventLoop},
     raw_window_handle::{HasDisplayHandle, HasWindowHandle},
@@ -25,6 +26,10 @@ use winit::{
 };
 
 use config::Config;
+
+/// How long after an edit in the settings window the config file is written, so dragging a
+/// slider is one save rather than hundreds.
+const AUTOSAVE_DELAY: Duration = Duration::from_millis(500);
 
 #[derive(Parser)]
 #[command(version, about = "OpenRadar NG")]
@@ -56,10 +61,16 @@ enum UserEvent {
 struct App {
     assets: assets::Assets,
     config: Config,
-    /// The config as the file has it; `config` runs ahead of it while there are unsaved
-    /// edits from the settings window.
+    /// The config as the file has it; `config` runs ahead of it between an edit in the
+    /// settings window and the save that follows.
     saved: Config,
     config_path: Option<PathBuf>,
+    /// When the oldest edit not yet saved was made.
+    unsaved_since: Option<Instant>,
+    /// Asset paths of the maps there are to choose from.
+    available_maps: Vec<String>,
+    /// Where the window is, to put it back there next time. `None` until something is known.
+    window_state: Option<state::WindowState>,
     replay: Option<Replay>,
     state: Option<Running>,
 }
@@ -86,11 +97,11 @@ impl App {
         if new.graphics.vsync != old.graphics.vsync {
             state.vulkan.set_vsync(new.graphics.vsync);
         }
-        if new.map.default != old.map.default {
+        if new.map.current != old.map.current {
             state.unload_map();
             state.load_map(&self.assets, new);
-        } else if new.theaters != old.theaters {
-            let theater = theater::Theater::for_map(&new.map.default, &new.theaters);
+        } else if new.maps != old.maps {
+            let theater = theater::Theater::for_map(&new.map.current, &new.maps);
             state.view.set_theater(theater.rect());
         }
     }
@@ -100,34 +111,56 @@ impl App {
         match state.map {
             Some(map) => {
                 let resident = state.vulkan.texture(map).is_some();
-                log::info!("Unloading {} (resident: {resident})", self.config.map.default);
+                log::info!("Unloading {} (resident: {resident})", self.config.map.current);
                 state.unload_map();
             }
             None => state.load_map(&self.assets, &self.config),
         }
     }
 
+    /// Writes edits made in the app to the config file.
     fn save_config(&mut self) {
-        let result = match &self.config_path {
-            Some(path) => config::save(path, &self.config).map_err(|err| err.to_string()),
-            None => Err("There is no config file to save to.".into()),
-        };
-        match result {
+        self.unsaved_since = None;
+        let Some(path) = &self.config_path else { return };
+        match config::save(path, &self.config) {
             Ok(()) => self.saved = self.config.clone(),
-            Err(problem) => {
-                log::error!("{problem}");
+            Err(err) => {
+                log::error!("{err}");
                 if let Some(state) = &mut self.state {
-                    state.gui.show_problem(problem);
+                    state.gui.show_problem(err.to_string());
                 }
+            }
+        }
+    }
+
+    /// Notes where the window is now. A maximized window keeps the size and position it
+    /// will go back to; a minimized one has neither worth keeping.
+    fn track_window(&mut self) {
+        let Some(state) = &self.state else { return };
+        let window = &state.window;
+        let size = window.inner_size();
+        if window.is_minimized() == Some(true) || size.width == 0 || size.height == 0 {
+            return;
+        }
+        let maximized = window.is_maximized();
+        match &mut self.window_state {
+            Some(remembered) if maximized => remembered.maximized = true,
+            remembered => {
+                *remembered = Some(state::WindowState {
+                    size: [size.width, size.height],
+                    position: window.outer_position().ok().map(|p| [p.x, p.y]),
+                    maximized,
+                });
             }
         }
     }
 
     fn run(&mut self, command: gui::Command, event_loop: &ActiveEventLoop) {
         match command {
-            gui::Command::SetConfig(config) => self.apply_config(*config),
-            gui::Command::SaveConfig => self.save_config(),
-            gui::Command::RevertConfig => self.apply_config(self.saved.clone()),
+            gui::Command::SetConfig(config) => {
+                self.apply_config(*config);
+                self.unsaved_since.get_or_insert_with(Instant::now);
+            }
             gui::Command::FitTheater => {
                 if let Some(state) = &mut self.state {
                     state.view.fit_theater();
@@ -186,12 +219,12 @@ struct Running {
 impl Running {
     /// Starts loading the configured map and shows its theater.
     fn load_map(&mut self, assets: &assets::Assets, config: &Config) {
-        let name = &config.map.default;
+        let name = &config.map.current;
         match assets.texture(name) {
             Ok(path) => self.map = Some(self.vulkan.load_texture(&path, name)),
             Err(err) => log::error!("Can't load map {name}: {err}"),
         }
-        let theater = theater::Theater::for_map(name, &config.theaters);
+        let theater = theater::Theater::for_map(name, &config.maps);
         self.view.set_theater(theater.rect());
     }
 
@@ -205,9 +238,24 @@ impl Running {
 impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         let config = &self.config;
-        let mut attributes = Window::default_attributes().with_maximized(config.window.maximized);
-        if let Some([width, height]) = config.window.size {
-            attributes = attributes.with_inner_size(LogicalSize::new(width.max(1), height.max(1)));
+        let mut attributes = Window::default_attributes();
+        if let Some(remembered) = self.window_state {
+            let [width, height] = remembered.size;
+            attributes = attributes
+                .with_inner_size(PhysicalSize::new(width.max(1), height.max(1)))
+                .with_maximized(remembered.maximized);
+            // A monitor that has since gone away would leave the window out of reach.
+            let on_a_monitor = |[x, y]: [i32; 2]| {
+                let grab = (x + 64, y + 16);
+                event_loop.available_monitors().any(|monitor| {
+                    let (origin, size) = (monitor.position(), monitor.size());
+                    (origin.x..origin.x + size.width as i32).contains(&grab.0)
+                        && (origin.y..origin.y + size.height as i32).contains(&grab.1)
+                })
+            };
+            if let Some(position) = remembered.position.filter(|&p| on_a_monitor(p)) {
+                attributes = attributes.with_position(PhysicalPosition::new(position[0], position[1]));
+            }
         }
         let window = event_loop.create_window(attributes).unwrap();
         let vulkan = graphics::VulkanCore::new(
@@ -219,7 +267,7 @@ impl ApplicationHandler<UserEvent> for App {
         );
         let size = window.inner_size();
         let viewport = DVec2::new(size.width.max(1) as f64, size.height.max(1) as f64);
-        let theater = theater::Theater::for_map(&config.map.default, &config.theaters);
+        let theater = theater::Theater::for_map(&config.map.current, &config.maps);
         let view = view::Controller::new(viewport, theater.rect(), config.camera);
         let bindings = view::Bindings::new(&config.keys, &config.mouse);
         let input = view::Input::new(&window, bindings);
@@ -242,9 +290,6 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::ConfigChanged(config) => {
                 if *config != self.saved {
                     log::info!("Config reloaded");
-                    if config.window != self.saved.window {
-                        log::info!("[window] settings apply the next time orng starts");
-                    }
                     self.saved = (*config).clone();
                     self.apply_config(*config);
                 }
@@ -278,7 +323,9 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::Resized(size) => {
                 state.vulkan.resize(size);
+                self.track_window();
             }
+            WindowEvent::Moved(_) => self.track_window(),
             WindowEvent::RedrawRequested => {
                 let now = Instant::now();
                 let dt = (now - state.last_frame).as_secs_f64().min(0.1);
@@ -289,8 +336,8 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 let status = gui::Status {
                     config: &self.config,
-                    saved: &self.saved,
                     config_path: self.config_path.as_deref(),
+                    available_maps: &self.available_maps,
                     fps: state.fps,
                 };
                 let (gui, commands) = state.gui.frame(&state.window, &status);
@@ -316,6 +363,12 @@ impl ApplicationHandler<UserEvent> for App {
             && !replay.tick()
         {
             event_loop.exit();
+        }
+        if self
+            .unsaved_since
+            .is_some_and(|since| since.elapsed() >= AUTOSAVE_DELAY)
+        {
+            self.save_config();
         }
         if let Some(state) = &self.state {
             state.window.request_redraw();
@@ -365,6 +418,11 @@ fn main() -> ExitCode {
         }
     };
 
+    let state_path = location
+        .as_ref()
+        .map(|location| state::path_beside(&location.path));
+    let remembered = state_path.as_deref().map(state::load).unwrap_or_default();
+
     let assets = assets::Assets::init();
     let replay = match cli.replay.as_deref() {
         None => None,
@@ -393,14 +451,30 @@ fn main() -> ExitCode {
     });
 
     let mut app = App {
+        available_maps: assets.maps(),
         assets,
         saved: config.clone(),
         config,
         config_path,
+        unsaved_since: None,
+        window_state: remembered.window,
         replay,
         state: None,
     };
     let result = event_loop.run_app(&mut app);
+
+    if app.unsaved_since.is_some() {
+        app.save_config();
+    }
+    let state = state::State {
+        window: app.window_state,
+    };
+    if let Some(path) = &state_path
+        && state != remembered
+        && let Err(err) = state::save(path, &state)
+    {
+        log::warn!("Can't write {}: {err}", path.display());
+    }
 
     // Give the terminal back before printing anything.
     let inspector = app.replay.take().and_then(|r| r.inspector);

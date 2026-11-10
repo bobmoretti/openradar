@@ -1,14 +1,108 @@
-//! Theater geometry. World space is meters from the theater's south-west corner, x east and
-//! y north, matching Tacview's U/V coordinates.
+//! Theaters and the map images that show them. World space is meters from the theater's
+//! south-west corner, x east and y north, matching Tacview's U/V coordinates.
+
+use std::collections::BTreeMap;
 
 use glam::DVec2;
 
-use crate::config;
+use crate::config::MapInfo;
 use crate::view::Rect;
 
 /// BMS feet per meter. BMS rounds a kilometer to 3279.98 feet, so its feet are slightly longer
 /// than real ones; use this for anything read from or shown as BMS feet.
 pub const BMS_FT_PER_M: f64 = 3.27998;
+
+/// Side length of a theater nothing is known about; most BMS theaters are this size.
+const DEFAULT_SIZE_KM: f64 = 1024.0;
+
+/// The maps that ship with the app: file name, theater, style, theater size in kilometers.
+const KNOWN_MAPS: &[(&str, &str, &str, f64)] = &[
+    ("balkans_4k_airbases.png", "Balkans", "Airbases", 1024.0),
+    (
+        "Balkans_4k_Skyvector_38.png",
+        "Balkans",
+        "Skyvector",
+        1024.0,
+    ),
+    ("Balkans_2_color_38.png", "Balkans", "Two color", 1024.0),
+    ("BalticMap.jpg", "Baltic", "Standard", 1024.0),
+    ("BalticWhite.png", "Baltic", "White", 1024.0),
+    ("GeorgiaMap.png", "Georgia", "Standard", 1024.0),
+    ("GeorgiaWhite.png", "Georgia", "White", 1024.0),
+    ("Gibraltar.png", "Gibraltar", "Standard", 2048.0),
+    ("GibraltarMap.png", "Gibraltar", "Chart", 2048.0),
+    ("GibraltarWhite.png", "Gibraltar", "White", 2048.0),
+    ("Hellas_4k_Skyvector_38.png", "Hellas", "Skyvector", 1024.0),
+    ("Hellas_2_color_38.png", "Hellas", "Two color", 1024.0),
+    ("Israel.jpg", "Israel", "Standard", 1024.0),
+    ("ITO_4k_skyvector_38.png", "Israel", "Skyvector", 1024.0),
+    ("ITO_2_color_38.png", "Israel", "Two color", 1024.0),
+    ("Korea.jpg", "Korea", "Standard", 1024.0),
+    ("Korea_Blue_AWACS_Map_8k.png", "Korea", "Blue AWACS", 1024.0),
+    ("KTO_4k_Skyvector_38.png", "Korea", "Skyvector", 1024.0),
+    ("Korea_4k_2_color_38.png", "Korea", "Two color", 1024.0),
+    ("MidEast128Map.png", "Middle East", "Standard", 1024.0),
+];
+
+/// A map image and what is known about it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapEntry {
+    /// Asset path, as the config names it.
+    pub path: String,
+    /// Name to show for it.
+    pub name: String,
+    pub size_km: f64,
+}
+
+impl MapEntry {
+    /// Describes the map at `path`: what the user's config says about it, else what is built
+    /// in, else a name made from the file name and the usual theater size.
+    pub fn new(path: &str, overrides: &BTreeMap<String, MapInfo>) -> Self {
+        let file = path.rsplit('/').next().unwrap_or(path);
+        let known = KNOWN_MAPS.iter().find(|(known, ..)| *known == file);
+        let user = overrides.get(path);
+        let name = user
+            .and_then(|info| info.name.clone())
+            .or_else(|| known.map(|(_, theater, style, _)| format!("{theater} \u{2013} {style}")))
+            .unwrap_or_else(|| {
+                let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+                stem.replace('_', " ")
+            });
+        let size_km = user
+            .and_then(|info| info.size_km)
+            .or(known.map(|&(.., km)| km))
+            .unwrap_or(DEFAULT_SIZE_KM);
+        Self {
+            path: path.to_owned(),
+            name,
+            size_km,
+        }
+    }
+
+    pub fn theater(&self) -> Theater {
+        Theater {
+            size_m: self.size_km * 1000.0,
+        }
+    }
+}
+
+/// The maps to offer, by name: every one in `available`, plus `current` even if it isn't
+/// there, so the selection always shows.
+pub fn catalog(
+    available: &[String],
+    current: &str,
+    overrides: &BTreeMap<String, MapInfo>,
+) -> Vec<MapEntry> {
+    let mut maps: Vec<_> = available
+        .iter()
+        .map(|path| MapEntry::new(path, overrides))
+        .collect();
+    if !available.iter().any(|path| path == current) {
+        maps.push(MapEntry::new(current, overrides));
+    }
+    maps.sort_by(|a, b| a.name.cmp(&b.name));
+    maps
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Theater {
@@ -17,16 +111,8 @@ pub struct Theater {
 
 impl Theater {
     /// The theater a map image covers. Map images span the whole square theater.
-    pub fn for_map(path: &str, theaters: &config::Theaters) -> Self {
-        let name = path.rsplit('/').next().unwrap_or(path);
-        let km = theaters
-            .size_km
-            .iter()
-            .find(|(prefix, _)| name.starts_with(prefix.as_str()))
-            .map_or(theaters.default_size_km, |(_, &km)| km);
-        Self {
-            size_m: km * 1000.0,
-        }
+    pub fn for_map(path: &str, overrides: &BTreeMap<String, MapInfo>) -> Self {
+        MapEntry::new(path, overrides).theater()
     }
 
     pub fn rect(&self) -> Rect {
@@ -39,15 +125,62 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sizes() {
-        let theaters = config::Theaters::default();
+    fn built_in_maps_have_names_and_sizes() {
+        let none = BTreeMap::new();
+        let korea = MapEntry::new("maps/Korea_Blue_AWACS_Map_8k.png", &none);
+        assert_eq!(korea.name, "Korea \u{2013} Blue AWACS");
+        assert_eq!(korea.theater().size_m, 1_024_000.0);
+        let gibraltar = Theater::for_map("maps/GibraltarWhite.png", &none);
+        assert_eq!(gibraltar.size_m, 2_048_000.0);
+    }
+
+    #[test]
+    fn unknown_maps_are_named_after_their_file() {
+        let entry = MapEntry::new("maps/My_New_Theater.png", &BTreeMap::new());
+        assert_eq!(entry.name, "My New Theater");
+        assert_eq!(entry.size_km, 1024.0);
+    }
+
+    #[test]
+    fn config_overrides_what_is_built_in() {
+        let overrides = BTreeMap::from([
+            (
+                "maps/Korea.jpg".to_owned(),
+                MapInfo {
+                    name: Some("KTO".into()),
+                    size_km: None,
+                },
+            ),
+            (
+                "maps/Nevada.png".to_owned(),
+                MapInfo {
+                    name: None,
+                    size_km: Some(512.0),
+                },
+            ),
+        ]);
+        let korea = MapEntry::new("maps/Korea.jpg", &overrides);
+        assert_eq!((korea.name.as_str(), korea.size_km), ("KTO", 1024.0));
+        let nevada = MapEntry::new("maps/Nevada.png", &overrides);
+        assert_eq!((nevada.name.as_str(), nevada.size_km), ("Nevada", 512.0));
+    }
+
+    #[test]
+    fn catalog_is_sorted_and_includes_the_current_map() {
+        let available = ["maps/Korea.jpg".to_owned(), "maps/BalticMap.jpg".to_owned()];
+        let maps = catalog(&available, "maps/Gone.png", &BTreeMap::new());
+        let names: Vec<_> = maps.iter().map(|map| map.name.as_str()).collect();
         assert_eq!(
-            Theater::for_map("maps/Korea_Blue_AWACS_Map_8k.png", &theaters).size_m,
-            1_024_000.0
+            names,
+            [
+                "Baltic \u{2013} Standard",
+                "Gone",
+                "Korea \u{2013} Standard"
+            ]
         );
         assert_eq!(
-            Theater::for_map("maps/GibraltarWhite.png", &theaters).size_m,
-            2_048_000.0
+            catalog(&available, "maps/Korea.jpg", &BTreeMap::new()).len(),
+            2
         );
     }
 }

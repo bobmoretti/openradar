@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use super::{Command, Status};
 use crate::config::Config;
+use crate::theater::{self, MapEntry};
 
 const LABEL_WIDTH: f32 = 190.0;
 const FIELD_WIDTH: f32 = 220.0;
@@ -16,6 +17,8 @@ pub struct Settings {
     pub open: bool,
     /// Why the last edit or save didn't take.
     pub problem: Option<String>,
+    /// The user clicked "Reset all" and hasn't yet said they meant it.
+    confirming_reset: bool,
 }
 
 impl Settings {
@@ -41,22 +44,28 @@ impl Settings {
                 ui.colored_label(ui.visuals().error_fg_color, problem);
             }
             ui.horizontal(|ui| {
-                let unsaved = status.config != status.saved;
-                if ui.add_enabled(unsaved, egui::Button::new("Save")).clicked() {
-                    commands.push(Command::SaveConfig);
-                }
-                if ui
-                    .add_enabled(unsaved, egui::Button::new("Revert"))
+                if self.confirming_reset {
+                    ui.label("Reset every setting to its default?");
+                    if ui.button("Reset").clicked() {
+                        commands.push(Command::SetConfig(Box::default()));
+                        self.confirming_reset = false;
+                        self.problem = None;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.confirming_reset = false;
+                    }
+                } else if ui
+                    .add_enabled(
+                        *status.config != Config::default(),
+                        egui::Button::new("Reset all"),
+                    )
                     .clicked()
                 {
-                    commands.push(Command::RevertConfig);
-                }
-                if unsaved {
-                    ui.label("Unsaved changes");
+                    self.confirming_reset = true;
                 }
             });
             if let Some(path) = status.config_path {
-                ui.weak(path.display().to_string());
+                ui.weak(format!("Saved automatically to {}", path.display()));
             }
         });
 
@@ -67,7 +76,19 @@ impl Settings {
                 let Some(sections) = edited.as_object_mut() else {
                     return;
                 };
+                let maps = theater::catalog(
+                    status.available_maps,
+                    &status.config.map.current,
+                    &status.config.maps,
+                );
+                let map_choice = egui::Id::new("map").with("current");
+                let mut special = |ui: &mut Ui, id: egui::Id, value: &mut Value| {
+                    id == map_choice && map_picker(ui, id, &maps, value)
+                };
                 for (name, value) in sections {
+                    if value.as_object().is_some_and(|members| members.is_empty()) {
+                        continue;
+                    }
                     let section = property(&schema, root, name);
                     egui::CollapsingHeader::new(title(name))
                         .default_open(name == "map" || name == "camera")
@@ -75,7 +96,14 @@ impl Settings {
                             if let Some(text) = description(&schema, section) {
                                 ui.weak(text);
                             }
-                            edit(ui, &schema, section, value, egui::Id::new(name));
+                            edit(
+                                ui,
+                                &schema,
+                                section,
+                                value,
+                                egui::Id::new(name),
+                                &mut special,
+                            );
                             if *value != defaults[name] && ui.small_button("Defaults").clicked() {
                                 *value = defaults[name].clone();
                             }
@@ -150,8 +178,38 @@ fn title(name: &str) -> String {
     text
 }
 
+/// A widget for one particular setting, in place of the one its type would get. Returns
+/// false for settings it has nothing special for.
+type Special<'a> = &'a mut dyn FnMut(&mut Ui, egui::Id, &mut Value) -> bool;
+
+/// Chooses the map by name from the ones there are.
+fn map_picker(ui: &mut Ui, id: egui::Id, maps: &[MapEntry], value: &mut Value) -> bool {
+    let Value::String(path) = value else {
+        return false;
+    };
+    let current = maps.iter().find(|map| map.path == *path);
+    egui::ComboBox::from_id_salt(id)
+        .width(FIELD_WIDTH)
+        .height(400.0)
+        .selected_text(current.map_or(path.as_str(), |map| map.name.as_str()))
+        .show_ui(ui, |ui| {
+            for map in maps {
+                ui.selectable_value(path, map.path.clone(), &map.name)
+                    .on_hover_text(format!("{}\n{} km", map.path, map.size_km));
+            }
+        });
+    true
+}
+
 /// Widgets for `value`, which `schema` describes. Objects recurse; everything else is one row.
-fn edit(ui: &mut Ui, root: &Value, schema: &Value, value: &mut Value, id: egui::Id) {
+fn edit(
+    ui: &mut Ui,
+    root: &Value,
+    schema: &Value,
+    value: &mut Value,
+    id: egui::Id,
+    special: Special,
+) {
     let Some(members) = value.as_object_mut() else {
         return;
     };
@@ -165,7 +223,7 @@ fn edit(ui: &mut Ui, root: &Value, schema: &Value, value: &mut Value, id: egui::
                     if let Some(text) = description(root, member_schema) {
                         ui.weak(text);
                     }
-                    edit(ui, root, member_schema, member, id);
+                    edit(ui, root, member_schema, member, id, special);
                 });
             continue;
         }
@@ -179,7 +237,9 @@ fn edit(ui: &mut Ui, root: &Value, schema: &Value, value: &mut Value, id: egui::
                     label.on_hover_text(text);
                 }
             });
-            leaf(ui, resolve(root, member_schema), member, id);
+            if !special(ui, id, member) {
+                leaf(ui, resolve(root, member_schema), member, id);
+            }
         });
     }
 }
@@ -300,7 +360,13 @@ mod tests {
     #[test]
     fn config_survives_the_trip_through_json() {
         let mut config = Config::default();
-        config.window.size = Some([800, 600]);
+        config.maps.insert(
+            "maps/N.png".into(),
+            crate::config::MapInfo {
+                name: Some("Nevada".into()),
+                size_km: None,
+            },
+        );
         config.camera.wheel_step = 1.3;
         let value = serde_json::to_value(&config).unwrap();
         assert_eq!(serde_json::from_value::<Config>(value).unwrap(), config);
@@ -326,12 +392,9 @@ mod tests {
         let background = resolve(&schema, property(&schema, map, "background"));
         assert!(background["pattern"].as_str().unwrap().starts_with("^#"));
 
-        let theaters = property(&schema, root, "theaters");
-        let sizes = property(&schema, theaters, "size_km");
-        assert_eq!(
-            resolve(&schema, property(&schema, sizes, "Gibraltar"))["type"],
-            "number"
-        );
+        let maps = property(&schema, root, "maps");
+        let entry = property(&schema, maps, "maps/N.png");
+        assert!(property(&schema, entry, "size_km").is_object());
     }
 
     #[test]
@@ -339,14 +402,14 @@ mod tests {
         let config = Config::default();
         let status = Status {
             config: &config,
-            saved: &config,
             config_path: None,
+            available_maps: &["maps/Korea.jpg".to_owned()],
             fps: 60.0,
         };
         let ctx = egui::Context::default();
         let mut settings = Settings {
             open: true,
-            problem: None,
+            ..Default::default()
         };
         let mut commands = Vec::new();
         for _ in 0..3 {

@@ -42,6 +42,16 @@ impl Assets {
         self.0.texture(name).map_err(|e| e.to_string())
     }
 
+    /// Asset paths of the theater maps there are to choose from.
+    pub fn maps(&self) -> Vec<String> {
+        let assets = &self.0.manifest().assets;
+        assets
+            .iter()
+            .filter(|asset| asset.texture && asset.path.starts_with("maps/"))
+            .map(|asset| asset.path.clone())
+            .collect()
+    }
+
     /// An ACMI recording: `query` if it's a file, otherwise the recording in `assets.toml` whose
     /// path contains it (or the only recording, without a query).
     pub fn recording(&self, query: Option<&str>) -> Result<PathBuf, String> {
@@ -84,6 +94,16 @@ impl Assets {
         } else {
             Err(format!("{} not found", path.display()))
         }
+    }
+
+    /// Asset paths of the theater maps there are to choose from.
+    pub fn maps(&self) -> Vec<String> {
+        let Ok(dir) = std::fs::read_dir(self.0.join("maps")) else {
+            return Vec::new();
+        };
+        dir.filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter_map(|file| Some(format!("maps/{}", file.strip_suffix(".ktx2")?)))
+            .collect()
     }
 
     /// Player builds don't ship recordings, so only files on disk work.

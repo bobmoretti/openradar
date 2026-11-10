@@ -12,12 +12,8 @@ use crate::graphics::GuiFrame;
 
 /// Something the user asked for through the interface, for the app to carry out.
 pub enum Command {
-    /// Put this config into effect. It has already been checked.
+    /// Put this config into effect and save it. It has already been checked.
     SetConfig(Box<Config>),
-    /// Write the current config to the file.
-    SaveConfig,
-    /// Go back to what the file says.
-    RevertConfig,
     FitTheater,
     ToggleMap,
     Quit,
@@ -26,9 +22,9 @@ pub enum Command {
 /// What the interface shows about the app this frame.
 pub struct Status<'a> {
     pub config: &'a Config,
-    /// The config as it is on disk; differs from `config` while there are unsaved edits.
-    pub saved: &'a Config,
     pub config_path: Option<&'a Path>,
+    /// Asset paths of the maps there are to choose from.
+    pub available_maps: &'a [String],
     pub fps: f64,
 }
 
@@ -115,14 +111,6 @@ fn menu_bar(
     egui::Panel::top("menu bar").show(ui, |ui| {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
-                let unsaved = status.config != status.saved;
-                if ui
-                    .add_enabled(unsaved, egui::Button::new("Save settings"))
-                    .clicked()
-                {
-                    commands.push(Command::SaveConfig);
-                }
-                ui.separator();
                 if ui.button("Quit").clicked() {
                     commands.push(Command::Quit);
                 }

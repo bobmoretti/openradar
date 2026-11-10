@@ -162,10 +162,12 @@ mod tests {
 
     #[test]
     fn partial_file_keeps_other_defaults() {
-        let config = checked("[camera]\nwheel_step = 1.5\n[window]\nsize = [800, 600]").unwrap();
+        let config =
+            checked("[camera]\nwheel_step = 1.5\n[maps.\"maps/N.png\"]\nsize_km = 512").unwrap();
         assert_eq!(config.camera.wheel_step, 1.5);
         assert_eq!(config.camera.zoom_tau, Config::default().camera.zoom_tau);
-        assert_eq!(config.window.size, Some([800, 600]));
+        assert_eq!(config.maps["maps/N.png"].size_km, Some(512.0));
+        assert_eq!(config.maps["maps/N.png"].name, None);
     }
 
     #[test]
@@ -181,8 +183,8 @@ mod tests {
         assert!(err.contains("camera.wheel_step"), "{err}");
         let err = checked("[camera.fly_to]\nmin_seconds = 3.0").unwrap_err();
         assert!(err.contains("camera.fly_to.min_seconds"), "{err}");
-        let err = checked("[theaters.size_km]\nKorea = 0").unwrap_err();
-        assert!(err.contains("theaters.size_km.Korea"), "{err}");
+        let err = checked("[maps.\"maps/Korea.jpg\"]\nsize_km = 0").unwrap_err();
+        assert!(err.contains("maps.\"maps/Korea.jpg\".size_km"), "{err}");
         let err = checked("[keys]\nfit_theater = [\"Hyper+Home\"]").unwrap_err();
         assert!(err.contains("modifier"), "{err}");
         let err = checked("[map]\nbackground = \"blue\"").unwrap_err();

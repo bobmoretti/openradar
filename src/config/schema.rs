@@ -15,8 +15,6 @@ use super::types::{Color, KeyChord, MouseButton, Vsync};
 #[schemars(deny_unknown_fields)]
 pub struct Config {
     #[garde(dive)]
-    pub window: Window,
-    #[garde(dive)]
     pub map: Map,
     #[garde(dive)]
     pub graphics: Graphics,
@@ -26,8 +24,10 @@ pub struct Config {
     pub keys: Keys,
     #[garde(dive)]
     pub mouse: Mouse,
-    #[garde(dive)]
-    pub theaters: Theaters,
+    /// What to call map images and how much ground they cover, by asset path. Only needed
+    /// for maps the app doesn't already know, or to change what it says about one.
+    #[garde(skip)]
+    pub maps: BTreeMap<String, MapInfo>,
 }
 
 impl Config {
@@ -70,28 +70,20 @@ impl Config {
             camera.fly_to.min_seconds,
             camera.fly_to.max_seconds,
         )?;
-        for (name, km) in &self.theaters.size_km {
-            if km.is_nan() || *km < 1.0 {
-                return Err(format!("theaters.size_km.{name}: lower than 1"));
+        for (path, info) in &self.maps {
+            if info.size_km.is_some_and(|km| km.is_nan() || km < 1.0) {
+                return Err(format!("maps.\"{path}\".size_km: lower than 1"));
+            }
+            if info
+                .name
+                .as_ref()
+                .is_some_and(|name| name.trim().is_empty())
+            {
+                return Err(format!("maps.\"{path}\".name: empty"));
             }
         }
         Ok(())
     }
-}
-
-/// The application window. Read at startup only.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, Validate)]
-#[serde(default)]
-#[schemars(deny_unknown_fields)]
-pub struct Window {
-    /// Width and height of the window's contents, in pixels before display scaling. Left
-    /// out, the system picks a size.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[garde(skip)]
-    pub size: Option<[u32; 2]>,
-    /// Start maximized.
-    #[garde(skip)]
-    pub maximized: bool,
 }
 
 /// The theater map.
@@ -99,9 +91,9 @@ pub struct Window {
 #[serde(default)]
 #[schemars(deny_unknown_fields)]
 pub struct Map {
-    /// Asset path of the map shown at startup.
+    /// Asset path of the map to show.
     #[garde(length(min = 1))]
-    pub default: String,
+    pub current: String,
     /// Color behind and around the map.
     #[garde(skip)]
     pub background: Color,
@@ -110,7 +102,7 @@ pub struct Map {
 impl Default for Map {
     fn default() -> Self {
         Self {
-            default: "maps/Korea_Blue_AWACS_Map_8k.png".into(),
+            current: "maps/Korea_Blue_AWACS_Map_8k.png".into(),
             background: Color([0x3f, 0x3f, 0x50]),
         }
     }
@@ -343,24 +335,17 @@ impl Default for Mouse {
     }
 }
 
-/// How much ground each theater's map covers.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Validate)]
+/// What the user says about one map image.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, Validate)]
 #[serde(default)]
 #[schemars(deny_unknown_fields)]
-pub struct Theaters {
-    /// Side length, in kilometers, of every theater not listed in `size_km`.
-    #[garde(range(min = 1.0))]
-    pub default_size_km: f64,
-    /// Side length in kilometers, by the start of the map's file name.
+pub struct MapInfo {
+    /// Name shown in the list of maps.
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[garde(skip)]
-    pub size_km: BTreeMap<String, f64>,
-}
-
-impl Default for Theaters {
-    fn default() -> Self {
-        Self {
-            default_size_km: 1024.0,
-            size_km: BTreeMap::from([("Gibraltar".into(), 2048.0)]),
-        }
-    }
+    pub name: Option<String>,
+    /// Side length, in kilometers, of the square theater the image covers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[garde(skip)]
+    pub size_km: Option<f64>,
 }
