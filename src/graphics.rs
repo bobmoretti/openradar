@@ -10,6 +10,7 @@ use winit::raw_window_handle::{DisplayHandle, WindowHandle};
 mod bindless;
 mod device;
 mod frame;
+mod gui;
 mod image;
 mod instance;
 mod map_pipeline;
@@ -19,6 +20,8 @@ mod timing;
 
 use bindless::Bindless;
 use device::Device;
+pub use gui::GuiFrame;
+use gui::GuiRenderer;
 use image::ImageState;
 use instance::Instance;
 use map_pipeline::MapPipeline;
@@ -38,6 +41,8 @@ const NUM_FRAMES_IN_FLIGHT: usize = 2;
 pub struct FrameView {
     /// The theater map texture and where it goes on screen.
     pub map: Option<(TextureHandle, Quad)>,
+    /// The interface drawn over it.
+    pub gui: Option<GuiFrame>,
 }
 
 /// A frame slot whose previous submission has finished, with a swapchain image already
@@ -63,6 +68,7 @@ pub(super) struct VulkanCore {
     textures: Textures,
     bindless: Bindless,
     map_pipeline: MapPipeline,
+    gui: GuiRenderer,
     /// Latest window size from winit; the swapchain is rebuilt to match it lazily.
     window_extent: vk::Extent2D,
     /// Set by resize / SUBOPTIMAL / OUT_OF_DATE; cleared when the swapchain is rebuilt.
@@ -127,6 +133,7 @@ impl VulkanCore {
         let textures = Textures::new(&device);
         let bindless = Bindless::new(&device);
         let map_pipeline = MapPipeline::new(&device, bindless.layout, swapchain.format.format);
+        let gui = GuiRenderer::new(&instance.raw, &device, swapchain.format.format);
 
         VulkanCore {
             instance,
@@ -141,6 +148,7 @@ impl VulkanCore {
             textures,
             bindless,
             map_pipeline,
+            gui,
             window_extent,
             swapchain_dirty: false,
             clear_color,
@@ -196,6 +204,7 @@ impl VulkanCore {
         if format != self.map_pipeline.format {
             unsafe { self.map_pipeline.destroy(&self.device) };
             self.map_pipeline = MapPipeline::new(&self.device, self.bindless.layout, format);
+            self.gui.set_format(format);
         }
         Ok(())
     }
@@ -218,7 +227,11 @@ impl VulkanCore {
     /// Records, submits and presents `view`, then waits for the next frame slot and acquires
     /// its image before returning. Doing the blocking after present means the event loop
     /// handles any input that arrived meanwhile before the next frame is built.
-    pub fn render_frame(&mut self, view: &FrameView) -> Result<(), vk::Result> {
+    pub fn render_frame(&mut self, view: &mut FrameView) -> Result<(), vk::Result> {
+        // Even a frame that ends up not drawn has to keep the GUI's textures in step.
+        if let Some(gui) = &mut view.gui {
+            self.gui.update_textures(&self.device, &mut gui.textures);
+        }
         // A zero-sized swapchain is invalid; the rebuild waits until the window is restored.
         if self.swapchain_dirty && !self.is_minimized() {
             self.recreate_swapchain()?;
@@ -272,6 +285,9 @@ impl VulkanCore {
         {
             self.map_pipeline
                 .draw(&self.device, cmd, self.bindless.set, quad, texture.slot);
+        }
+        if let Some(gui) = &view.gui {
+            self.gui.draw(cmd, img.extent, gui);
         }
         unsafe { self.device.raw.cmd_end_rendering(cmd) };
         img.transition(&self.device, cmd, ImageState::PRESENT);
@@ -332,6 +348,7 @@ impl Drop for VulkanCore {
             }
             let _ = self.device.raw.device_wait_idle();
             self.textures.destroy(&self.device, &mut self.allocator);
+            self.gui.destroy(&self.device);
             self.map_pipeline.destroy(&self.device);
             self.bindless.destroy(&self.device);
             for frame in &mut self.frames {

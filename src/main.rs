@@ -1,6 +1,7 @@
 mod assets;
 mod config;
 mod graphics;
+mod gui;
 mod theater;
 mod view;
 
@@ -55,21 +56,21 @@ enum UserEvent {
 struct App {
     assets: assets::Assets,
     config: Config,
+    /// The config as the file has it; `config` runs ahead of it while there are unsaved
+    /// edits from the settings window.
+    saved: Config,
+    config_path: Option<PathBuf>,
     replay: Option<Replay>,
     state: Option<Running>,
 }
 
 impl App {
-    /// Puts a reloaded config into effect, touching only what changed.
+    /// Puts a new config into effect, touching only what changed.
     fn apply_config(&mut self, new: Config) {
         let old = std::mem::replace(&mut self.config, new);
         let new = &self.config;
         if *new == old {
             return;
-        }
-        log::info!("Config reloaded");
-        if new.window != old.window {
-            log::info!("[window] settings apply the next time orng starts");
         }
         let Some(state) = &mut self.state else { return };
         if new.camera != old.camera {
@@ -91,6 +92,49 @@ impl App {
         } else if new.theaters != old.theaters {
             let theater = theater::Theater::for_map(&new.map.default, &new.theaters);
             state.view.set_theater(theater.rect());
+        }
+    }
+
+    fn toggle_map(&mut self) {
+        let Some(state) = &mut self.state else { return };
+        match state.map {
+            Some(map) => {
+                let resident = state.vulkan.texture(map).is_some();
+                log::info!("Unloading {} (resident: {resident})", self.config.map.default);
+                state.unload_map();
+            }
+            None => state.load_map(&self.assets, &self.config),
+        }
+    }
+
+    fn save_config(&mut self) {
+        let result = match &self.config_path {
+            Some(path) => config::save(path, &self.config).map_err(|err| err.to_string()),
+            None => Err("There is no config file to save to.".into()),
+        };
+        match result {
+            Ok(()) => self.saved = self.config.clone(),
+            Err(problem) => {
+                log::error!("{problem}");
+                if let Some(state) = &mut self.state {
+                    state.gui.show_problem(problem);
+                }
+            }
+        }
+    }
+
+    fn run(&mut self, command: gui::Command, event_loop: &ActiveEventLoop) {
+        match command {
+            gui::Command::SetConfig(config) => self.apply_config(*config),
+            gui::Command::SaveConfig => self.save_config(),
+            gui::Command::RevertConfig => self.apply_config(self.saved.clone()),
+            gui::Command::FitTheater => {
+                if let Some(state) = &mut self.state {
+                    state.view.fit_theater();
+                }
+            }
+            gui::Command::ToggleMap => self.toggle_map(),
+            gui::Command::Quit => event_loop.exit(),
         }
     }
 }
@@ -133,7 +177,10 @@ struct Running {
     map: Option<graphics::TextureHandle>,
     view: view::Controller,
     input: view::Input,
+    gui: gui::Gui,
     last_frame: Instant,
+    /// Smoothed frame rate, for display.
+    fps: f64,
 }
 
 impl Running {
@@ -176,20 +223,32 @@ impl ApplicationHandler<UserEvent> for App {
         let view = view::Controller::new(viewport, theater.rect(), config.camera);
         let bindings = view::Bindings::new(&config.keys, &config.mouse);
         let input = view::Input::new(&window, bindings);
+        let gui = gui::Gui::new(&window);
         let state = self.state.insert(Running {
             vulkan,
             window,
             map: None,
             view,
             input,
+            gui,
             last_frame: Instant::now(),
+            fps: 0.0,
         });
         state.load_map(&self.assets, config);
     }
 
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
-            UserEvent::ConfigChanged(config) => self.apply_config(*config),
+            UserEvent::ConfigChanged(config) => {
+                if *config != self.saved {
+                    log::info!("Config reloaded");
+                    if config.window != self.saved.window {
+                        log::info!("[window] settings apply the next time orng starts");
+                    }
+                    self.saved = (*config).clone();
+                    self.apply_config(*config);
+                }
+            }
         }
     }
 
@@ -200,18 +259,17 @@ impl ApplicationHandler<UserEvent> for App {
         event: winit::event::WindowEvent,
     ) {
         let Some(state) = &mut self.state else { return };
-        let action = state
-            .input
-            .window_event(&mut state.view, &state.window, &event);
-        if action == Some(config::Action::ToggleMap) {
-            match state.map {
-                Some(map) => {
-                    let resident = state.vulkan.texture(map).is_some();
-                    log::info!("Unloading {} (resident: {resident})", self.config.map.default);
-                    state.unload_map();
-                }
-                None => state.load_map(&self.assets, &self.config),
-            }
+        let action = if state.gui.window_event(&state.window, &event) {
+            None
+        } else {
+            state
+                .input
+                .window_event(&mut state.view, &state.window, &event)
+        };
+        match action {
+            Some(config::Action::ToggleMap) => return self.toggle_map(),
+            Some(config::Action::ToggleSettings) => return state.gui.toggle_settings(),
+            _ => (),
         }
         match event {
             WindowEvent::CloseRequested => {
@@ -226,13 +284,27 @@ impl ApplicationHandler<UserEvent> for App {
                 let dt = (now - state.last_frame).as_secs_f64().min(0.1);
                 state.last_frame = now;
                 state.view.update(dt);
-                let frame = graphics::FrameView {
+                if dt > 0.0 {
+                    state.fps += (1.0 / dt - state.fps) * 0.05;
+                }
+                let status = gui::Status {
+                    config: &self.config,
+                    saved: &self.saved,
+                    config_path: self.config_path.as_deref(),
+                    fps: state.fps,
+                };
+                let (gui, commands) = state.gui.frame(&state.window, &status);
+                let mut frame = graphics::FrameView {
                     map: state.map.zip(state.view.theater_quad()).map(|(map, quad)| {
                         (map, graphics::Quad { ndc: quad.ndc, uv: quad.uv })
                     }),
+                    gui: Some(gui),
                 };
-                if let Err(err) = state.vulkan.render_frame(&frame) {
+                if let Err(err) = state.vulkan.render_frame(&mut frame) {
                     log::error!("Failed to render frame: {err}");
+                }
+                for command in commands {
+                    self.run(command, event_loop);
                 }
             }
             _ => (),
@@ -310,9 +382,10 @@ fn main() -> ExitCode {
         .expect("Failed to create event loop.");
     event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
 
-    let _config_watcher = location.and_then(|location| {
+    let config_path = location.map(|location| location.path);
+    let _config_watcher = config_path.clone().and_then(|path| {
         let proxy = event_loop.create_proxy();
-        config::watch(location.path, move |config| {
+        config::watch(path, move |config| {
             let _ = proxy.send_event(UserEvent::ConfigChanged(Box::new(config)));
         })
         .inspect_err(|err| log::warn!("Settings won't reload when edited: {err}"))
@@ -321,7 +394,9 @@ fn main() -> ExitCode {
 
     let mut app = App {
         assets,
+        saved: config.clone(),
         config,
+        config_path,
         replay,
         state: None,
     };

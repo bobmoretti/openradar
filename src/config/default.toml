@@ -70,6 +70,7 @@ zoom_in = ["NumpadAdd", "Equal"]
 zoom_out = ["NumpadSubtract", "Minus"]
 fit_theater = ["Home"]
 toggle_map = ["KeyT"]
+toggle_settings = ["F1"]
 
 [mouse]
 # Buttons that drag the map: "left", "right", "middle", "back", "forward".

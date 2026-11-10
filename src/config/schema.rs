@@ -36,7 +36,7 @@ impl Config {
     }
 
     /// Checks the rules that span more than one setting, after the per-field ranges.
-    pub(super) fn check(&self) -> Result<(), String> {
+    pub fn check(&self) -> Result<(), String> {
         self.validate().map_err(|report| {
             let problems: Vec<_> = report
                 .iter()
@@ -249,6 +249,7 @@ pub enum Action {
     ZoomOut,
     FitTheater,
     ToggleMap,
+    ToggleSettings,
 }
 
 /// Keyboard bindings. Each action takes a list of keys, any of which triggers it; an empty
@@ -277,6 +278,9 @@ pub struct Keys {
     /// Unload or reload the map texture.
     #[garde(skip)]
     pub toggle_map: Vec<KeyChord>,
+    /// Show or hide the settings window.
+    #[garde(skip)]
+    pub toggle_settings: Vec<KeyChord>,
 }
 
 impl Keys {
@@ -290,6 +294,7 @@ impl Keys {
             (&self.zoom_out, Action::ZoomOut),
             (&self.fit_theater, Action::FitTheater),
             (&self.toggle_map, Action::ToggleMap),
+            (&self.toggle_settings, Action::ToggleSettings),
         ]
         .into_iter()
         .flat_map(|(chords, action)| chords.iter().map(move |&chord| (chord, action)))
@@ -316,6 +321,7 @@ impl Default for Keys {
             zoom_out: keys(&[KeyCode::NumpadSubtract, KeyCode::Minus]),
             fit_theater: keys(&[KeyCode::Home]),
             toggle_map: keys(&[KeyCode::KeyT]),
+            toggle_settings: keys(&[KeyCode::F1]),
         }
     }
 }

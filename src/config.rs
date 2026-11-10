@@ -3,14 +3,16 @@
 //! [`Config`] is the whole file; every field has a default, so a file only needs the settings
 //! it changes. The same structs produce a JSON Schema that editors use for completion and
 //! validation. The file is found by [`locate`], read by [`open`] at startup and re-read by
-//! [`watch`] whenever it is saved.
+//! [`watch`] whenever it is saved; [`save`] writes changes made in the app back to it.
 
 mod load;
+mod save;
 mod schema;
 mod types;
 mod watch;
 
 pub use load::{locate, open};
+pub use save::save;
 pub use schema::{Action, Camera, Config, FlyTo, Keys, Mouse, Theaters};
 pub use types::{KeyChord, MouseButton, Vsync};
 pub use watch::watch;

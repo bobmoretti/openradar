@@ -1,0 +1,370 @@
+//! The settings window. Its contents come from the config's JSON Schema: every setting gets
+//! a widget picked from its type, with its range and description, so a setting added to
+//! `config::schema` shows up here without any interface code.
+
+use egui::Ui;
+use serde_json::{Value, json};
+
+use super::{Command, Status};
+use crate::config::Config;
+
+const LABEL_WIDTH: f32 = 190.0;
+const FIELD_WIDTH: f32 = 220.0;
+
+#[derive(Default)]
+pub struct Settings {
+    pub open: bool,
+    /// Why the last edit or save didn't take.
+    pub problem: Option<String>,
+}
+
+impl Settings {
+    pub fn show(&mut self, ui: &mut Ui, status: &Status, commands: &mut Vec<Command>) {
+        let mut open = self.open;
+        egui::Window::new("Settings")
+            .open(&mut open)
+            .default_width(LABEL_WIDTH + FIELD_WIDTH + 60.0)
+            .default_height(520.0)
+            .show(ui.ctx(), |ui| self.contents(ui, status, commands));
+        self.open = open;
+    }
+
+    fn contents(&mut self, ui: &mut Ui, status: &Status, commands: &mut Vec<Command>) {
+        let schema = serde_json::to_value(Config::json_schema()).unwrap_or_default();
+        let current = serde_json::to_value(status.config).unwrap_or_default();
+        let defaults = serde_json::to_value(Config::default()).unwrap_or_default();
+        let mut edited = current.clone();
+
+        egui::Panel::bottom("settings footer").show(ui, |ui| {
+            ui.add_space(4.0);
+            if let Some(problem) = &self.problem {
+                ui.colored_label(ui.visuals().error_fg_color, problem);
+            }
+            ui.horizontal(|ui| {
+                let unsaved = status.config != status.saved;
+                if ui.add_enabled(unsaved, egui::Button::new("Save")).clicked() {
+                    commands.push(Command::SaveConfig);
+                }
+                if ui
+                    .add_enabled(unsaved, egui::Button::new("Revert"))
+                    .clicked()
+                {
+                    commands.push(Command::RevertConfig);
+                }
+                if unsaved {
+                    ui.label("Unsaved changes");
+                }
+            });
+            if let Some(path) = status.config_path {
+                ui.weak(path.display().to_string());
+            }
+        });
+
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                let root = resolve(&schema, &schema);
+                let Some(sections) = edited.as_object_mut() else {
+                    return;
+                };
+                for (name, value) in sections {
+                    let section = property(&schema, root, name);
+                    egui::CollapsingHeader::new(title(name))
+                        .default_open(name == "map" || name == "camera")
+                        .show(ui, |ui| {
+                            if let Some(text) = description(&schema, section) {
+                                ui.weak(text);
+                            }
+                            edit(ui, &schema, section, value, egui::Id::new(name));
+                            if *value != defaults[name] && ui.small_button("Defaults").clicked() {
+                                *value = defaults[name].clone();
+                            }
+                        });
+                }
+            });
+
+        if edited != current {
+            let checked = serde_json::from_value::<Config>(edited)
+                .map_err(|err| err.to_string())
+                .and_then(|config| config.check().map(|()| config));
+            match checked {
+                Ok(config) => {
+                    self.problem = None;
+                    commands.push(Command::SetConfig(Box::new(config)));
+                }
+                Err(problem) => self.problem = Some(problem),
+            }
+        }
+    }
+}
+
+/// Follows `$ref`s to the schema that actually describes the value.
+fn resolve<'a>(root: &'a Value, mut schema: &'a Value) -> &'a Value {
+    while let Some(target) = schema.get("$ref").and_then(Value::as_str) {
+        match root.pointer(target.trim_start_matches('#')) {
+            Some(found) => schema = found,
+            None => break,
+        }
+    }
+    schema
+}
+
+/// The schema of `object`'s member `name`.
+fn property<'a>(root: &'a Value, object: &'a Value, name: &str) -> &'a Value {
+    let object = resolve(root, object);
+    object
+        .pointer(&format!("/properties/{name}"))
+        .or_else(|| object.get("additionalProperties"))
+        .unwrap_or(&Value::Null)
+}
+
+/// A setting's description: its own, or failing that its type's.
+fn description<'a>(root: &'a Value, schema: &'a Value) -> Option<&'a str> {
+    schema
+        .get("description")
+        .or_else(|| resolve(root, schema).get("description"))
+        .and_then(Value::as_str)
+}
+
+/// The values a string setting can take, if it is a choice.
+fn choices(schema: &Value) -> Vec<&str> {
+    let variants = schema.get("oneOf").and_then(Value::as_array);
+    std::iter::once(schema)
+        .chain(variants.into_iter().flatten())
+        .flat_map(|schema| {
+            let single = schema.get("const").and_then(Value::as_str);
+            let listed = schema.get("enum").and_then(Value::as_array);
+            single
+                .into_iter()
+                .chain(listed.into_iter().flatten().filter_map(Value::as_str))
+        })
+        .collect()
+}
+
+/// `wheel_step_max` as "Wheel step max".
+fn title(name: &str) -> String {
+    let mut text = name.replace('_', " ");
+    if let Some(first) = text.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    text
+}
+
+/// Widgets for `value`, which `schema` describes. Objects recurse; everything else is one row.
+fn edit(ui: &mut Ui, root: &Value, schema: &Value, value: &mut Value, id: egui::Id) {
+    let Some(members) = value.as_object_mut() else {
+        return;
+    };
+    for (name, member) in members {
+        let member_schema = property(root, schema, name);
+        let id = id.with(name);
+        if member.is_object() {
+            egui::CollapsingHeader::new(title(name))
+                .id_salt(id)
+                .show(ui, |ui| {
+                    if let Some(text) = description(root, member_schema) {
+                        ui.weak(text);
+                    }
+                    edit(ui, root, member_schema, member, id);
+                });
+            continue;
+        }
+        ui.horizontal(|ui| {
+            let size = egui::vec2(LABEL_WIDTH, ui.spacing().interact_size.y);
+            let layout = egui::Layout::left_to_right(egui::Align::Center);
+            ui.allocate_ui_with_layout(size, layout, |ui| {
+                ui.set_min_width(LABEL_WIDTH);
+                let label = ui.label(title(name));
+                if let Some(text) = description(root, member_schema) {
+                    label.on_hover_text(text);
+                }
+            });
+            leaf(ui, resolve(root, member_schema), member, id);
+        });
+    }
+}
+
+fn leaf(ui: &mut Ui, schema: &Value, value: &mut Value, id: egui::Id) {
+    let bound = |name: &str| schema.get(name).and_then(Value::as_f64);
+    match value {
+        Value::Bool(on) => {
+            ui.checkbox(on, "");
+        }
+        Value::Number(number) => {
+            let whole = number.is_u64() || number.is_i64();
+            let mut x = number.as_f64().unwrap_or_default();
+            let before = x;
+            match (bound("minimum"), bound("maximum")) {
+                (Some(min), Some(max)) => {
+                    ui.spacing_mut().slider_width = FIELD_WIDTH - 60.0;
+                    let slider = egui::Slider::new(&mut x, min..=max)
+                        .logarithmic(min > 0.0 && max / min >= 100.0)
+                        .clamping(egui::SliderClamping::Always);
+                    ui.add(if whole { slider.integer() } else { slider });
+                }
+                (min, max) => {
+                    let range = min.unwrap_or(f64::MIN)..=max.unwrap_or(f64::MAX);
+                    ui.add(egui::DragValue::new(&mut x).range(range));
+                }
+            }
+            if x != before {
+                *value = if whole {
+                    json!(x.round() as i64)
+                } else {
+                    json!(x)
+                };
+            }
+        }
+        Value::String(text) => {
+            let options = choices(schema);
+            let is_color = schema
+                .get("pattern")
+                .and_then(Value::as_str)
+                .is_some_and(|pattern| pattern.starts_with("^#"));
+            if !options.is_empty() {
+                egui::ComboBox::from_id_salt(id)
+                    .selected_text(text.as_str())
+                    .show_ui(ui, |ui| {
+                        for option in options {
+                            ui.selectable_value(text, option.to_owned(), option);
+                        }
+                    });
+            } else if let Some(mut rgb) = is_color.then(|| parse_color(text)).flatten() {
+                if ui.color_edit_button_srgb(&mut rgb).changed() {
+                    *text = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
+                }
+            } else if let Some(new) = text_field(ui, id, text) {
+                *text = new;
+            }
+        }
+        Value::Array(items) if items.iter().all(Value::is_string) => {
+            let joined = items
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ");
+            if let Some(new) = text_field(ui, id, &joined) {
+                *items = new
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|item| !item.is_empty())
+                    .map(|item| json!(item))
+                    .collect();
+            }
+        }
+        // Nothing here edits these yet; they can still be changed in the file.
+        other => {
+            let text = if other.is_null() {
+                "not set".to_owned()
+            } else {
+                other.to_string()
+            };
+            ui.weak(text);
+        }
+    }
+}
+
+fn parse_color(text: &str) -> Option<[u8; 3]> {
+    let hex = text.strip_prefix('#').filter(|hex| hex.len() == 6)?;
+    let channel = |i: usize| u8::from_str_radix(hex.get(i * 2..i * 2 + 2)?, 16).ok();
+    Some([channel(0)?, channel(1)?, channel(2)?])
+}
+
+/// A text box that reports what was typed once the user is done with it (Enter, or clicking
+/// away), so half-typed values aren't acted on.
+fn text_field(ui: &mut Ui, id: egui::Id, current: &str) -> Option<String> {
+    let mut text = ui
+        .data(|data| data.get_temp::<String>(id))
+        .unwrap_or_else(|| current.to_owned());
+    let response = ui.add(
+        egui::TextEdit::singleline(&mut text)
+            .id(id.with("text"))
+            .desired_width(FIELD_WIDTH),
+    );
+    if response.has_focus() {
+        ui.data_mut(|data| data.insert_temp(id, text));
+        return None;
+    }
+    ui.data_mut(|data| data.remove::<String>(id));
+    (response.lost_focus() && text != current).then_some(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn schema() -> Value {
+        serde_json::to_value(Config::json_schema()).unwrap()
+    }
+
+    #[test]
+    fn config_survives_the_trip_through_json() {
+        let mut config = Config::default();
+        config.window.size = Some([800, 600]);
+        config.camera.wheel_step = 1.3;
+        let value = serde_json::to_value(&config).unwrap();
+        assert_eq!(serde_json::from_value::<Config>(value).unwrap(), config);
+    }
+
+    #[test]
+    fn schema_tells_each_widget_what_it_needs() {
+        let schema = schema();
+        let root = resolve(&schema, &schema);
+
+        let camera = property(&schema, root, "camera");
+        let wheel_step = resolve(&schema, property(&schema, camera, "wheel_step"));
+        assert_eq!(wheel_step["minimum"], 1.01);
+        assert_eq!(wheel_step["maximum"], 4.0);
+        assert!(description(&schema, property(&schema, camera, "wheel_step")).is_some());
+        assert!(description(&schema, camera).is_some());
+
+        let graphics = property(&schema, root, "graphics");
+        let vsync = resolve(&schema, property(&schema, graphics, "vsync"));
+        assert_eq!(choices(vsync), ["relaxed", "on", "off"]);
+
+        let map = property(&schema, root, "map");
+        let background = resolve(&schema, property(&schema, map, "background"));
+        assert!(background["pattern"].as_str().unwrap().starts_with("^#"));
+
+        let theaters = property(&schema, root, "theaters");
+        let sizes = property(&schema, theaters, "size_km");
+        assert_eq!(
+            resolve(&schema, property(&schema, sizes, "Gibraltar"))["type"],
+            "number"
+        );
+    }
+
+    #[test]
+    fn an_untouched_window_changes_nothing() {
+        let config = Config::default();
+        let status = Status {
+            config: &config,
+            saved: &config,
+            config_path: None,
+            fps: 60.0,
+        };
+        let ctx = egui::Context::default();
+        let mut settings = Settings {
+            open: true,
+            problem: None,
+        };
+        let mut commands = Vec::new();
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                settings.show(ui, &status, &mut commands);
+            });
+            assert!(!output.shapes.is_empty());
+            output.textures_delta.clear();
+        }
+        assert!(commands.is_empty());
+        assert_eq!(settings.problem, None);
+    }
+
+    #[test]
+    fn titles_and_colors() {
+        assert_eq!(title("wheel_step_max"), "Wheel step max");
+        assert_eq!(parse_color("#3f3F50"), Some([0x3f, 0x3f, 0x50]));
+        assert_eq!(parse_color("#3f3f5"), None);
+        assert_eq!(parse_color("blue"), None);
+    }
+}

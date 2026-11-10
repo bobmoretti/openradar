@@ -10,7 +10,7 @@ const FILE_NAME: &str = "config.toml";
 const SCHEMA_FILE_NAME: &str = "config.schema.json";
 
 /// What a new config file starts as: every setting at its default, with comments.
-const TEMPLATE: &str = include_str!("default.toml");
+pub(super) const TEMPLATE: &str = include_str!("default.toml");
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -23,6 +23,8 @@ pub enum Error {
     },
     #[error("{}: {problem}", path.display())]
     Invalid { path: PathBuf, problem: String },
+    #[error("can't write {}: {source}", path.display())]
+    Write { path: PathBuf, source: io::Error },
 }
 
 /// Where the config file is, and whether the app looks after that place.
@@ -106,7 +108,7 @@ pub fn load(path: &Path) -> Result<Config, Error> {
 }
 
 /// The config in `text`, and the keys in it that aren't settings.
-fn parse(text: &str) -> Result<(Config, Vec<String>), toml::de::Error> {
+pub(super) fn parse(text: &str) -> Result<(Config, Vec<String>), toml::de::Error> {
     let mut unknown = Vec::new();
     let deserializer = toml::Deserializer::parse(text)?;
     let config = serde_ignored::deserialize(deserializer, |path| unknown.push(path.to_string()))?;
