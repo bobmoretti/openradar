@@ -5,7 +5,7 @@ use ash::{
     ext::debug_utils,
     vk::{self, make_api_version},
 };
-use winit::raw_window_handle::DisplayHandle;
+use raw_window_handle::DisplayHandle;
 
 const VALIDATION_LAYER: &CStr = c"VK_LAYER_KHRONOS_validation";
 

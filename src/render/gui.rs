@@ -1,10 +1,9 @@
 //! Draws the egui overlay into the frame.
 
-use ash::vk;
 use egui_ash_renderer::allocator::DefaultAllocator;
 use egui_ash_renderer::{DynamicRendering, Options, RenderMode, Renderer};
-
-use crate::graphics::{Device, FRAMES_IN_FLIGHT, Pass, VulkanCore};
+use orng_gpu::ash::{self, vk};
+use orng_gpu::{Device, FRAMES_IN_FLIGHT, Pass, VulkanCore};
 
 /// One frame of egui output, ready to draw.
 pub struct GuiFrame {

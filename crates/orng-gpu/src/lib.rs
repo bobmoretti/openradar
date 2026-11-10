@@ -1,15 +1,20 @@
-//! The Vulkan renderer: device and swapchain, frame pacing, texture streaming and the
-//! pipelines drawn with. It knows nothing of what is drawn; the caller records that into each
-//! frame's [`Pass`].
+//! A Vulkan renderer: device and swapchain, frame pacing, texture streaming and the pipelines
+//! drawn with. It knows nothing of what is drawn; the caller records that into each frame's
+//! [`Pass`].
+//!
+//! It is built for one way of drawing. Shaders are Slang, compiled by `orng-gpu-build`. Every
+//! pipeline shares one bindless descriptor set and takes its per-draw parameters as push
+//! constants.
 
 use std::mem::ManuallyDrop;
 use std::path::Path;
 use std::time::Instant;
 
+pub use ash;
 use ash::{khr, vk};
 use bytemuck::Pod;
 use gpu_allocator::vulkan::{Allocator, AllocatorCreateDesc};
-use winit::raw_window_handle::{DisplayHandle, WindowHandle};
+use raw_window_handle::{DisplayHandle, WindowHandle};
 
 mod bindless;
 mod device;
@@ -29,7 +34,6 @@ use frame::Frame;
 use image::ImageState;
 use instance::Instance;
 pub use pass::Pass;
-pub(crate) use pipeline::shader;
 pub use pipeline::{Blend, PipelineDesc, PipelineHandle};
 use pipelines::Pipelines;
 pub use swapchain::PresentMode;

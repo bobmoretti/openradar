@@ -1,11 +1,8 @@
 //! Draws a textured rectangle in screen space; used for the theater map.
 
-use ash::vk;
 use bytemuck::{Pod, Zeroable};
-
-use crate::graphics::{
-    Blend, Pass, PipelineDesc, PipelineHandle, TextureHandle, VulkanCore, shader,
-};
+use orng_gpu::ash::vk;
+use orng_gpu::{Blend, Pass, PipelineDesc, PipelineHandle, TextureHandle, VulkanCore, shader};
 
 /// A texture drawn over a rectangle of the screen: `ndc` is the top-left and bottom-right
 /// corners in normalized device coordinates, `uv` the texture coordinates at those corners.

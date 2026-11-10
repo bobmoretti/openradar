@@ -19,17 +19,17 @@ const STAGES: vk::ShaderStageFlags = vk::ShaderStageFlags::from_raw(
     vk::ShaderStageFlags::VERTEX.as_raw() | vk::ShaderStageFlags::FRAGMENT.as_raw(),
 );
 
-/// The SPIR-V that `build.rs` compiled from `shaders/<name>.slang`.
+/// The SPIR-V that the calling crate's build script compiled from `shaders/<name>.slang` with
+/// `orng_gpu_build::compile_shaders`.
+#[macro_export]
 macro_rules! shader {
     ($name:literal) => {
         include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv")).as_slice()
     };
 }
-pub(crate) use shader;
 
 /// How a pipeline's output combines with what is already in the frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum Blend {
     /// Replaces it.
     Opaque,
@@ -70,7 +70,7 @@ impl Blend {
 pub struct PipelineDesc {
     /// For debug names and error messages.
     pub name: &'static str,
-    /// From [`shader!`].
+    /// From [`shader!`](crate::shader).
     pub spirv: &'static [u8],
     pub topology: vk::PrimitiveTopology,
     pub blend: Blend,

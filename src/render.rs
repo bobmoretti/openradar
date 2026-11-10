@@ -2,7 +2,8 @@
 
 use std::path::Path;
 
-use ash::vk;
+use orng_gpu::ash::vk;
+use orng_gpu::{PresentMode, Texture, TextureHandle, VulkanCore};
 use winit::raw_window_handle::{DisplayHandle, WindowHandle};
 
 mod gui;
@@ -14,7 +15,6 @@ use map::MapPipeline;
 pub use map::Quad;
 
 use crate::config::Vsync;
-use crate::graphics::{PresentMode, Texture, TextureHandle, VulkanCore};
 
 /// What to draw in a frame.
 #[derive(Default)]

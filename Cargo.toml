@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [workspace]
-members = [".", "crates/orng-acmi", "crates/orng-world", "crates/orng-inspector", "tools/replay", "crates/orng-assets", "xtask"]
+members = [".", "crates/orng-acmi", "crates/orng-world", "crates/orng-inspector", "tools/replay", "crates/orng-assets", "crates/orng-gpu", "crates/orng-gpu-build", "xtask"]
 
 [features]
 default = ["dev-assets"]
@@ -13,8 +13,6 @@ default = ["dev-assets"]
 dev-assets = ["dep:orng-assets"]
 
 [dependencies]
-ash = "0.38.0"
-ash-window = "0.13.0"
 bytemuck = { version = "1.25.2", features = ["derive"] }
 clap = { version = "4.6.4", features = ["derive"] }
 directories = "6.0.0"
@@ -24,11 +22,10 @@ egui-winit = "0.36"
 env_logger = "0.11.11"
 garde = { version = "0.23.0", features = ["derive"] }
 glam = "0.34.2"
-gpu-allocator = { version = "0.28.0", features = ["vulkan"] }
-ktx2 = "0.5.0"
 log = "0.4.35"
 notify = "8.2.2"
 orng-assets = { path = "crates/orng-assets", features = ["convert"], optional = true }
+orng-gpu = { version = "0.1.0", path = "crates/orng-gpu" }
 orng-inspector = { version = "0.1.0", path = "crates/orng-inspector" }
 orng-world = { version = "0.1.0", path = "crates/orng-world" }
 schemars = { version = "1.2.3", features = ["preserve_order"] }
@@ -39,11 +36,9 @@ thiserror = "2.0.21"
 toml = "1.2.1"
 toml_edit = "0.25.19"
 winit = { version = "0.30.13", features = ["serde"] }
-zstd = "0.14.3"
 
-[dev-dependencies]
-image = { version = "0.25.10", default-features = false, features = ["png"] }
-orng-assets = { path = "crates/orng-assets", features = ["convert"] }
+[build-dependencies]
+orng-gpu-build = { version = "0.1.0", path = "crates/orng-gpu-build" }
 
 # Release optimizations with debug assertions on, which enables Vulkan validation,
 # the debug messenger and object names. Use: cargo run --profile release-checked

@@ -1,5 +1,5 @@
 //! One descriptor set shared by every pipeline: a sampler and an array of sampled images that
-//! shaders index by texture slot.
+//! shaders index by texture slot. Shaders get its declarations from `shaders/orng_gpu.slang`.
 
 use ash::vk;
 
@@ -7,6 +7,10 @@ use super::device::Device;
 
 /// Size of the texture array, and so the most textures that can be loaded at once.
 pub(super) const MAX_TEXTURES: u32 = 1024;
+
+const STAGES: vk::ShaderStageFlags = vk::ShaderStageFlags::from_raw(
+    vk::ShaderStageFlags::VERTEX.as_raw() | vk::ShaderStageFlags::FRAGMENT.as_raw(),
+);
 
 pub(super) struct Bindless {
     pub layout: vk::DescriptorSetLayout,
@@ -38,13 +42,13 @@ impl Bindless {
                 .binding(0)
                 .descriptor_type(vk::DescriptorType::SAMPLER)
                 .descriptor_count(1)
-                .stage_flags(vk::ShaderStageFlags::FRAGMENT)
+                .stage_flags(STAGES)
                 .immutable_samplers(&samplers),
             vk::DescriptorSetLayoutBinding::default()
                 .binding(1)
                 .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
                 .descriptor_count(MAX_TEXTURES)
-                .stage_flags(vk::ShaderStageFlags::FRAGMENT),
+                .stage_flags(STAGES),
         ];
         let binding_flags = [
             vk::DescriptorBindingFlags::empty(),

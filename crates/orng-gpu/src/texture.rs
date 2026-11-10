@@ -14,9 +14,7 @@ pub struct Texture {
     pub slot: u32,
     pub image: vk::Image,
     pub view: vk::ImageView,
-    #[allow(dead_code)]
     pub extent: vk::Extent2D,
-    #[allow(dead_code)]
     pub mip_levels: u32,
     allocation: Allocation,
 }
@@ -35,7 +33,8 @@ impl Texture {
     }
 }
 
-/// Refers to a texture in [`Textures`]. Stale handles (after unload) resolve to nothing.
+/// Refers to a texture being loaded or already loaded. Stale handles (after unload) resolve to
+/// nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TextureHandle {
     index: u32,

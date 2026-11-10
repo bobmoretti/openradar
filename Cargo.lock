@@ -2841,8 +2841,6 @@ dependencies = [
 name = "orng"
 version = "0.1.0"
 dependencies = [
- "ash",
- "ash-window",
  "bytemuck",
  "clap",
  "directories",
@@ -2852,12 +2850,11 @@ dependencies = [
  "env_logger",
  "garde",
  "glam",
- "gpu-allocator",
- "image",
- "ktx2",
  "log",
  "notify",
  "orng-assets",
+ "orng-gpu",
+ "orng-gpu-build",
  "orng-inspector",
  "orng-world",
  "schemars",
@@ -2868,7 +2865,6 @@ dependencies = [
  "toml",
  "toml_edit",
  "winit",
- "zstd",
 ]
 
 [[package]]
@@ -2890,6 +2886,27 @@ dependencies = [
  "ureq",
  "zstd",
 ]
+
+[[package]]
+name = "orng-gpu"
+version = "0.1.0"
+dependencies = [
+ "ash",
+ "ash-window",
+ "bytemuck",
+ "gpu-allocator",
+ "image",
+ "ktx2",
+ "log",
+ "orng-assets",
+ "raw-window-handle",
+ "thiserror 2.0.21",
+ "zstd",
+]
+
+[[package]]
+name = "orng-gpu-build"
+version = "0.1.0"
 
 [[package]]
 name = "orng-inspector"

@@ -1,7 +1,6 @@
 // Draws a textured screen-space rectangle: the theater map, already clipped to the viewport.
 
-[[vk::binding(0, 0)]] SamplerState linearSampler;
-[[vk::binding(1, 0)]] Texture2D textures[];
+import orng_gpu;
 
 struct Quad {
     float4 ndc; // top-left xy, bottom-right zw

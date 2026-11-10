@@ -1,6 +1,5 @@
 mod assets;
 mod config;
-mod graphics;
 mod gui;
 mod render;
 mod state;
@@ -208,7 +207,7 @@ struct Running {
     // order matters here, as the renderer can't be dropped after the window
     renderer: render::Renderer,
     window: Window,
-    map: Option<graphics::TextureHandle>,
+    map: Option<orng_gpu::TextureHandle>,
     view: view::Controller,
     input: view::Input,
     gui: gui::Gui,
