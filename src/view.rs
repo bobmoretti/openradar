@@ -5,6 +5,6 @@ mod controller;
 mod fly_to;
 mod input;
 
-pub use camera::Rect;
+pub use camera::{Camera, Rect};
 pub use controller::Controller;
 pub use input::{Bindings, Input};

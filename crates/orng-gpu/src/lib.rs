@@ -1,10 +1,11 @@
-//! A Vulkan renderer: device and swapchain, frame pacing, texture streaming and the pipelines
-//! drawn with. It knows nothing of what is drawn; the caller records that into each frame's
+//! A Vulkan renderer: device and swapchain, frame pacing, texture streaming, buffers and the
+//! pipelines drawn with. It knows nothing of what is drawn; the caller records that into each frame's
 //! [`Pass`].
 //!
 //! It is built for one way of drawing. Shaders are Slang, compiled by `orng-gpu-build`. Every
 //! pipeline shares one bindless descriptor set and takes its per-draw parameters as push
-//! constants.
+//! constants. Geometry is read in the shader from buffers passed by address, never bound as
+//! vertex input.
 
 use std::mem::ManuallyDrop;
 use std::path::Path;
@@ -17,6 +18,7 @@ use gpu_allocator::vulkan::{Allocator, AllocatorCreateDesc};
 use raw_window_handle::{DisplayHandle, WindowHandle};
 
 mod bindless;
+mod buffer;
 mod device;
 mod frame;
 mod image;
@@ -29,6 +31,8 @@ mod texture;
 mod timing;
 
 use bindless::Bindless;
+use buffer::{Arena, Buffers};
+pub use buffer::{BufferHandle, GpuSlice, Index};
 pub use device::Device;
 use frame::Frame;
 use image::ImageState;
@@ -66,6 +70,11 @@ pub struct VulkanCore {
     /// that arrives during the wait still makes it into the frame.
     next: Option<Prepared>,
     textures: Textures,
+    buffers: Buffers,
+    /// Each frame slot's uploads.
+    arenas: [Option<Arena>; FRAMES_IN_FLIGHT],
+    /// Size the arenas are grown to when their slot next comes round.
+    arena_capacity: u64,
     bindless: Bindless,
     pipelines: Pipelines,
     /// Latest window size from winit; the swapchain is rebuilt to match it lazily.
@@ -102,7 +111,7 @@ impl VulkanCore {
         device.set_name(instance.raw.handle(), "instance");
         device.set_name(surface, "window surface");
 
-        let allocator = Allocator::new(&AllocatorCreateDesc {
+        let mut allocator = Allocator::new(&AllocatorCreateDesc {
             instance: instance.raw.clone(),
             device: device.raw.clone(),
             physical_device: device.gpu,
@@ -126,6 +135,10 @@ impl VulkanCore {
         let frames: [Frame; FRAMES_IN_FLIGHT] =
             std::array::from_fn(|idx| Frame::new(idx as u32, &device));
         let textures = Textures::new(&device);
+        let arena_capacity = Arena::INITIAL_CAPACITY;
+        let arenas = std::array::from_fn(|slot| {
+            Some(Arena::new(&device, &mut allocator, slot, arena_capacity))
+        });
         let bindless = Bindless::new(&device);
         let pipelines = Pipelines::new(swapchain.format.format);
 
@@ -140,6 +153,9 @@ impl VulkanCore {
             frame_count: 0,
             next: None,
             textures,
+            buffers: Buffers::new(),
+            arenas,
+            arena_capacity,
             bindless,
             pipelines,
             window_extent,
@@ -234,6 +250,22 @@ impl VulkanCore {
         self.textures.unload(handle, self.frame_count);
     }
 
+    /// Puts `data` in a buffer shaders can read by address, or draw with as indices. It is
+    /// ready at once and never changes: to replace it, make another and unload this one.
+    pub fn create_buffer<T: Pod>(&mut self, data: &[T], name: &str) -> BufferHandle<T> {
+        self.buffers
+            .create(&self.device, &mut self.allocator, data, name)
+    }
+
+    /// Where the buffer is, for a shader's push constants.
+    pub fn buffer<T>(&self, handle: BufferHandle<T>) -> Option<GpuSlice<T>> {
+        self.buffers.get(handle)
+    }
+
+    pub fn unload_buffer<T>(&mut self, handle: BufferHandle<T>) {
+        self.buffers.unload(handle, self.frame_count);
+    }
+
     /// Records a frame cleared to `clear_color` (linear RGBA) with whatever `draw` adds,
     /// submits and presents it, then waits for the next frame slot and acquires its image
     /// before returning. Doing the blocking after present means the event loop handles any
@@ -258,6 +290,14 @@ impl VulkanCore {
         };
 
         let t0 = Instant::now();
+        // The slot's last frame has finished, so nothing reads its uploads any more.
+        if let Some(arena) = self.arenas[slot].take_if(|a| a.capacity() < self.arena_capacity) {
+            unsafe { arena.destroy(&self.device, &mut self.allocator) };
+        }
+        let arena = self.arenas[slot].get_or_insert_with(|| {
+            Arena::new(&self.device, &mut self.allocator, slot, self.arena_capacity)
+        });
+        arena.reset();
         let frame = &self.frames[slot];
         let cmd = frame.begin(&self.device);
 
@@ -301,7 +341,16 @@ impl VulkanCore {
             bindless: &self.bindless,
             pipelines: &self.pipelines,
             textures: &self.textures,
+            buffers: &self.buffers,
+            arena,
         });
+        if arena.used() > self.arena_capacity {
+            self.arena_capacity = arena.used().next_power_of_two();
+            log::debug!(
+                "Growing per-frame upload space to {} KiB",
+                self.arena_capacity / 1024
+            );
+        }
         unsafe { self.device.raw.cmd_end_rendering(cmd) };
         img.transition(&self.device, cmd, ImageState::PRESENT);
 
@@ -339,6 +388,8 @@ impl VulkanCore {
         self.frames[slot].wait(&self.device)?;
         self.textures
             .retire(&self.device, &mut self.allocator, self.frame_count);
+        self.buffers
+            .retire(&self.device, &mut self.allocator, self.frame_count);
         let t_wait = Instant::now();
         let acquired = self.swapchain.acquire(self.frames[slot].image_acq_sem)?;
         // The fence stays signaled (wait doesn't reset it), so the slot is still usable after
@@ -351,8 +402,8 @@ impl VulkanCore {
 
 impl Drop for VulkanCore {
     fn drop(&mut self) {
-        // Reverse creation order: textures -> pipelines -> descriptors -> frames -> swapchain -> allocator -> device ->
-        // surface -> instance.
+        // Reverse creation order: textures and buffers -> pipelines -> descriptors -> frames ->
+        // swapchain -> allocator -> device -> surface -> instance.
         unsafe {
             // A held image's acquire semaphore still has a pending signal; consume it so
             // the semaphore is idle before it's destroyed.
@@ -361,6 +412,10 @@ impl Drop for VulkanCore {
             }
             let _ = self.device.raw.device_wait_idle();
             self.textures.destroy(&self.device, &mut self.allocator);
+            self.buffers.destroy(&self.device, &mut self.allocator);
+            for arena in self.arenas.iter_mut().filter_map(Option::take) {
+                arena.destroy(&self.device, &mut self.allocator);
+            }
             self.pipelines.destroy(&self.device);
             self.bindless.destroy(&self.device);
             for frame in &mut self.frames {

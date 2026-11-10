@@ -4,6 +4,7 @@ use ash::vk;
 use bytemuck::Pod;
 
 use super::bindless::Bindless;
+use super::buffer::{Arena, BufferHandle, Buffers, GpuSlice, Index};
 use super::device::Device;
 use super::pipeline::PipelineHandle;
 use super::pipelines::Pipelines;
@@ -19,6 +20,8 @@ pub struct Pass<'a> {
     pub(super) bindless: &'a Bindless,
     pub(super) pipelines: &'a Pipelines,
     pub(super) textures: &'a Textures,
+    pub(super) buffers: &'a Buffers,
+    pub(super) arena: &'a mut Arena,
 }
 
 impl Pass<'_> {
@@ -48,6 +51,33 @@ impl Pass<'_> {
                 .raw
                 .cmd_draw(self.cmd, vertices, instances, 0, 0)
         };
+    }
+
+    /// Draws with the bound pipeline, once for each of `indices` per instance; the vertex
+    /// shader gets them as its vertex index. Draws nothing if the buffer has been unloaded.
+    pub fn draw_indexed<I: Index>(&mut self, indices: BufferHandle<I>, instances: u32) {
+        let Some((buffer, count)) = self.buffers.raw(indices) else {
+            return;
+        };
+        let dev = &self.device.raw;
+        unsafe {
+            dev.cmd_bind_index_buffer(self.cmd, buffer, 0, I::TYPE);
+            dev.cmd_draw_indexed(self.cmd, count, instances, 0, 0, 0);
+        }
+    }
+
+    /// Copies `data` to where this frame's shaders can read it, for a pipeline's push
+    /// constants. It lasts for this frame only.
+    ///
+    /// Returns `None` when the frame's upload space is full; skip whatever needed it. The
+    /// space is then grown, so that only happens for a frame or two.
+    pub fn upload<T: Pod>(&mut self, data: &[T]) -> Option<GpuSlice<T>> {
+        self.arena.upload(data)
+    }
+
+    /// Where the buffer is, for a pipeline's push constants.
+    pub fn buffer<T>(&self, handle: BufferHandle<T>) -> Option<GpuSlice<T>> {
+        self.buffers.get(handle)
     }
 
     /// The texture, once it has finished loading.

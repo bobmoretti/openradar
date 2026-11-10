@@ -5,3 +5,11 @@
 
 // Indexed by texture slot.
 [[vk::binding(1, 0)]] public Texture2D textures[];
+
+// A run of `T`s in a buffer, read by address. Arrives in push constants, where the Rust side
+// puts its own `GpuSlice<T>`.
+public struct GpuSlice<T> {
+    public T* data;
+    public uint count;
+    uint padding;
+};

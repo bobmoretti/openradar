@@ -197,7 +197,7 @@ impl Replay {
             }
             self.ended = true;
         }
-        // Nothing draws the world yet, so nothing else consumes the change tracking.
+        // The markers are drawn afresh every frame, so nothing consumes the change tracking.
         self.session.world_mut().clear_dirty();
         keep_running
     }
@@ -345,6 +345,10 @@ impl ApplicationHandler<UserEvent> for App {
                 let mut frame = render::FrameView {
                     map: state.map.zip(state.view.theater_quad()).map(|(map, quad)| {
                         (map, render::Quad { ndc: quad.ndc, uv: quad.uv })
+                    }),
+                    entities: self.replay.as_ref().map(|replay| {
+                        let entities = replay.session.world().entities();
+                        (entities.kinematics(), *state.view.camera())
                     }),
                     gui: Some(gui),
                 };

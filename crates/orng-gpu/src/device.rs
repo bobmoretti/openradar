@@ -51,6 +51,12 @@ impl Device {
             "GPU does not support BC7 textures."
         );
 
+        assert!(
+            video_memory_is_mappable(&instance.raw, gpu),
+            "The CPU can't map the GPU's memory. Turn on Resizable BAR (and Above 4G Decoding) \
+             in the firmware settings."
+        );
+
         let vk10 = vk::PhysicalDeviceFeatures::default()
             .sampler_anisotropy(true)
             .texture_compression_bc(true);
@@ -122,6 +128,25 @@ impl Device {
     pub(super) unsafe fn destroy(&mut self) {
         unsafe { self.raw.destroy_device(None) };
     }
+}
+
+/// Whether buffers can live in video memory and still be written directly by the CPU. Without
+/// Resizable BAR only a small window of video memory is mappable, as a heap of its own.
+fn video_memory_is_mappable(instance: &ash::Instance, gpu: vk::PhysicalDevice) -> bool {
+    let memory = unsafe { instance.get_physical_device_memory_properties(gpu) };
+    let video_heap = memory
+        .memory_heaps_as_slice()
+        .iter()
+        .enumerate()
+        .filter(|(_, heap)| heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))
+        .max_by_key(|(_, heap)| heap.size)
+        .map(|(index, _)| index as u32);
+    let wanted = vk::MemoryPropertyFlags::DEVICE_LOCAL
+        | vk::MemoryPropertyFlags::HOST_VISIBLE
+        | vk::MemoryPropertyFlags::HOST_COHERENT;
+    memory.memory_types_as_slice().iter().any(|memory_type| {
+        Some(memory_type.heap_index) == video_heap && memory_type.property_flags.contains(wanted)
+    })
 }
 
 fn select_gpu(instance: &ash::Instance) -> vk::PhysicalDevice {
