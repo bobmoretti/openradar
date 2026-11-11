@@ -298,7 +298,11 @@ impl VulkanCore {
             self.prepare_next()?;
         }
         // Nothing prepared means the window is minimized or the swapchain is out of date.
-        let Some(Prepared { slot, image: mut img }) = self.next.take() else {
+        let Some(Prepared {
+            slot,
+            image: mut img,
+        }) = self.next.take()
+        else {
             return Ok(());
         };
 
@@ -382,9 +386,10 @@ impl VulkanCore {
         Ok(())
     }
 
-    /// Streams textures, then (unless minimized) waits for the next frame slot and acquires an
-    /// image into `next`. Holds nothing if the swapchain turns out to be out of date. Returns
-    /// when the wait and the acquire finished.
+    /// Streams textures, then (unless minimized) waits for the next frame slot
+    /// and acquires an image into `self.next`. Holds nothing if the swapchain
+    /// turns out to be out of date. Returns when the wait and the acquire
+    /// finished.
     fn prepare_next(&mut self) -> Result<[Instant; 2], vk::Result> {
         self.textures.update(&self.device, &mut self.allocator);
         for (slot, image_view) in self.textures.take_ready() {

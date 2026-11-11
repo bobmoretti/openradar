@@ -612,11 +612,11 @@ fn run_worker(jobs: Receiver<Job>, done: Sender<Done>) {
     }
 }
 
-/// Produces the job's pixels and copies them into its staging buffer.
+/// Decompresses a KTX2 texture or runs the pixel-fill closure, then copies
+/// the pixels into the staging buffer.
 ///
-/// We build the pixels in system memory first. Staging memory is usually write-combined,
-/// where CPU reads are very slow, and both zstd and a typical fill closure read back what
-/// they have written.
+/// Uses a temporary buffer because decompression and pixel generation may
+/// read previously written pixels. CPU reads from staging memory can be slow.
 fn produce(decompressor: &mut zstd::bulk::Decompressor, job: &mut Job) -> Result<(), TextureError> {
     let mut pixels = vec![0u8; job.layout.staging_size as usize];
     match std::mem::replace(&mut job.source, Source::Ktx(PathBuf::new())) {

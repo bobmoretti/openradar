@@ -1,8 +1,5 @@
-//! Buffers that shaders read by address. There is no vertex input and no buffer descriptors:
-//! a draw gets its geometry as [`GpuSlice`]s in its push constants.
-//!
-//! Buffers use CPU-mapped video memory for direct writes without staging copies.
-//! `Device::new` requires support for mapping the full video memory heap (Resizable BAR).
+//! GpuSlice representing a buffer of type T. Accessed by address in a shader.
+//! No staging is supported currently; requires PCIe ReBAR.
 
 use std::marker::PhantomData;
 

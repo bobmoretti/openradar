@@ -1,5 +1,5 @@
-//! Reading the KTX2 files written by `orng_assets::texture::convert`: 2D BC7 sRGB with a mip
-//! chain, each level zstd-supercompressed.
+//! Reading the KTX2 files written by `orng_assets::texture::convert`: 2D BC7
+//! sRGB with a mip chain, each level zstd-supercompressed.
 
 use std::io::Read;
 
@@ -11,7 +11,8 @@ use super::TextureError;
 pub const FORMAT: vk::Format = vk::Format::BC7_SRGB_BLOCK;
 const BLOCK_BYTES: u64 = 16;
 
-/// Where each mip level is in the file and where it goes in the staging buffer.
+/// Location of mip level within the file and its destination within the staging
+/// buffer
 #[derive(Debug, Clone)]
 pub struct Layout {
     pub extent: vk::Extent2D,

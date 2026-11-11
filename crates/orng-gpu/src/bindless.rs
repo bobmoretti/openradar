@@ -1,11 +1,11 @@
-//! One descriptor set shared by every pipeline: a sampler and an array of sampled images that
-//! shaders index by texture slot. Shaders get its declarations from `shaders/orng_gpu.slang`.
+//! Single texture descriptor layout shared by every pipeline. A sampler and array of sampled
+//! images. Shaders reference them using a slot offset. Draws commands pass in texture indices
+//! to reference individual texture resources.
 
 use ash::vk;
 
 use super::device::Device;
 
-/// Size of the texture array, and so the most textures that can be loaded at once.
 pub(super) const MAX_TEXTURES: u32 = 1024;
 
 const STAGES: vk::ShaderStageFlags = vk::ShaderStageFlags::from_raw(
@@ -105,7 +105,9 @@ impl Bindless {
         }
     }
 
-    /// Points texture slot `index` at `view`. The slot must not be in use by a frame in flight.
+    /// Places an ImageView into texture slot #`index`, updating what will be
+    /// drawn if a shader samples from `texture[index]`. Updating a slot used by
+    /// an unretired frame (frame in flight) invokes undefined behavior.
     pub fn write_texture(&self, device: &Device, index: u32, view: vk::ImageView) {
         assert!(
             index < MAX_TEXTURES,
