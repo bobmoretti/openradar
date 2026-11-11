@@ -42,7 +42,7 @@ use pipelines::Pipelines;
 pub use swapchain::PresentMode;
 use swapchain::{Swapchain, SwapchainImage};
 use texture::Textures;
-pub use texture::{Texture, TextureHandle};
+pub use texture::{PixelFormat, Texture, TextureDesc, TextureHandle};
 use timing::FrameTimings;
 
 /// Maximum number of frames in flight.
@@ -238,6 +238,20 @@ impl VulkanCore {
     pub fn load_texture(&mut self, path: &Path, name: &str) -> TextureHandle {
         self.textures
             .load(&self.device, &mut self.allocator, path, name)
+    }
+
+    /// Starts creating a texture whose pixels `fill` writes; see [`VulkanCore::texture`].
+    ///
+    /// `fill` receives the zeroed pixels as tightly packed rows, top row first. It runs on a
+    /// worker thread dedicated to these closures, one at a time in the order submitted, so it
+    /// can take as long as it needs without delaying a frame.
+    pub fn create_texture(
+        &mut self,
+        desc: &TextureDesc,
+        fill: impl FnOnce(&mut [u8]) + Send + 'static,
+    ) -> TextureHandle {
+        self.textures
+            .create(&self.device, &mut self.allocator, desc, Box::new(fill))
     }
 
     /// Returns the texture if loading has completed.

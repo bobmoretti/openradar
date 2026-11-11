@@ -33,6 +33,41 @@ impl Texture {
     }
 }
 
+/// Pixel layout of a texture created with `VulkanCore::create_texture`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PixelFormat {
+    /// One byte per pixel, sampled as 0 to 1 in the red channel.
+    R8,
+    /// Four bytes per pixel in R, G, B, A order with sRGB-encoded color.
+    Rgba8Srgb,
+}
+
+impl PixelFormat {
+    fn vk(self) -> vk::Format {
+        match self {
+            PixelFormat::R8 => vk::Format::R8_UNORM,
+            PixelFormat::Rgba8Srgb => vk::Format::R8G8B8A8_SRGB,
+        }
+    }
+
+    fn bytes_per_pixel(self) -> u64 {
+        match self {
+            PixelFormat::R8 => 1,
+            PixelFormat::Rgba8Srgb => 4,
+        }
+    }
+}
+
+/// Size and format of a texture created with `VulkanCore::create_texture`.
+#[derive(Clone, Copy, Debug)]
+pub struct TextureDesc<'a> {
+    /// For debug names and log messages.
+    pub name: &'a str,
+    pub width: u32,
+    pub height: u32,
+    pub format: PixelFormat,
+}
+
 /// Refers to a texture being loaded or already loaded. Stale handles (after unload) resolve to
 /// nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -51,4 +86,6 @@ pub enum TextureError {
     Unsupported(String),
     #[error("corrupt texture: {0}")]
     Corrupt(String),
+    #[error("the fill closure panicked")]
+    FillPanicked,
 }

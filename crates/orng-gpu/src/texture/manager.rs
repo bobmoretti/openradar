@@ -1,8 +1,10 @@
-//! Background texture loading. A worker reads and decompresses files into staging buffers,
-//! using system memory during decompression. The owner thread submits copies on the graphics
-//! queue and tracks completion with a timeline semaphore.
+//! Background texture loading. Workers produce pixels in system memory and copy them into
+//! staging buffers: one decompresses KTX2 files, the other runs caller-supplied fill closures.
+//! The owner thread submits copies on the graphics queue and tracks completion with a timeline
+//! semaphore.
 
 use std::fs::File;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
@@ -15,15 +17,22 @@ use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, AllocationScheme, 
 use super::super::FRAMES_IN_FLIGHT;
 use super::super::device::Device;
 use super::super::image::{self, ImageState};
-use super::ktx::{self, Layout};
-use super::{Texture, TextureError, TextureHandle};
+use super::ktx::{self, Layout, Level};
+use super::{Texture, TextureDesc, TextureError, TextureHandle};
+
+/// Writes a texture's pixels: tightly packed rows, top row first.
+type Fill = Box<dyn FnOnce(&mut [u8]) + Send>;
 
 pub(in super::super) struct Textures {
     slots: Vec<Slot>,
     free_slots: Vec<u32>,
-    jobs: Option<Sender<Job>>,
+    /// Queue of the KTX2 loader thread.
+    loads: Option<Sender<Job>>,
+    /// Queue of the fill thread. We keep it apart from the loader so that a small texture
+    /// never waits behind a large file being decompressed.
+    fills: Option<Sender<Job>>,
     done: Receiver<Done>,
-    worker: Option<JoinHandle<()>>,
+    workers: Vec<JoinHandle<()>>,
     pool: vk::CommandPool,
     timeline: vk::Semaphore,
     last_signal: u64,
@@ -54,9 +63,16 @@ struct Staging {
 
 struct Job {
     handle: TextureHandle,
-    path: PathBuf,
+    format: vk::Format,
     layout: Layout,
     staging: Staging,
+    source: Source,
+}
+
+/// Origin of a job's pixels.
+enum Source {
+    Ktx(PathBuf),
+    Fill(Fill),
 }
 
 struct Done {
@@ -71,6 +87,7 @@ struct Upload {
     staging: Staging,
     image: vk::Image,
     allocation: Allocation,
+    format: vk::Format,
     extent: vk::Extent2D,
     mip_levels: u32,
 }
@@ -92,19 +109,26 @@ impl Textures {
             .expect("Failed to create texture upload semaphore.");
         device.set_name(timeline, "texture upload timeline");
 
-        let (jobs, job_rx) = mpsc::channel();
         let (done_tx, done) = mpsc::channel();
-        let worker = std::thread::Builder::new()
-            .name("texture loader".into())
-            .spawn(move || run_worker(job_rx, done_tx))
-            .expect("Failed to spawn texture loader thread.");
+        let spawn = |name: &str| {
+            let (jobs, job_rx) = mpsc::channel();
+            let done = done_tx.clone();
+            let worker = std::thread::Builder::new()
+                .name(name.into())
+                .spawn(move || run_worker(job_rx, done))
+                .unwrap_or_else(|err| panic!("Failed to spawn {name} thread: {err}"));
+            (jobs, worker)
+        };
+        let (loads, loader) = spawn("texture loader");
+        let (fills, filler) = spawn("texture fill");
 
         Self {
             slots: Vec::new(),
             free_slots: Vec::new(),
-            jobs: Some(jobs),
+            loads: Some(loads),
+            fills: Some(fills),
             done,
-            worker: Some(worker),
+            workers: vec![loader, filler],
             pool,
             timeline,
             last_signal: 0,
@@ -138,17 +162,66 @@ impl Textures {
                 );
                 let job = Job {
                     handle,
-                    path: path.to_owned(),
+                    format: ktx::FORMAT,
                     layout,
                     staging,
+                    source: Source::Ktx(path.to_owned()),
                 };
-                self.jobs
+                self.loads
                     .as_ref()
                     .and_then(|jobs| jobs.send(job).ok())
                     .expect("Texture loader thread has exited.");
             }
             Err(err) => self.fail(handle, err),
         }
+        handle
+    }
+
+    /// Starts creating a texture from pixels that `fill` writes on the fill thread.
+    /// The handle resolves after the upload completes.
+    /// If `fill` panics, logs the error and leaves the handle unresolved.
+    pub fn create(
+        &mut self,
+        device: &Device,
+        allocator: &mut Allocator,
+        desc: &TextureDesc,
+        fill: Fill,
+    ) -> TextureHandle {
+        assert!(
+            desc.width > 0 && desc.height > 0,
+            "Texture {} has no pixels.",
+            desc.name
+        );
+        let started = Instant::now();
+        let handle = self.alloc_slot(desc.name, State::Loading { started });
+        let extent = vk::Extent2D {
+            width: desc.width,
+            height: desc.height,
+        };
+        let len = desc.width as u64 * desc.height as u64 * desc.format.bytes_per_pixel();
+        let layout = Layout {
+            extent,
+            levels: vec![Level {
+                extent,
+                file_offset: 0,
+                file_len: 0,
+                staging_offset: 0,
+                len,
+            }],
+            staging_size: len,
+        };
+        let staging = Staging::new(device, allocator, len, &format!("{} staging", desc.name));
+        let job = Job {
+            handle,
+            format: desc.format.vk(),
+            layout,
+            staging,
+            source: Source::Fill(fill),
+        };
+        self.fills
+            .as_ref()
+            .and_then(|jobs| jobs.send(job).ok())
+            .expect("Texture fill thread has exited.");
         handle
     }
 
@@ -240,11 +313,12 @@ impl Textures {
     /// # Safety
     /// The GPU must be idle.
     pub unsafe fn destroy(&mut self, device: &Device, allocator: &mut Allocator) {
-        self.jobs = None;
-        if let Some(worker) = self.worker.take()
-            && worker.join().is_err()
-        {
-            log::error!("Texture loader thread panicked.");
+        self.loads = None;
+        self.fills = None;
+        for worker in self.workers.drain(..) {
+            if worker.join().is_err() {
+                log::error!("Texture worker thread panicked.");
+            }
         }
         unsafe {
             while let Ok(done) = self.done.try_recv() {
@@ -304,6 +378,7 @@ impl Textures {
     fn submit_upload(&mut self, device: &Device, allocator: &mut Allocator, job: Job) {
         let Job {
             handle,
+            format,
             layout,
             staging,
             ..
@@ -313,7 +388,7 @@ impl Textures {
 
         let image_ci = vk::ImageCreateInfo::default()
             .image_type(vk::ImageType::TYPE_2D)
-            .format(ktx::FORMAT)
+            .format(format)
             .extent(vk::Extent3D {
                 width: layout.extent.width,
                 height: layout.extent.height,
@@ -429,6 +504,7 @@ impl Textures {
             staging,
             image,
             allocation,
+            format,
             extent: layout.extent,
             mip_levels,
         });
@@ -455,7 +531,7 @@ impl Textures {
         let view_ci = vk::ImageViewCreateInfo::default()
             .image(upload.image)
             .view_type(vk::ImageViewType::TYPE_2D)
-            .format(ktx::FORMAT)
+            .format(upload.format)
             .subresource_range(vk::ImageSubresourceRange {
                 aspect_mask: vk::ImageAspectFlags::COLOR,
                 base_mip_level: 0,
@@ -529,24 +605,36 @@ fn run_worker(jobs: Receiver<Job>, done: Sender<Done>) {
     let mut decompressor =
         zstd::bulk::Decompressor::new().expect("Failed to create zstd decompressor.");
     for mut job in jobs {
-        let result = decode(&mut decompressor, &mut job);
+        let result = produce(&mut decompressor, &mut job);
         if done.send(Done { job, result }).is_err() {
             return;
         }
     }
 }
 
-/// Inflates into system memory first: zstd reads back its own output, and staging memory is
-/// usually write-combined, where CPU reads are very slow.
-fn decode(decompressor: &mut zstd::bulk::Decompressor, job: &mut Job) -> Result<(), TextureError> {
-    let file = std::fs::read(&job.path)?;
-    let mut inflated = vec![0u8; job.layout.staging_size as usize];
-    ktx::inflate_into(decompressor, &file, &job.layout, &mut inflated)?;
+/// Produces the job's pixels and copies them into its staging buffer.
+///
+/// We build the pixels in system memory first. Staging memory is usually write-combined,
+/// where CPU reads are very slow, and both zstd and a typical fill closure read back what
+/// they have written.
+fn produce(decompressor: &mut zstd::bulk::Decompressor, job: &mut Job) -> Result<(), TextureError> {
+    let mut pixels = vec![0u8; job.layout.staging_size as usize];
+    match std::mem::replace(&mut job.source, Source::Ktx(PathBuf::new())) {
+        Source::Ktx(path) => {
+            let file = std::fs::read(&path)?;
+            ktx::inflate_into(decompressor, &file, &job.layout, &mut pixels)?;
+        }
+        Source::Fill(fill) => {
+            // Keep the thread alive for later jobs if the closure panics.
+            let filled = catch_unwind(AssertUnwindSafe(|| fill(&mut pixels)));
+            filled.map_err(|_| TextureError::FillPanicked)?;
+        }
+    }
     let staging = job
         .staging
         .allocation
         .mapped_slice_mut()
         .expect("Staging memory is host-visible.");
-    staging[..inflated.len()].copy_from_slice(&inflated);
+    staging[..pixels.len()].copy_from_slice(&pixels);
     Ok(())
 }
