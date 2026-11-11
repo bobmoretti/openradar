@@ -13,6 +13,6 @@ mod watch;
 
 pub use load::{locate, open};
 pub use save::save;
-pub use schema::{Action, Camera, Config, FlyTo, Keys, MapInfo, Mouse};
-pub use types::{KeyChord, MouseButton, Vsync};
+pub use schema::{Action, Camera, Config, FlyTo, Keys, MapInfo, Mouse, Text};
+pub use types::{Color, KeyChord, MouseButton, Vsync};
 pub use watch::watch;

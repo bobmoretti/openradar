@@ -30,6 +30,27 @@ use config::Config;
 /// Delay before saving settings edits, to batch repeated changes such as slider movement.
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(500);
 
+/// Time the label size must stay unchanged before its glyphs are rasterized again. Until
+/// then the labels are drawn at the new size from the old glyphs, which keeps a slider drag
+/// from rasterizing every size it passes through.
+const LABEL_SETTLE_DELAY: Duration = Duration::from_millis(200);
+
+/// Asset path of the font used for map labels.
+const LABEL_FONT: &str = "fonts/B612-Regular.ttf";
+
+/// Label appearance for `config` on a display with the given scale factor.
+fn label_style(config: &config::Text, scale_factor: f64) -> render::LabelStyle {
+    let with_alpha = |color: config::Color, alpha: f64| {
+        let [r, g, b] = color.0;
+        [r, g, b, (alpha * 255.0).round() as u8]
+    };
+    render::LabelStyle {
+        size: (config.size * scale_factor) as f32,
+        color: with_alpha(config.color, 1.0),
+        background: with_alpha(config.background, config.background_opacity),
+    }
+}
+
 #[derive(Parser)]
 #[command(version, about = "OpenRadar NG")]
 struct Cli {
@@ -95,6 +116,9 @@ impl App {
         }
         if new.graphics.vsync != old.graphics.vsync {
             state.renderer.set_vsync(new.graphics.vsync);
+        }
+        if new.text != old.text {
+            state.restyle_labels(&new.text, new.text.size != old.text.size);
         }
         if new.map.current != old.map.current {
             state.unload_map();
@@ -213,9 +237,20 @@ struct Running {
     last_frame: Instant,
     /// Smoothed frame rate, for display.
     fps: f64,
+    /// When the label size last changed, until its glyphs have been requested at that size.
+    labels_resized: Option<Instant>,
 }
 
 impl Running {
+    /// Applies label settings. `resized` says whether the size in pixels changed.
+    fn restyle_labels(&mut self, config: &config::Text, resized: bool) {
+        let style = label_style(config, self.window.scale_factor());
+        self.renderer.set_label_style(style);
+        if resized {
+            self.labels_resized = Some(Instant::now());
+        }
+    }
+
     /// Starts loading the configured map and shows its theater.
     fn load_map(&mut self, assets: &assets::Assets, config: &Config) {
         let name = &config.map.current;
@@ -258,6 +293,9 @@ impl ApplicationHandler<UserEvent> for App {
         }
         let window = event_loop.create_window(attributes).unwrap();
         let size = window.inner_size();
+        let font_path = self.assets.path(LABEL_FONT);
+        let label_font = std::fs::read(&font_path)
+            .unwrap_or_else(|err| panic!("Can't read {}: {err}", font_path.display()));
         let renderer = render::Renderer::new(
             window.window_handle().unwrap(),
             window.display_handle().unwrap(),
@@ -265,6 +303,8 @@ impl ApplicationHandler<UserEvent> for App {
             size.height,
             config.map.background.to_linear(),
             config.graphics.vsync,
+            label_font,
+            label_style(&config.text, window.scale_factor()),
         );
         let viewport = DVec2::new(size.width.max(1) as f64, size.height.max(1) as f64);
         let theater = theater::Theater::for_map(&config.map.current, &config.maps);
@@ -281,6 +321,7 @@ impl ApplicationHandler<UserEvent> for App {
             gui,
             last_frame: Instant::now(),
             fps: 0.0,
+            labels_resized: None,
         });
         state.load_map(&self.assets, config);
     }
@@ -326,6 +367,9 @@ impl ApplicationHandler<UserEvent> for App {
                 self.track_window();
             }
             WindowEvent::Moved(_) => self.track_window(),
+            WindowEvent::ScaleFactorChanged { .. } => {
+                state.restyle_labels(&self.config.text, true);
+            }
             WindowEvent::RedrawRequested => {
                 let now = Instant::now();
                 let dt = (now - state.last_frame).as_secs_f64().min(0.1);
@@ -345,10 +389,10 @@ impl ApplicationHandler<UserEvent> for App {
                     map: state.map.zip(state.view.theater_quad()).map(|(map, quad)| {
                         (map, render::Quad { ndc: quad.ndc, uv: quad.uv })
                     }),
-                    entities: self.replay.as_ref().map(|replay| {
-                        let entities = replay.session.world().entities();
-                        (entities.kinematics(), *state.view.camera())
-                    }),
+                    entities: self
+                        .replay
+                        .as_ref()
+                        .map(|replay| (replay.session.world(), *state.view.camera())),
                     gui: Some(gui),
                 };
                 if let Err(err) = state.renderer.render_frame(&mut frame) {
@@ -374,7 +418,14 @@ impl ApplicationHandler<UserEvent> for App {
         {
             self.save_config();
         }
-        if let Some(state) = &self.state {
+        if let Some(state) = &mut self.state {
+            if state
+                .labels_resized
+                .is_some_and(|since| since.elapsed() >= LABEL_SETTLE_DELAY)
+            {
+                state.labels_resized = None;
+                state.renderer.sharpen_labels();
+            }
             state.window.request_redraw();
         }
     }

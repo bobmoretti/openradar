@@ -1,18 +1,21 @@
-//! Renders the theater map, entity markers and interface overlay.
+//! Renders the theater map, entity markers, their labels and the interface overlay.
 
 use std::path::Path;
 
 use orng_gpu::ash::vk;
 use orng_gpu::{PresentMode, Texture, TextureHandle, VulkanCore};
-use orng_world::Kinematics;
+use orng_world::World;
 use winit::raw_window_handle::{DisplayHandle, WindowHandle};
 
 mod gui;
+mod labels;
 mod map;
 mod markers;
 
 pub use gui::GuiFrame;
 use gui::GuiRenderer;
+pub use labels::LabelStyle;
+use labels::Labels;
 use map::MapPipeline;
 pub use map::Quad;
 use markers::Markers;
@@ -25,8 +28,8 @@ use crate::view::Camera;
 pub struct FrameView<'a> {
     /// Theater map texture and screen rectangle.
     pub map: Option<(TextureHandle, Quad)>,
-    /// Entities to mark and the camera used to project them.
-    pub entities: Option<(&'a [Kinematics], Camera)>,
+    /// World whose entities to mark and label, and the camera used to project them.
+    pub entities: Option<(&'a World, Camera)>,
     /// Interface overlay.
     pub gui: Option<GuiFrame>,
 }
@@ -36,6 +39,7 @@ pub struct Renderer {
     gui: GuiRenderer,
     map: MapPipeline,
     markers: Markers,
+    labels: Labels,
     /// Linear RGBA the frame is cleared to before the map is drawn.
     clear_color: [f32; 4],
     core: VulkanCore,
@@ -49,15 +53,19 @@ impl Renderer {
         height: u32,
         clear_color: [f32; 4],
         vsync: Vsync,
+        label_font: Vec<u8>,
+        label_style: LabelStyle,
     ) -> Self {
         let mut core = VulkanCore::new(window, display, width, height, present_mode(vsync));
         let map = MapPipeline::new(&mut core);
         let markers = Markers::new(&mut core);
+        let labels = Labels::new(&mut core, label_font, label_style);
         let gui = GuiRenderer::new(&core);
         Self {
             gui,
             map,
             markers,
+            labels,
             clear_color,
             core,
         }
@@ -74,6 +82,18 @@ impl Renderer {
 
     pub fn set_vsync(&mut self, vsync: Vsync) {
         self.core.set_present_mode(present_mode(vsync));
+    }
+
+    /// Applies `style` to map labels. A new size takes effect at once with the existing
+    /// glyphs stretched to fit; [`Renderer::sharpen_labels`] replaces them.
+    pub fn set_label_style(&mut self, style: LabelStyle) {
+        self.labels.set_style(style);
+    }
+
+    /// Starts rasterizing label glyphs at the current size in the background. The labels
+    /// switch to them once all are ready.
+    pub fn sharpen_labels(&mut self) {
+        self.labels.sharpen();
     }
 
     /// Starts loading a KTX2 texture in the background; see [`Renderer::texture`].
@@ -96,6 +116,7 @@ impl Renderer {
             gui,
             map,
             markers,
+            labels,
             core,
             ..
         } = self;
@@ -103,12 +124,16 @@ impl Renderer {
         if let Some(frame) = &mut view.gui {
             gui.update_textures(core.device(), &mut frame.textures);
         }
+        if let Some((world, camera)) = &view.entities {
+            labels.prepare(core, world, camera);
+        }
         core.render_frame(self.clear_color, |pass| {
             if let Some((texture, quad)) = view.map {
                 map.draw(pass, quad, texture);
             }
-            if let Some((entities, camera)) = &view.entities {
-                markers.draw(pass, entities, camera);
+            if let Some((world, camera)) = &view.entities {
+                markers.draw(pass, world.entities().kinematics(), camera);
+                labels.draw(pass);
             }
             if let Some(frame) = &view.gui {
                 gui.draw(pass, frame);

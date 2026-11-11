@@ -11,7 +11,7 @@ use orng_world::Kinematics;
 use crate::view::Camera;
 
 /// Distance from marker center to corner, in pixels.
-const HALF_SIZE_PX: f64 = 5.0;
+pub(super) const HALF_SIZE_PX: f64 = 5.0;
 
 /// Linear RGBA.
 const COLOR: [f32; 4] = [1.0, 0.62, 0.05, 1.0];

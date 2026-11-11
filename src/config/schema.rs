@@ -17,6 +17,8 @@ pub struct Config {
     #[garde(dive)]
     pub map: Map,
     #[garde(dive)]
+    pub text: Text,
+    #[garde(dive)]
     pub graphics: Graphics,
     #[garde(dive)]
     pub camera: Camera,
@@ -104,6 +106,36 @@ impl Default for Map {
         Self {
             current: "maps/Korea_Blue_AWACS_Map_8k.png".into(),
             background: Color([0x3f, 0x3f, 0x50]),
+        }
+    }
+}
+
+/// Labels on the map.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Validate)]
+#[serde(default)]
+#[schemars(deny_unknown_fields)]
+pub struct Text {
+    /// Text size, in pixels before display scaling.
+    #[garde(range(min = 8.0, max = 32.0))]
+    pub size: f64,
+    /// Text color.
+    #[garde(skip)]
+    pub color: Color,
+    /// Color of the box behind the text.
+    #[garde(skip)]
+    pub background: Color,
+    /// Opacity of the box behind the text, from 0 (hidden) to 1 (solid).
+    #[garde(range(min = 0.0, max = 1.0))]
+    pub background_opacity: f64,
+}
+
+impl Default for Text {
+    fn default() -> Self {
+        Self {
+            size: 13.0,
+            color: Color([0xf2, 0xf2, 0xf2]),
+            background: Color([0x10, 0x14, 0x18]),
+            background_opacity: 0.6,
         }
     }
 }
