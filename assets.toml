@@ -7,6 +7,11 @@ originals = "https://pub-b6ba7daa54e843ebbb1c9929cfe2e50e.r2.dev"
 derived = "https://pub-90e1a7b749174b20bb96ab06e8885bb0.r2.dev"
 
 [[asset]]
+path = "fonts/B612-Regular.ttf"
+sha256 = "139dce659100a83bf95b48474696e448bee95631ef84fd3d0437ced2bf33cf73"
+size = 153192
+
+[[asset]]
 path = "icons/OpenRadarIcon.png"
 sha256 = "6a663658b8148c35e525b02a51e6d3407e3bad7e3b3b8d3483e953f402b33601"
 size = 48450

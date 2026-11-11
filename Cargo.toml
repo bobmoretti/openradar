@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [workspace]
-members = [".", "crates/orng-acmi", "crates/orng-world", "crates/orng-inspector", "tools/replay", "crates/orng-assets", "crates/orng-gpu", "crates/orng-gpu-build", "xtask"]
+members = [".", "crates/orng-acmi", "crates/orng-world", "crates/orng-inspector", "tools/replay", "crates/orng-assets", "crates/orng-gpu", "crates/orng-gpu-build", "crates/orng-text", "xtask"]
 
 [features]
 default = ["dev-assets"]
@@ -27,6 +27,7 @@ notify = "8.2.2"
 orng-assets = { path = "crates/orng-assets", features = ["convert"], optional = true }
 orng-gpu = { version = "0.1.0", path = "crates/orng-gpu" }
 orng-inspector = { version = "0.1.0", path = "crates/orng-inspector" }
+orng-text = { version = "0.1.0", path = "crates/orng-text" }
 orng-world = { version = "0.1.0", path = "crates/orng-world" }
 schemars = { version = "1.2.3", features = ["preserve_order"] }
 serde = { version = "1.0.229", features = ["derive"] }
