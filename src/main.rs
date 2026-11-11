@@ -63,6 +63,13 @@ struct Cli {
     #[arg(long, requires = "replay")]
     inspector: bool,
 
+    /// Logging level: off, error, warn, info, debug or trace. Overrides RUST_LOG.
+    ///
+    /// Use debug for Vulkan validation information or trace for verbose messages.
+    /// Validation requires debug assertions and VK_LAYER_KHRONOS_validation.
+    #[arg(long, value_name = "LEVEL")]
+    log_level: Option<log::LevelFilter>,
+
     /// Log file to use while the inspector has the terminal [default: orng.log in the temp dir]
     #[arg(long, value_name = "FILE", requires = "inspector")]
     log_file: Option<PathBuf>,
@@ -434,7 +441,7 @@ impl ApplicationHandler<UserEvent> for App {
 fn main() -> ExitCode {
     let cli = Cli::parse();
 
-    let mut logger = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"));
+    let mut logger = log_builder(cli.log_level);
     let log_file = cli
         .inspector
         .then(|| cli.log_file.clone().unwrap_or_else(|| std::env::temp_dir().join("orng.log")));
@@ -559,4 +566,53 @@ fn start_replay(assets: &assets::Assets, query: &str, inspector: bool) -> Result
         last_tick: Instant::now(),
         ended: false,
     })
+}
+
+fn log_builder(level: Option<log::LevelFilter>) -> env_logger::Builder {
+    match level {
+        Some(level) => {
+            let mut builder = env_logger::Builder::new();
+            builder.filter_level(level);
+            builder
+        }
+        None => env_logger::Builder::from_env(
+            env_logger::Env::default().default_filter_or("info"),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::*;
+    use log::Log;
+
+    #[test]
+    fn logging_levels_parse_and_filter_validation_messages() {
+        for (name, level) in [
+            ("off", log::LevelFilter::Off),
+            ("error", log::LevelFilter::Error),
+            ("warn", log::LevelFilter::Warn),
+            ("info", log::LevelFilter::Info),
+            ("debug", log::LevelFilter::Debug),
+            ("trace", log::LevelFilter::Trace),
+        ] {
+            let cli = Cli::try_parse_from(["orng", "--log-level", name]).unwrap();
+            assert_eq!(cli.log_level, Some(level));
+            let logger = log_builder(cli.log_level).build();
+            for severity in [log::Level::Error, log::Level::Warn, log::Level::Info,
+                             log::Level::Debug, log::Level::Trace] {
+                let metadata = log::Metadata::builder()
+                    .target("vulkan")
+                    .level(severity)
+                    .build();
+                assert_eq!(logger.enabled(&metadata), severity.to_level_filter() <= level);
+            }
+        }
+    }
+
+    #[test]
+    fn logging_level_is_optional_and_rejects_invalid_values() {
+        assert_eq!(Cli::try_parse_from(["orng"]).unwrap().log_level, None);
+        assert!(Cli::try_parse_from(["orng", "--log-level", "verbose"]).is_err());
+    }
 }

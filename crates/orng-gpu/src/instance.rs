@@ -26,6 +26,9 @@ impl Instance {
             .api_version(make_api_version(0, 1, 4, 0));
 
         let validation = cfg!(debug_assertions) && validation_layer_available(&entry);
+        if validation {
+            log::info!(target: "vulkan", "Vulkan validation enabled (VK_LAYER_KHRONOS_validation).");
+        }
         if cfg!(debug_assertions) && !validation {
             log::warn!("Vulkan validation layer not found; install the Vulkan SDK to enable it.");
         }
