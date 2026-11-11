@@ -4,7 +4,7 @@ use ash::{ext::debug_utils, khr, vk};
 
 use super::instance::Instance;
 
-/// The GPU in use and the logical device and queue everything is drawn through.
+/// Physical GPU, logical device and graphics queue.
 pub struct Device {
     pub gpu: vk::PhysicalDevice,
     pub raw: ash::Device,

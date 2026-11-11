@@ -8,8 +8,8 @@ members = [".", "crates/orng-acmi", "crates/orng-world", "crates/orng-inspector"
 
 [features]
 default = ["dev-assets"]
-# Fetch missing assets and convert textures on demand. Player builds (`cargo xtask dist`) turn
-# this off and load from the bundled assets/ folder next to the executable instead.
+# Fetch missing assets and convert textures on demand. Release builds (`cargo xtask dist`)
+# disable this feature and use the bundled assets/ directory beside the executable.
 dev-assets = ["dep:orng-assets"]
 
 [dependencies]

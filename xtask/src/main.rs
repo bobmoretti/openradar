@@ -27,7 +27,7 @@ Uploads read ORNG_R2_ENDPOINT, ORNG_R2_ACCESS_KEY_ID and ORNG_R2_SECRET_ACCESS_K
 ORNG_R2_ORIGINALS_BUCKET / ORNG_R2_DERIVED_BUCKET) from the environment or a .env file.";
 
 fn main() -> Result<()> {
-    // Real environment variables take precedence over .env.
+    // Existing environment variables take precedence over .env values.
     dotenvy::dotenv().ok();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -256,7 +256,8 @@ fn put(bucket: &Bucket, creds: &Credentials, key: &str, file: &Path) -> Result<(
     Ok(())
 }
 
-/// Whether a public object exists. Any failure counts as "no", which at worst re-uploads.
+/// Returns whether a public HEAD request succeeds.
+/// Treats any request failure as a missing object, causing an upload attempt.
 fn exists(url: &str) -> bool {
     ureq::head(url).call().is_ok()
 }

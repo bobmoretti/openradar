@@ -1,4 +1,4 @@
-//! Graphics pipelines the way this renderer uses them, so a new one only states what differs.
+//! Graphics pipeline creation with shared renderer defaults.
 //!
 //! Every pipeline draws into the swapchain image with dynamic viewport and scissor, takes
 //! the bindless set as set 0, and gets its per-draw parameters from one push-constant block
@@ -28,16 +28,16 @@ macro_rules! shader {
     };
 }
 
-/// How a pipeline's output combines with what is already in the frame.
+/// Blend mode for combining fragment output with the framebuffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Blend {
-    /// Replaces it.
+    /// Replaces the framebuffer color.
     Opaque,
-    /// Covers it by the output's alpha; for colors with alpha kept separate.
+    /// Alpha blending for colors without premultiplied alpha.
     Alpha,
-    /// As `Alpha`, for colors already multiplied by their alpha.
+    /// Alpha blending for colors with premultiplied alpha.
     Premultiplied,
-    /// Adds to it.
+    /// Adds the fragment color to the framebuffer color.
     Additive,
 }
 
@@ -65,7 +65,7 @@ impl Blend {
     }
 }
 
-/// What sets one pipeline apart from another.
+/// Shader and render state used to create a pipeline.
 #[derive(Clone, Copy)]
 pub struct PipelineDesc {
     /// For debug names and error messages.
@@ -185,8 +185,7 @@ impl Pipeline {
         }
     }
 
-    /// Makes this the pipeline the following draw calls use, with `constants` as their
-    /// parameters.
+    /// Binds this pipeline and sets its push constants for subsequent draw calls.
     pub fn bind(
         &self,
         device: &Device,

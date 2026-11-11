@@ -1,6 +1,6 @@
-//! Background texture loading. A worker thread reads and inflates files straight into staging
-//! buffers; the owning thread records the copies, submits them on the graphics queue and tracks
-//! completion with a timeline semaphore.
+//! Background texture loading. A worker reads and decompresses files into staging buffers,
+//! using system memory during decompression. The owner thread submits copies on the graphics
+//! queue and tracks completion with a timeline semaphore.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -114,8 +114,8 @@ impl Textures {
         }
     }
 
-    /// Starts loading a KTX2 texture. The handle resolves once the upload has finished; if the
-    /// file is missing or invalid it never does, and the reason is logged.
+    /// Starts loading a KTX2 texture. The handle resolves after the upload completes.
+    /// If loading fails, logs the error and leaves the handle unresolved.
     pub fn load(
         &mut self,
         device: &Device,

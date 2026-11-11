@@ -1,10 +1,11 @@
-//! Placing spherical-world objects (longitude/latitude only) on orng's flat map plane.
+//! Projects longitude and latitude onto the flat map plane.
 
 /// Mean Earth radius (IUGG), meters.
 const EARTH_RADIUS_M: f64 = 6_371_008.8;
 
-/// Azimuthal equidistant projection on a sphere: distance and bearing from the center are exact,
-/// which keeps bullseye/BRAA readouts right. x is east, y north, in meters.
+/// Spherical azimuthal equidistant projection.
+/// Preserves distance and bearing from the projection center.
+/// Coordinates are meters: x east, y north.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Projection {
     lon0: f64,

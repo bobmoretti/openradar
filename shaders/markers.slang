@@ -1,4 +1,4 @@
-// Draws a small diamond at each entity's place on the map.
+// Draws a diamond marker at each entity's map position.
 
 import orng_gpu;
 

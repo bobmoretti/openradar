@@ -1,10 +1,9 @@
-//! Where the app finds its binary assets.
+//! Asset lookup for development and release builds.
 //!
 //! Dev builds (`dev-assets` feature, on by default) use the checkout's `assets.toml`, fetching
-//! anything missing at startup. Player builds made by `cargo xtask dist` read the `assets/`
+//! anything missing at startup. Release builds made by `cargo xtask dist` read the `assets/`
 //! folder next to the executable, with textures already converted to `<path>.ktx2`.
 
-// Nothing loads assets yet.
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
@@ -42,7 +41,7 @@ impl Assets {
         self.0.texture(name).map_err(|e| e.to_string())
     }
 
-    /// Asset paths of the theater maps there are to choose from.
+    /// Returns the asset paths of available theater maps.
     pub fn maps(&self) -> Vec<String> {
         let assets = &self.0.manifest().assets;
         assets
@@ -96,7 +95,7 @@ impl Assets {
         }
     }
 
-    /// Asset paths of the theater maps there are to choose from.
+    /// Returns the asset paths of available theater maps.
     pub fn maps(&self) -> Vec<String> {
         let Ok(dir) = std::fs::read_dir(self.0.join("maps")) else {
             return Vec::new();
@@ -106,7 +105,7 @@ impl Assets {
             .collect()
     }
 
-    /// Player builds don't ship recordings, so only files on disk work.
+    /// Release builds accept local recording files only.
     pub fn recording(&self, query: Option<&str>) -> Result<PathBuf, String> {
         match query {
             Some(q) if Path::new(q).is_file() => Ok(q.into()),

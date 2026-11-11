@@ -1,6 +1,6 @@
-//! Playback: a reader thread parses a recording ahead of time and hands owned records to the
-//! owner thread through a wait-free single-producer/single-consumer ring. The owner thread owns
-//! the [`World`] and the clock, and each [`Session::tick`] applies every record that is due.
+//! Playback with background parsing. A reader thread sends owned records through a
+//! single-producer/single-consumer ring. The owner thread manages the [`World`] and playback
+//! clock. Each [`Session::tick`] applies records whose timestamps are due.
 
 use std::{
     io::{self, BufRead},
@@ -26,7 +26,7 @@ pub const MIN_SPEED: f64 = 0.25;
 pub const MAX_SPEED: f64 = 64.0;
 
 enum Item {
-    /// A record and the recording time it happens at.
+    /// Record with its recording timestamp.
     Record(f64, OwnedRecord),
     End,
     Failed(String),
@@ -63,7 +63,7 @@ pub struct Status {
     pub parse_errors: u64,
 }
 
-/// What one [`Session::tick`] did.
+/// Results of one [`Session::tick`].
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct TickStats {
     pub applied: usize,
@@ -84,7 +84,7 @@ pub struct Session {
 
 impl Session {
     /// Opens a recording (plain or zipped ACMI) and starts parsing it in the background.
-    /// Playback starts paused at the first frame or playing, per `paused`.
+    /// `paused` selects whether playback pauses at the first frame.
     pub fn open(path: impl Into<PathBuf>) -> io::Result<Self> {
         let path = path.into();
         let source = source::open(&path)?;
@@ -244,7 +244,7 @@ fn read(source: Box<dyn BufRead + Send>, mut queue: Producer<Item>, shared: &Rea
     }
 }
 
-/// Waits while the queue is full. Returns false if the session went away.
+/// Waits for queue capacity. Returns false if the consumer has disconnected.
 fn push(queue: &mut Producer<Item>, mut item: Item, shared: &ReaderStats) -> bool {
     loop {
         match queue.push(item) {

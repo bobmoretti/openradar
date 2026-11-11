@@ -1,4 +1,4 @@
-//! The shape of the config file. Doc comments here become the descriptions editors show.
+//! Configuration schema. Doc comments provide descriptions in editors and the settings UI.
 
 use std::collections::BTreeMap;
 
@@ -24,8 +24,8 @@ pub struct Config {
     pub keys: Keys,
     #[garde(dive)]
     pub mouse: Mouse,
-    /// What to call map images and how much ground they cover, by asset path. Only needed
-    /// for maps the app doesn't already know, or to change what it says about one.
+    /// Map names and theater sizes, keyed by asset path.
+    /// Use for custom maps or to override built-in metadata.
     #[garde(skip)]
     pub maps: BTreeMap<String, MapInfo>,
 }
@@ -35,7 +35,7 @@ impl Config {
         schemars::schema_for!(Config)
     }
 
-    /// Checks the rules that span more than one setting, after the per-field ranges.
+    /// Validates field ranges, then checks constraints between settings.
     pub fn check(&self) -> Result<(), String> {
         self.validate().map_err(|report| {
             let problems: Vec<_> = report
@@ -112,7 +112,7 @@ impl Default for Map {
 #[serde(default)]
 #[schemars(deny_unknown_fields)]
 pub struct Graphics {
-    /// How frames are paced against the display: "relaxed", "on" or "off".
+    /// Display synchronization mode: "relaxed", "on" or "off".
     #[garde(skip)]
     pub vsync: Vsync,
 }
@@ -178,15 +178,15 @@ impl Default for Camera {
     }
 }
 
-/// The glide after the map is released mid-drag.
+/// Inertial panning after a drag ends.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Validate)]
 #[serde(default)]
 #[schemars(deny_unknown_fields)]
 pub struct Fling {
-    /// Slowest release, in pixels per second, that still starts a glide.
+    /// Minimum release speed that starts inertial panning, in pixels per second.
     #[garde(range(min = 0.0, max = 100000.0))]
     pub min_speed: f64,
-    /// Fastest glide, in pixels per second.
+    /// Maximum inertial pan speed, in pixels per second.
     #[garde(range(min = 0.0, max = 100000.0))]
     pub max_speed: f64,
     /// Time constant of the glide's decay, in seconds.
@@ -230,7 +230,7 @@ impl Default for FlyTo {
     }
 }
 
-/// Something a key can be bound to.
+/// Action available for keyboard binding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     PanLeft,
@@ -335,7 +335,7 @@ impl Default for Mouse {
     }
 }
 
-/// What the user says about one map image.
+/// User-defined map name and theater size.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, Validate)]
 #[serde(default)]
 #[schemars(deny_unknown_fields)]

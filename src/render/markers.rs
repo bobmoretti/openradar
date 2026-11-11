@@ -1,4 +1,4 @@
-//! Draws a small diamond at each entity's place on the map.
+//! Draws a diamond marker at each entity's map position.
 
 use bytemuck::{Pod, Zeroable};
 use glam::DVec2;
@@ -10,7 +10,7 @@ use orng_world::Kinematics;
 
 use crate::view::Camera;
 
-/// From the middle of a marker to its corners, in pixels.
+/// Distance from marker center to corner, in pixels.
 const HALF_SIZE_PX: f64 = 5.0;
 
 /// Linear RGBA.
@@ -37,7 +37,7 @@ pub(super) struct Markers {
     pipeline: PipelineHandle<PushConstants>,
     corners: BufferHandle<[f32; 2]>,
     triangles: BufferHandle<u16>,
-    /// The positions sent to the GPU each frame; kept to reuse its memory.
+    /// Position buffer reused between frames.
     positions: Vec<[f32; 2]>,
 }
 
@@ -57,7 +57,7 @@ impl Markers {
         }
     }
 
-    /// Draws a marker for each of `entities` as `camera` sees them.
+    /// Draws entity markers projected through `camera`.
     pub fn draw(&mut self, pass: &mut Pass, entities: &[Kinematics], camera: &Camera) {
         if entities.is_empty() {
             return;

@@ -1,4 +1,4 @@
-//! Writing settings back to the config file without disturbing the rest of it.
+//! Saves configuration changes while preserving TOML comments and formatting.
 
 use std::fs;
 use std::path::Path;
@@ -27,7 +27,7 @@ pub fn save(path: &Path, config: &Config) -> Result<(), Error> {
         problem,
     })?;
 
-    // Write beside the file and rename over it, so a crash can't leave half a config.
+    // Write a temporary file in the same directory, then rename it over the destination.
     let write = |source| Error::Write {
         path: path.to_owned(),
         source,
@@ -46,7 +46,7 @@ fn merged(existing: &str, config: &Config) -> Result<String, String> {
     let mut doc: DocumentMut = existing
         .parse()
         .map_err(|err| format!("not saved, the file has a syntax error: {err}"))?;
-    // What the file means now. If it doesn't load, every setting counts as changed.
+    // Compare parsed settings. If deserialization fails, treat every setting as changed.
     let old = super::load::parse(existing)
         .ok()
         .map(|(config, _)| document(&config));
@@ -101,7 +101,7 @@ fn merge(doc: &mut dyn TableLike, new: &dyn TableLike, old: Option<&dyn TableLik
             }
         }
     }
-    // Settings that have gone away: an optional one that was cleared, or a removed entry.
+    // Remove cleared optional settings and deleted entries.
     if let Some(old) = old {
         for (key, _) in old.iter() {
             if !new.contains_key(key) {
@@ -111,7 +111,7 @@ fn merge(doc: &mut dyn TableLike, new: &dyn TableLike, old: Option<&dyn TableLik
     }
 }
 
-/// Whether two items mean the same, however they are written.
+/// Compares tables recursively and values without surrounding whitespace or comments.
 fn same(a: &Item, b: &Item) -> bool {
     match (a.as_table_like(), b.as_table_like()) {
         (Some(a), Some(b)) => {

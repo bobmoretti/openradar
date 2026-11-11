@@ -17,7 +17,7 @@ use crate::{
 const CACHE_DIR: &str = ".assets";
 const LOCAL_DIR: &str = "assets-local";
 
-/// Reported while [`Store::sync`] (or a lookup that has to fetch) does slow work.
+/// Progress events for asset downloads and texture conversion.
 #[derive(Debug, Clone, Copy)]
 pub enum Progress<'a> {
     Downloading { path: &'a str, bytes: Option<u64> },
@@ -109,8 +109,8 @@ impl Store {
         self.object(self.asset(path)?, &mut |_| {})
     }
 
-    /// KTX2 texture for a logical path. A local override is converted on the spot; otherwise the
-    /// derived cache, then the derived bucket, then local conversion are tried in turn.
+    /// Returns the KTX2 texture for a logical path. Converts local overrides immediately.
+    /// Otherwise tries the derived cache, the derived bucket, then local conversion.
     pub fn texture(&self, path: &str) -> Result<PathBuf> {
         if let Some(src) = self.local_override(path) {
             let (sha256, _) = sha256_file(&src)?;
@@ -172,8 +172,8 @@ impl Store {
         Ok(dest)
     }
 
-    /// True if the last [`sync`](Self::sync) was for this exact manifest and every file it
-    /// produced is still present. Cheap: compares the stamp and file sizes, doesn't re-hash.
+    /// Checks the sync stamp, source file sizes and presence of derived textures.
+    /// Does not verify file hashes.
     pub fn is_current(&self) -> bool {
         let stamp = fs::read_to_string(self.stamp_path()).unwrap_or_default();
         stamp.trim() == self.manifest_hash
@@ -300,7 +300,7 @@ fn has_size(path: &Path, size: u64) -> bool {
     fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == size)
 }
 
-/// A per-call temp name next to `dest`, so parallel tests fetching the same file don't collide.
+/// Unique temporary path beside `dest` to avoid concurrent download collisions.
 fn temp_path(dest: &Path) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);

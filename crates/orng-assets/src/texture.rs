@@ -6,9 +6,9 @@
 
 use crate::sha256_hex;
 
-/// Bump when the conversion output changes for the same input (filtering, padding, layout...).
+/// Increment when conversion changes produce different output for the same source.
 pub const CONVERTER_VERSION: u32 = 2;
-/// Keep in step with the intel_tex_2 version in Cargo.toml: a new encoder means new output.
+/// Match the intel_tex_2 version in Cargo.toml to invalidate textures after encoder updates.
 pub const ENCODER: &str = "intel_tex_2 0.5.0";
 pub const SETTINGS: &str =
     "BC7_SRGB_BLOCK, basic quality, triangle-filtered mips, edge-padded, zstd 19 per level";

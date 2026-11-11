@@ -8,7 +8,7 @@
 //! Object lines are deltas: a property that is absent, or a `T=` component that is empty, means
 //! "unchanged". [`Delta::present`] says which fields a line actually carries.
 //!
-//! Note that `T=` longitude/latitude are offsets from the global `ReferenceLongitude` /
+//! `T=` longitude and latitude are offsets from the global `ReferenceLongitude` /
 //! `ReferenceLatitude`; this crate reports them as written.
 
 mod lines;
@@ -65,7 +65,7 @@ impl Fields {
     pub const NONE: Fields = Fields(0);
     /// Any text property.
     pub const TEXT: Fields = Fields(0xff << 17);
-    /// Fields that live in [`Extra`] rather than [`Numbers`].
+    /// Fields stored in [`Extra`] rather than [`Numbers`].
     pub const EXTRA: Fields = Fields(Self::TEXT.0 | Self::LOCKS.0);
 
     pub fn contains(self, other: Fields) -> bool {

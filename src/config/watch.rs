@@ -9,17 +9,16 @@ use notify::Watcher as _;
 
 use super::{Config, load::load};
 
-/// Editors save in several steps (truncate, write, rename); reload once they've gone quiet.
+/// Debounce interval for editor saves that use multiple writes or renames.
 const SETTLE: Duration = Duration::from_millis(150);
 
-/// Keeps the file watched for as long as it lives.
+/// Keeps the file watcher active until dropped.
 pub struct Watcher {
     _watcher: notify::RecommendedWatcher,
 }
 
-/// Calls `on_change`, from another thread, with the new config each time the file at `path`
-/// is saved. A save that doesn't load is logged and skipped, so the last good config stays
-/// in effect.
+/// Calls `on_change` on a background thread after reloading the file at `path`.
+/// Logs and ignores invalid configurations, retaining the last valid configuration.
 pub fn watch(
     path: PathBuf,
     on_change: impl Fn(Config) + Send + 'static,

@@ -1,4 +1,4 @@
-//! The map view: camera, input-driven motion and the winit glue.
+//! Map camera, motion control and winit event handling.
 
 mod camera;
 mod controller;

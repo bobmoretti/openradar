@@ -27,8 +27,7 @@ use winit::{
 
 use config::Config;
 
-/// How long after an edit in the settings window the config file is written, so dragging a
-/// slider is one save rather than hundreds.
+/// Delay before saving settings edits, to batch repeated changes such as slider movement.
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(500);
 
 #[derive(Parser)]
@@ -61,22 +60,22 @@ enum UserEvent {
 struct App {
     assets: assets::Assets,
     config: Config,
-    /// The config as the file has it; `config` runs ahead of it between an edit in the
-    /// settings window and the save that follows.
+    /// Last configuration read from or saved to disk.
+    /// `config` may contain pending edits from the settings window.
     saved: Config,
     config_path: Option<PathBuf>,
     /// When the oldest edit not yet saved was made.
     unsaved_since: Option<Instant>,
-    /// Asset paths of the maps there are to choose from.
+    /// Asset paths of available maps.
     available_maps: Vec<String>,
-    /// Where the window is, to put it back there next time. `None` until something is known.
+    /// Window state to restore on the next launch; `None` until geometry is available.
     window_state: Option<state::WindowState>,
     replay: Option<Replay>,
     state: Option<Running>,
 }
 
 impl App {
-    /// Puts a new config into effect, touching only what changed.
+    /// Applies changed configuration values.
     fn apply_config(&mut self, new: Config) {
         let old = std::mem::replace(&mut self.config, new);
         let new = &self.config;
@@ -133,8 +132,8 @@ impl App {
         }
     }
 
-    /// Notes where the window is now. A maximized window keeps the size and position it
-    /// will go back to; a minimized one has neither worth keeping.
+    /// Updates saved window geometry. Preserves restore geometry while maximized
+    /// and ignores minimized or zero-sized windows.
     fn track_window(&mut self) {
         let Some(state) = &self.state else { return };
         let window = &state.window;
@@ -204,7 +203,7 @@ impl Replay {
 }
 
 struct Running {
-    // order matters here, as the renderer can't be dropped after the window
+    // Drop the renderer before the window.
     renderer: render::Renderer,
     window: Window,
     map: Option<orng_gpu::TextureHandle>,
@@ -244,7 +243,7 @@ impl ApplicationHandler<UserEvent> for App {
             attributes = attributes
                 .with_inner_size(PhysicalSize::new(width.max(1), height.max(1)))
                 .with_maximized(remembered.maximized);
-            // A monitor that has since gone away would leave the window out of reach.
+            // Avoid restoring the window outside the currently available monitors.
             let on_a_monitor = |[x, y]: [i32; 2]| {
                 let grab = (x + 64, y + 16);
                 event_loop.available_monitors().any(|monitor| {

@@ -9,7 +9,7 @@ use super::Config;
 const FILE_NAME: &str = "config.toml";
 const SCHEMA_FILE_NAME: &str = "config.schema.json";
 
-/// What a new config file starts as: every setting at its default, with comments.
+/// Template for new configuration files, with default values and comments.
 pub(super) const TEMPLATE: &str = include_str!("default.toml");
 
 #[derive(Debug, thiserror::Error)]
@@ -27,7 +27,7 @@ pub enum Error {
     Write { path: PathBuf, source: io::Error },
 }
 
-/// Where the config file is, and whether the app looks after that place.
+/// Configuration file path and whether the application manages it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Location {
     pub path: PathBuf,
@@ -65,8 +65,8 @@ fn choose(cli: Option<&Path>, exe_dir: Option<&Path>, user_dir: Option<&Path>) -
     })
 }
 
-/// Reads the config at startup. In a place the app looks after, a missing file is created
-/// from the template and the schema next to it is kept up to date.
+/// Reads the configuration at startup. For managed locations, creates a missing file
+/// from the template and updates the adjacent schema.
 pub fn open(location: &Location) -> Result<Config, Error> {
     let path = &location.path;
     if location.managed {
@@ -86,8 +86,7 @@ pub fn open(location: &Location) -> Result<Config, Error> {
     load(path)
 }
 
-/// Reads and checks the file at `path`. Settings it doesn't know are reported in the log and
-/// otherwise ignored.
+/// Reads and validates the file at `path`. Logs and ignores unknown settings.
 pub fn load(path: &Path) -> Result<Config, Error> {
     let text = fs::read_to_string(path).map_err(|source| Error::Read {
         path: path.to_owned(),
@@ -107,7 +106,7 @@ pub fn load(path: &Path) -> Result<Config, Error> {
     Ok(config)
 }
 
-/// The config in `text`, and the keys in it that aren't settings.
+/// Parses `text` and returns the configuration and unknown keys.
 pub(super) fn parse(text: &str) -> Result<(Config, Vec<String>), toml::de::Error> {
     let mut unknown = Vec::new();
     let deserializer = toml::Deserializer::parse(text)?;

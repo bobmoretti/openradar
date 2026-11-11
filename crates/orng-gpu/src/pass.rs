@@ -1,4 +1,4 @@
-//! What a frame's draw calls are recorded through.
+//! Interface for recording draw calls.
 
 use ash::vk;
 use bytemuck::Pod;
@@ -25,8 +25,7 @@ pub struct Pass<'a> {
 }
 
 impl Pass<'_> {
-    /// Makes `pipeline` the one the following draw calls use, with `constants` as their
-    /// parameters.
+    /// Binds `pipeline` and sets its push constants for subsequent draw calls.
     pub fn bind<P: Pod>(&mut self, pipeline: PipelineHandle<P>, constants: &P) {
         self.pipelines.get(pipeline).bind(
             self.device,
@@ -36,7 +35,7 @@ impl Pass<'_> {
         );
     }
 
-    /// Changes the parameters for the draw calls that follow. `pipeline` must be the one bound.
+    /// Updates push constants. `pipeline` must be bound.
     pub fn push<P: Pod>(&mut self, pipeline: PipelineHandle<P>, constants: &P) {
         self.pipelines
             .get(pipeline)
@@ -53,8 +52,9 @@ impl Pass<'_> {
         };
     }
 
-    /// Draws with the bound pipeline, once for each of `indices` per instance; the vertex
-    /// shader gets them as its vertex index. Draws nothing if the buffer has been unloaded.
+    /// Records an indexed draw with the bound pipeline.
+    /// The vertex shader receives values from `indices` as its vertex index.
+    /// Skips the draw if the index buffer has been unloaded.
     pub fn draw_indexed<I: Index>(&mut self, indices: BufferHandle<I>, instances: u32) {
         let Some((buffer, count)) = self.buffers.raw(indices) else {
             return;
@@ -66,21 +66,21 @@ impl Pass<'_> {
         }
     }
 
-    /// Copies `data` to where this frame's shaders can read it, for a pipeline's push
-    /// constants. It lasts for this frame only.
+    /// Copies `data` into this frame's upload arena and returns its GPU address and length.
+    /// The allocation is valid for this frame only.
     ///
-    /// Returns `None` when the frame's upload space is full; skip whatever needed it. The
-    /// space is then grown, so that only happens for a frame or two.
+    /// Returns `None` if the arena is full; skip draw calls that require this data.
+    /// The arena grows when its frame slot is reused.
     pub fn upload<T: Pod>(&mut self, data: &[T]) -> Option<GpuSlice<T>> {
         self.arena.upload(data)
     }
 
-    /// Where the buffer is, for a pipeline's push constants.
+    /// Returns the buffer's GPU address and length for use in push constants.
     pub fn buffer<T>(&self, handle: BufferHandle<T>) -> Option<GpuSlice<T>> {
         self.buffers.get(handle)
     }
 
-    /// The texture, once it has finished loading.
+    /// Returns the texture if loading has completed.
     pub fn texture(&self, handle: TextureHandle) -> Option<&Texture> {
         self.textures.get(handle)
     }
@@ -99,8 +99,8 @@ impl Pass<'_> {
         self.device
     }
 
-    /// The command buffer, for recording what the pass has no call for. Whatever is recorded
-    /// may leave another pipeline, viewport or scissor bound.
+    /// Returns the command buffer for custom commands.
+    /// Custom commands may change the bound pipeline, viewport or scissor.
     pub fn cmd(&self) -> vk::CommandBuffer {
         self.cmd
     }

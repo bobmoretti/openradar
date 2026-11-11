@@ -1,9 +1,8 @@
 //! Buffers that shaders read by address. There is no vertex input and no buffer descriptors:
 //! a draw gets its geometry as [`GpuSlice`]s in its push constants.
 //!
-//! All of them live in video memory the CPU has mapped, so they are written in place with no
-//! staging copy. That takes a GPU whose whole memory can be mapped (Resizable BAR), which
-//! `Device::new` insists on.
+//! Buffers use CPU-mapped video memory for direct writes without staging copies.
+//! `Device::new` requires support for mapping the full video memory heap (Resizable BAR).
 
 use std::marker::PhantomData;
 
@@ -15,7 +14,7 @@ use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, AllocationScheme, 
 use super::FRAMES_IN_FLIGHT;
 use super::device::Device;
 
-/// Every upload starts on a multiple of this, which is enough for any type a shader can read.
+/// Byte alignment used for allocations in the upload arena.
 const ALIGNMENT: u64 = 16;
 
 /// A run of `T`s in GPU memory, laid out like `GpuSlice<T>` in `shaders/orng_gpu.slang` so it
@@ -82,7 +81,7 @@ impl<T> Clone for BufferHandle<T> {
 
 impl<T> Copy for BufferHandle<T> {}
 
-/// What an index buffer can be made of.
+/// Supported index element types.
 pub trait Index: Pod {
     const TYPE: vk::IndexType;
 }
@@ -127,7 +126,7 @@ impl Mapped {
                 allocation_scheme: AllocationScheme::GpuAllocatorManaged,
             })
             .unwrap_or_else(|err| panic!("Failed to allocate buffer {name}: {err}"));
-        // The allocator settles for system memory when video memory runs out.
+        // Reject fallback allocations in system memory.
         assert!(
             allocation
                 .memory_properties()
@@ -179,7 +178,7 @@ impl Mapped {
     }
 }
 
-/// The buffers that last until they are unloaded.
+/// Persistent buffers retained until explicitly unloaded.
 pub(super) struct Buffers {
     slots: Vec<Slot>,
     free_slots: Vec<u32>,
@@ -287,11 +286,10 @@ impl Buffers {
     }
 }
 
-/// Where one frame slot's uploads go. Everything in it is gone when the slot's next frame
-/// starts.
+/// Upload arena for one frame slot. Reset before the slot is reused.
 pub(super) struct Arena {
     mapped: Mapped,
-    /// Bytes asked for this frame, including what didn't fit.
+    /// Bytes requested this frame, including failed allocations.
     used: u64,
 }
 
@@ -311,12 +309,12 @@ impl Arena {
         self.mapped.size
     }
 
-    /// How much room this frame's uploads needed, whether or not they got it.
+    /// Returns the total upload space requested this frame.
     pub fn used(&self) -> u64 {
         self.used
     }
 
-    /// Forgets the previous frame's uploads. The GPU must have finished that frame.
+    /// Resets the upload arena. The GPU must have finished the previous frame.
     pub fn reset(&mut self) {
         self.used = 0;
     }

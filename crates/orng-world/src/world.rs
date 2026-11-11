@@ -24,7 +24,7 @@ pub struct Stats {
     pub updates: u64,
     pub created: u64,
     pub removes: u64,
-    /// Removes of ids that weren't present.
+    /// Removal records for object IDs that were not present.
     pub removes_unknown: u64,
     pub events: u64,
     pub malformed_fields: u64,
@@ -43,7 +43,7 @@ pub struct EventLog {
 
 const EVENT_HISTORY: usize = 64;
 
-/// Everything known about the battlefield at the current time.
+/// Battlefield state at the current recording time.
 #[derive(Debug, Clone, Default)]
 pub struct World {
     entities: Entities,
@@ -201,7 +201,7 @@ impl World {
         }
         let e = &mut self.entities;
 
-        // Cold flight data.
+        // Apply flight parameters.
         let f = &mut e.flight[row];
         let set = |field: Fields, dst: &mut f32, v: f32| {
             if present.contains(field) {
@@ -226,7 +226,7 @@ impl World {
         }
         let (lon, lat) = (f.lon, f.lat);
 
-        // Hot kinematics. U/V wins; objects that never had U/V are projected from lon/lat.
+        // Prefer U/V positions. Project longitude and latitude for objects without U/V.
         let k = &mut e.kin[row];
         let flags = &mut e.flags[row];
         let mut moved = false;
@@ -277,7 +277,7 @@ impl World {
             e.dirty.kin.insert(row);
         }
 
-        // Rare: text and locks.
+        // Apply text properties and target locks.
         let Some(extra) = extra else { return };
         let strings = &mut self.strings;
         let mut intern = |s: &Option<S>, dst: &mut Sym| {

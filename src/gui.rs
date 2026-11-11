@@ -10,20 +10,20 @@ use winit::window::Window;
 use crate::config::Config;
 use crate::render::GuiFrame;
 
-/// Something the user asked for through the interface, for the app to carry out.
+/// User request for the application to execute.
 pub enum Command {
-    /// Put this config into effect and save it. It has already been checked.
+    /// Apply and save this validated configuration.
     SetConfig(Box<Config>),
     FitTheater,
     ToggleMap,
     Quit,
 }
 
-/// What the interface shows about the app this frame.
+/// Application state displayed in the current frame.
 pub struct Status<'a> {
     pub config: &'a Config,
     pub config_path: Option<&'a Path>,
-    /// Asset paths of the maps there are to choose from.
+    /// Asset paths of available maps.
     pub available_maps: &'a [String],
     pub fps: f64,
 }
@@ -54,11 +54,10 @@ impl Gui {
         }
     }
 
-    /// Shows the interface an event. Returns true if the map should not react to it as well:
-    /// a click, scroll or key press that landed on the interface.
+    /// Passes an event to the interface. Returns true if the interface consumes it.
     pub fn window_event(&mut self, window: &Window, event: &WindowEvent) -> bool {
         let consumed = self.winit.on_window_event(window, event).consumed;
-        // Releases always reach the map, so nothing it saw pressed stays held.
+        // Forward releases to the map to clear held inputs, even when the UI consumes the event.
         let starts_something = match event {
             WindowEvent::MouseInput { state, .. } => *state == ElementState::Pressed,
             WindowEvent::KeyboardInput { event, .. } => event.state == ElementState::Pressed,
@@ -72,7 +71,7 @@ impl Gui {
         self.settings.open = !self.settings.open;
     }
 
-    /// Reports a failure from carrying out a [`Command`] where the user will see it.
+    /// Displays an error from executing a [`Command`].
     pub fn show_problem(&mut self, problem: String) {
         self.settings.problem = Some(problem);
         self.settings.open = true;

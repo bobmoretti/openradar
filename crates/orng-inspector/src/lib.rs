@@ -3,8 +3,7 @@
 //!
 //! The TUI runs on its own thread in the same process. It never touches the session: it sends
 //! [`Command`]s through a wait-free queue and reads [`View`] snapshots that the session's owner
-//! publishes through a wait-free triple buffer. Any host that owns a session (the replay tool, and
-//! later the graphical app) calls [`Host::pump`] once per tick.
+//! publishes through a wait-free triple buffer. The host calls [`Host::pump`] once per tick.
 
 mod ui;
 mod view;

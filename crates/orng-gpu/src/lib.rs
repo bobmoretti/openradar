@@ -1,8 +1,7 @@
-//! A Vulkan renderer: device and swapchain, frame pacing, texture streaming, buffers and the
-//! pipelines drawn with. It knows nothing of what is drawn; the caller records that into each frame's
-//! [`Pass`].
+//! Vulkan device and swapchain management, frame pacing, texture streaming and buffers.
+//! The caller records scene draw calls through each frame's [`Pass`].
 //!
-//! It is built for one way of drawing. Shaders are Slang, compiled by `orng-gpu-build`. Every
+//! Shaders use Slang and are compiled by `orng-gpu-build`. Every
 //! pipeline shares one bindless descriptor set and takes its per-draw parameters as push
 //! constants. Geometry is read in the shader from buffers passed by address, never bound as
 //! vertex input.
@@ -46,7 +45,7 @@ use texture::Textures;
 pub use texture::{Texture, TextureHandle};
 use timing::FrameTimings;
 
-/// How many frames can be recorded ahead of the GPU finishing them.
+/// Maximum number of frames in flight.
 pub const FRAMES_IN_FLIGHT: usize = 2;
 
 /// A frame slot whose previous submission has finished, with a swapchain image already
@@ -73,7 +72,7 @@ pub struct VulkanCore {
     buffers: Buffers,
     /// Each frame slot's uploads.
     arenas: [Option<Arena>; FRAMES_IN_FLIGHT],
-    /// Size the arenas are grown to when their slot next comes round.
+    /// Target arena capacity applied when each frame slot is reused.
     arena_capacity: u64,
     bindless: Bindless,
     pipelines: Pipelines,
@@ -241,7 +240,7 @@ impl VulkanCore {
             .load(&self.device, &mut self.allocator, path, name)
     }
 
-    /// The texture, once it has finished loading.
+    /// Returns the texture if loading has completed.
     pub fn texture(&self, handle: TextureHandle) -> Option<&Texture> {
         self.textures.get(handle)
     }
@@ -257,7 +256,7 @@ impl VulkanCore {
             .create(&self.device, &mut self.allocator, data, name)
     }
 
-    /// Where the buffer is, for a shader's push constants.
+    /// Returns the buffer's GPU address and length for use in push constants.
     pub fn buffer<T>(&self, handle: BufferHandle<T>) -> Option<GpuSlice<T>> {
         self.buffers.get(handle)
     }

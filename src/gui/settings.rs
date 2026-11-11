@@ -1,6 +1,5 @@
-//! The settings window. Its contents come from the config's JSON Schema: every setting gets
-//! a widget picked from its type, with its range and description, so a setting added to
-//! `config::schema` shows up here without any interface code.
+//! Settings window generated from the configuration's JSON Schema.
+//! Field types, ranges and descriptions determine the widgets for each setting.
 
 use egui::Ui;
 use serde_json::{Value, json};
@@ -15,9 +14,9 @@ const FIELD_WIDTH: f32 = 220.0;
 #[derive(Default)]
 pub struct Settings {
     pub open: bool,
-    /// Why the last edit or save didn't take.
+    /// Error from the last edit or save.
     pub problem: Option<String>,
-    /// The user clicked "Reset all" and hasn't yet said they meant it.
+    /// Whether the reset confirmation dialog is open.
     confirming_reset: bool,
 }
 
@@ -126,7 +125,7 @@ impl Settings {
     }
 }
 
-/// Follows `$ref`s to the schema that actually describes the value.
+/// Resolves schema `$ref` references.
 fn resolve<'a>(root: &'a Value, mut schema: &'a Value) -> &'a Value {
     while let Some(target) = schema.get("$ref").and_then(Value::as_str) {
         match root.pointer(target.trim_start_matches('#')) {
@@ -146,7 +145,7 @@ fn property<'a>(root: &'a Value, object: &'a Value, name: &str) -> &'a Value {
         .unwrap_or(&Value::Null)
 }
 
-/// A setting's description: its own, or failing that its type's.
+/// Returns the field description, falling back to the referenced type's description.
 fn description<'a>(root: &'a Value, schema: &'a Value) -> Option<&'a str> {
     schema
         .get("description")
@@ -154,7 +153,7 @@ fn description<'a>(root: &'a Value, schema: &'a Value) -> Option<&'a str> {
         .and_then(Value::as_str)
 }
 
-/// The values a string setting can take, if it is a choice.
+/// Returns string values allowed by `const` and `enum` schemas.
 fn choices(schema: &Value) -> Vec<&str> {
     let variants = schema.get("oneOf").and_then(Value::as_array);
     std::iter::once(schema)
@@ -178,11 +177,10 @@ fn title(name: &str) -> String {
     text
 }
 
-/// A widget for one particular setting, in place of the one its type would get. Returns
-/// false for settings it has nothing special for.
+/// Custom widget callback. Returns false to use the default widget for the setting.
 type Special<'a> = &'a mut dyn FnMut(&mut Ui, egui::Id, &mut Value) -> bool;
 
-/// Chooses the map by name from the ones there are.
+/// Displays available maps by name and updates the selected asset path.
 fn map_picker(ui: &mut Ui, id: egui::Id, maps: &[MapEntry], value: &mut Value) -> bool {
     let Value::String(path) = value else {
         return false;
@@ -312,7 +310,7 @@ fn leaf(ui: &mut Ui, schema: &Value, value: &mut Value, id: egui::Id) {
                     .collect();
             }
         }
-        // Nothing here edits these yet; they can still be changed in the file.
+        // These types currently require editing the configuration file.
         other => {
             let text = if other.is_null() {
                 "not set".to_owned()
@@ -330,8 +328,7 @@ fn parse_color(text: &str) -> Option<[u8; 3]> {
     Some([channel(0)?, channel(1)?, channel(2)?])
 }
 
-/// A text box that reports what was typed once the user is done with it (Enter, or clicking
-/// away), so half-typed values aren't acted on.
+/// Commits text edits on Enter or focus loss to avoid applying incomplete values.
 fn text_field(ui: &mut Ui, id: egui::Id, current: &str) -> Option<String> {
     let mut text = ui
         .data(|data| data.get_temp::<String>(id))

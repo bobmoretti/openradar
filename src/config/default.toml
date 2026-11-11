@@ -11,15 +11,14 @@ current = "maps/Korea_Blue_AWACS_Map_8k.png"
 background = "#3f3f50"
 
 [graphics]
-# How frames are paced against the display:
-#   "relaxed"  synchronized, but a late frame is shown at once (lowest latency without
-#              constant tearing)
+# Display synchronization mode:
+#   "relaxed"  synchronized; late frames display immediately and may tear
 #   "on"       always synchronized; never tears
 #   "off"      frames are shown as soon as they're drawn; may tear
 vsync = "relaxed"
 
 [camera]
-# Zoom factor per mouse wheel notch, and the most it grows to when the wheel is spun quickly.
+# Zoom factor per mouse wheel notch, followed by the maximum factor for fast scrolling.
 wheel_step = 1.25
 wheel_step_max = 1.6
 # Time constant of the wheel zoom easing, in seconds. The zoom settles in about five times this.
@@ -28,8 +27,8 @@ zoom_tau = 0.022
 scroll_pixels_per_doubling = 250.0
 # Zoom factor per second while a zoom key is held.
 key_zoom_rate = 4.0
-# Keyboard pan speed, in viewports (shorter side) per second, and how quickly it gets there
-# (time constant, seconds).
+# Keyboard pan speed, in viewports (shorter side) per second.
+# Acceleration time constant, in seconds.
 key_pan_speed = 0.9
 key_pan_tau = 0.08
 # Pointer travel, in pixels, before a press becomes a drag.
@@ -38,8 +37,8 @@ drag_threshold = 5.0
 fit_margin = 0.02
 zoom_out_margin = 0.2
 
-# The glide after the map is released mid-drag. Speeds are in pixels per second; tau is the
-# time constant of the decay, in seconds.
+# Inertial panning after a drag ends. Speeds are in pixels per second.
+# tau is the decay time constant, in seconds.
 [camera.fling]
 min_speed = 100.0
 max_speed = 8000.0
@@ -70,8 +69,8 @@ toggle_settings = ["F1"]
 # Buttons that drag the map: "left", "right", "middle", "back", "forward".
 pan_buttons = ["right", "middle"]
 
-# What to call a map image and how much ground it covers, by asset path. Only needed for maps
-# the app doesn't already know, or to change what it says about one. For example:
+# Map names and theater sizes, keyed by asset path.
+# Use for custom maps or to override built-in metadata. For example:
 #
 # [maps."maps/Nevada.png"]
 # name = "Nevada (my chart)"

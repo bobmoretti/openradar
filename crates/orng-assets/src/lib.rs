@@ -1,14 +1,15 @@
 //! Binary assets that live outside the source repository.
 //!
-//! Asset metadata stored at `assets.toml` in the repo root (logical path, sha256 and file size).
-//! Data is backed by a public storage bucket. They are cached locally in `.assets/`. Textures are
-//!  converted to BC7 KTX2; those conversions are stored in `.assets/derived/` (and in a second bucket
-//! for CI/deployment). They are keyed by [`texture::derived_key`].
+//! `assets.toml` records asset paths, SHA-256 hashes and file sizes.
+//! Source files are downloaded from a public bucket and cached in `.assets/`.
+//! Converted BC7 KTX2 textures are cached in `.assets/derived/` and a second bucket,
+//! keyed by [`texture::derived_key`].
 //!
 //! Lookup priority:
-//!     1.`assets-local/<path>` (uncommitted work in progress)
-//!     2. the hash-named object in the cache
-//!     3. download if missing
+//!
+//! 1. Local override at `assets-local/<path>`.
+//! 2. Cached object named by its hash.
+//! 3. Download from the source bucket.
 //!
 
 mod error;

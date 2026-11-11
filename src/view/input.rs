@@ -10,7 +10,7 @@ use winit::window::Window;
 use super::Controller;
 use crate::config::{self, Action, KeyChord};
 
-/// Which keys and mouse buttons do what.
+/// Keyboard and mouse bindings.
 pub struct Bindings {
     keys: Vec<(KeyChord, Action)>,
     pan_buttons: Vec<MouseButton>,
@@ -46,8 +46,8 @@ impl Bindings {
             .map(|&(_, action)| action)
     }
 
-    /// Every action `key` is bound to. A release ends them all, whichever modifiers are down
-    /// by then.
+    /// Returns all actions bound to `key`, regardless of modifiers.
+    /// Releasing a key must end held actions even if the modifiers have changed.
     fn released(&self, key: KeyCode) -> impl Iterator<Item = Action> + '_ {
         self.keys
             .iter()
@@ -55,7 +55,7 @@ impl Bindings {
             .map(|&(_, action)| action)
     }
 
-    /// The bit for `button` in the set of held pan buttons, if it pans.
+    /// Returns the bit mask for `button`, or `None` if it is not a pan button.
     fn pan_bit(&self, button: MouseButton) -> Option<u8> {
         let index = self.pan_buttons.iter().position(|&b| b == button)?;
         Some(1 << index)
@@ -82,7 +82,7 @@ impl Held {
         self.zoom_in as i8 as f64 - self.zoom_out as i8 as f64
     }
 
-    /// The flag behind a held action; `None` for actions that fire once.
+    /// Returns the held-state flag, or `None` for an action triggered once per press.
     fn flag(&mut self, action: Action) -> Option<&mut bool> {
         match action {
             Action::PanLeft => Some(&mut self.left),
@@ -126,14 +126,13 @@ impl Input {
         }
     }
 
-    /// Swaps the bindings, letting go of whatever is held under the old ones.
+    /// Releases all held inputs, then replaces the bindings.
     pub fn set_bindings(&mut self, ctl: &mut Controller, bindings: Bindings) {
         self.release_all(ctl);
         self.bindings = bindings;
     }
 
-    /// Feeds an event to the camera. Returns the action a key press triggered if it isn't a
-    /// camera action, for the caller to carry out.
+    /// Handles camera input. Returns other triggered actions for the caller to execute.
     pub fn window_event(
         &mut self,
         ctl: &mut Controller,
@@ -221,7 +220,7 @@ impl Input {
         None
     }
 
-    /// Lets go of every held key and pan button, as when the window loses focus.
+    /// Releases all held keys and pan buttons, including on focus loss.
     fn release_all(&mut self, ctl: &mut Controller) {
         self.held = Held::default();
         ctl.key_pan(DVec2::ZERO);
@@ -232,10 +231,9 @@ impl Input {
         }
     }
 
-    /// Keeps the map fixed on the monitor while an edge is dragged: if the size changed, the
-    /// top-left moved because the left or top edge did. A move without a resize carries the
-    /// map along. Size and position are read from the window rather than the event, so the
-    /// order in which platforms deliver `Moved` and `Resized` doesn't matter.
+    /// Compensates for window position changes during edge resizing to keep the map fixed
+    /// on the monitor. Moving without resizing leaves the camera unchanged.
+    /// Reads current window geometry to handle either `Moved`/`Resized` event order.
     fn window_rect_changed(&mut self, ctl: &mut Controller, window: &Window) {
         let size = size_of(window);
         if size.x == 0.0 || size.y == 0.0 {

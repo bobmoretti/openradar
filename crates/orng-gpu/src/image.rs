@@ -2,8 +2,7 @@ use ash::vk;
 
 use super::device::Device;
 
-/// Bookkeeping to keep track of layout/pipeline state for a given image to deal
-/// with vulkan's ridiculous memory barrier system.
+/// Tracks image layout and pipeline state for Vulkan memory barriers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ImageState {
     pub layout: vk::ImageLayout,

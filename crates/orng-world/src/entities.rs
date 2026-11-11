@@ -12,7 +12,7 @@ use orng_acmi::ObjectId;
 
 use crate::{Kind, Sym};
 
-/// Hot: read by rendering, labels and picking every frame.
+/// Position and motion data for rendering, labels and picking.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Kinematics {
     /// Map-plane position, meters (U/V, or projected longitude/latitude).
@@ -25,7 +25,7 @@ pub struct Kinematics {
     pub cas: f32,
 }
 
-/// Warm: changes when an object's type, coalition or color changes.
+/// Visual classification, coalition and color.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Visual {
     pub kind: Kind,
@@ -33,7 +33,7 @@ pub struct Visual {
     pub color: Sym,
 }
 
-/// Cold: detail views only.
+/// Flight parameters for detail views.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Flight {
     pub aoa: f32,
@@ -51,7 +51,7 @@ pub struct Flight {
     pub lat: f64,
 }
 
-/// Coldest: interned text.
+/// Interned object metadata.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Meta {
     pub name: Sym,
@@ -68,7 +68,7 @@ pub type LockTargets = [ObjectId; 10];
 pub(crate) const HAS_UV: u8 = 1;
 pub(crate) const HAS_HEADING: u8 = 2;
 
-/// A reference to an object that stays valid while the object exists, however rows move.
+/// Stable object reference. Remains valid across row moves until the object is removed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Handle {
     slot: u32,

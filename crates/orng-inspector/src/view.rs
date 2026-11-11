@@ -1,5 +1,5 @@
-//! The snapshot the session owner publishes for the TUI. Filled in place so its strings and
-//! vectors keep their allocations between publishes.
+//! Session snapshot published to the TUI.
+//! Updated in place to reuse string and vector allocations.
 
 use std::{fmt::Write, time::Duration};
 

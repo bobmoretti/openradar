@@ -1,5 +1,4 @@
-//! What the app remembers between runs that isn't a setting: where its window was. Kept in
-//! its own file next to the config, so the config only changes when the user changes it.
+//! Window state persisted between runs in a separate file beside the configuration.
 
 use std::fs;
 use std::io;
@@ -16,25 +15,25 @@ pub struct State {
     pub window: Option<WindowState>,
 }
 
-/// Where the window was, in physical pixels.
+/// Saved window geometry, in physical pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WindowState {
-    /// Size of the window's contents while it isn't maximized.
+    /// Window content size before maximization.
     pub size: [u32; 2],
-    /// Top-left corner of the window frame while it isn't maximized. Missing where the
-    /// platform doesn't say (Wayland).
+    /// Window frame position before maximization.
+    /// Unavailable on platforms that do not report window positions, such as Wayland.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<[i32; 2]>,
     #[serde(default)]
     pub maximized: bool,
 }
 
-/// The state file that goes with the config file at `config`.
+/// Returns the state file path beside `config`.
 pub fn path_beside(config: &Path) -> PathBuf {
     config.with_file_name(FILE_NAME)
 }
 
-/// Reads the state. A file that is missing or can't be understood is the same as no state.
+/// Reads saved state. Returns defaults if the file is missing, unreadable or invalid.
 pub fn load(path: &Path) -> State {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,

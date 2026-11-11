@@ -45,7 +45,7 @@ pub(crate) fn run(
             && key.kind == KeyEventKind::Press
             && let Some(command) = app.handle_key(key, view)
         {
-            // The queue only fills if the owner stopped ticking; dropping a keypress is fine.
+            // Drop input when the command queue is full rather than blocking the TUI.
             let _ = commands.push(command);
             if command == Command::Quit {
                 return Ok(());
@@ -209,7 +209,7 @@ impl App {
         self.select_cursor(view)
     }
 
-    /// Makes the object under the cursor the selection, telling the owner if it changed.
+    /// Selects the object under the cursor and notifies the owner if the selection changed.
     fn select_cursor(&mut self, view: &View) -> Option<Command> {
         let id = self
             .table

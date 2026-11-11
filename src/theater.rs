@@ -12,7 +12,7 @@ use crate::view::Rect;
 /// than real ones; use this for anything read from or shown as BMS feet.
 pub const BMS_FT_PER_M: f64 = 3.27998;
 
-/// Side length of a theater nothing is known about; most BMS theaters are this size.
+/// Default side length for theaters without size metadata.
 const DEFAULT_SIZE_KM: f64 = 1024.0;
 
 /// The maps that ship with the app: file name, theater, style, theater size in kilometers.
@@ -44,19 +44,19 @@ const KNOWN_MAPS: &[(&str, &str, &str, f64)] = &[
     ("MidEast128Map.png", "Middle East", "Standard", 1024.0),
 ];
 
-/// A map image and what is known about it.
+/// Map image metadata.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MapEntry {
-    /// Asset path, as the config names it.
+    /// Asset path used in the configuration.
     pub path: String,
-    /// Name to show for it.
+    /// Display name.
     pub name: String,
     pub size_km: f64,
 }
 
 impl MapEntry {
-    /// Describes the map at `path`: what the user's config says about it, else what is built
-    /// in, else a name made from the file name and the usual theater size.
+    /// Resolves map metadata from user overrides, then built-in metadata.
+    /// Falls back to the file name and default theater size.
     pub fn new(path: &str, overrides: &BTreeMap<String, MapInfo>) -> Self {
         let file = path.rsplit('/').next().unwrap_or(path);
         let known = KNOWN_MAPS.iter().find(|(known, ..)| *known == file);
@@ -86,8 +86,7 @@ impl MapEntry {
     }
 }
 
-/// The maps to offer, by name: every one in `available`, plus `current` even if it isn't
-/// there, so the selection always shows.
+/// Returns named map choices, including `current` even if it is unavailable.
 pub fn catalog(
     available: &[String],
     current: &str,

@@ -24,7 +24,7 @@ impl Rect {
     }
 }
 
-/// Where a world rectangle lands on screen, clipped to the viewport: corners in NDC
+/// Viewport-clipped projection of a world rectangle: corners in NDC
 /// (`[x0, y0, x1, y1]`, top-left then bottom-right) and the matching texture coordinates,
 /// with (0, 0) at the rectangle's north-west corner.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -136,7 +136,7 @@ impl Camera {
         })
     }
 
-    /// Puts `world` under the screen pixel `screen` at the current zoom.
+    /// Positions `world` at screen pixel `screen` without changing the zoom.
     fn place(&mut self, world: DVec2, screen: DVec2) {
         let s = self.scale();
         self.origin = DVec2::new(world.x - screen.x / s, world.y + screen.y / s);

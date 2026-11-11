@@ -3,7 +3,7 @@ use ash::{khr, vk};
 use super::device::Device;
 use super::image::{self, ImageState};
 
-/// How frames are paced against the display.
+/// Display synchronization mode.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PresentMode {
     /// Synchronized with the display's refresh; never tears.
@@ -23,9 +23,8 @@ pub enum PresentMode {
 pub(super) const ACQUIRE_WAIT_STAGE: vk::PipelineStageFlags2 =
     vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT;
 
-/// State of an image straight out of `acquire`. Old contents are discarded (the
-/// previous frame's PRESENT layout is treated as UNDEFINED), which is what you want
-/// when the frame overwrites the whole image.
+/// State of a newly acquired image when the frame will overwrite all contents.
+/// Discards previous contents by treating the PRESENT layout as UNDEFINED.
 pub(super) const ACQUIRED: ImageState = ImageState {
     layout: vk::ImageLayout::UNDEFINED,
     stage: ACQUIRE_WAIT_STAGE,
@@ -40,13 +39,13 @@ pub(super) struct Swapchain {
     pub format: vk::SurfaceFormatKHR,
     pub extent: vk::Extent2D,
     pub present_mode: vk::PresentModeKHR,
-    /// What was asked for; takes effect when the swapchain is rebuilt.
+    /// Requested synchronization mode; applied when the swapchain is rebuilt.
     pub wanted_mode: PresentMode,
     render_done: Vec<vk::Semaphore>,
 }
 
-/// An acquired swapchain image, valid for one frame. Tracks its own layout so callers
-/// only say where they want it to go next.
+/// An acquired swapchain image, valid for one frame.
+/// Tracks the current layout for subsequent transitions.
 pub(super) struct SwapchainImage {
     pub index: u32,
     pub image: vk::Image,

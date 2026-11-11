@@ -1,4 +1,4 @@
-//! What orng draws: the theater map, the entities on it and the interface over them.
+//! Renders the theater map, entity markers and interface overlay.
 
 use std::path::Path;
 
@@ -20,19 +20,19 @@ use markers::Markers;
 use crate::config::Vsync;
 use crate::view::Camera;
 
-/// What to draw in a frame.
+/// Content to render in one frame.
 #[derive(Default)]
 pub struct FrameView<'a> {
-    /// The theater map texture and where it goes on screen.
+    /// Theater map texture and screen rectangle.
     pub map: Option<(TextureHandle, Quad)>,
-    /// The entities to mark on the map, and the camera it is seen through.
+    /// Entities to mark and the camera used to project them.
     pub entities: Option<(&'a [Kinematics], Camera)>,
-    /// The interface drawn over it all.
+    /// Interface overlay.
     pub gui: Option<GuiFrame>,
 }
 
 pub struct Renderer {
-    // Before `core`, so it is dropped while the device is still there.
+    // Drop before `core` while the Vulkan device is still valid.
     gui: GuiRenderer,
     map: MapPipeline,
     markers: Markers,
@@ -81,7 +81,7 @@ impl Renderer {
         self.core.load_texture(path, name)
     }
 
-    /// The texture, once it has finished loading.
+    /// Returns the texture if loading has completed.
     pub fn texture(&self, handle: TextureHandle) -> Option<&Texture> {
         self.core.texture(handle)
     }
@@ -99,7 +99,7 @@ impl Renderer {
             core,
             ..
         } = self;
-        // Even a frame that ends up not drawn has to keep the GUI's textures in step.
+        // Apply GUI texture changes even when the frame is not rendered.
         if let Some(frame) = &mut view.gui {
             gui.update_textures(core.device(), &mut frame.textures);
         }

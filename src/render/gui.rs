@@ -19,7 +19,7 @@ pub(super) struct GuiRenderer {
     upload_pool: vk::CommandPool,
     /// The color attachment format the renderer's pipeline is built for.
     format: vk::Format,
-    /// Textures the last frame was the final one to use.
+    /// Textures pending deletion after their final frame.
     retired: Vec<egui::TextureId>,
 }
 
@@ -56,12 +56,11 @@ impl GuiRenderer {
         }
     }
 
-    /// Applies egui's texture changes, leaving `delta` empty. Must run for every frame egui
-    /// produced, drawn or not, before the frame that uses them is recorded.
+    /// Applies egui texture changes and empties `delta`.
+    /// Call for every egui frame, including skipped renders, before recording draw calls.
     pub fn update_textures(&mut self, device: &Device, delta: &mut egui::TexturesDelta) {
         if !self.retired.is_empty() || !delta.set.is_empty() {
-            // Frames still in flight may be sampling the textures about to change. This is
-            // rare: the font atlas only changes when new glyphs or sizes show up.
+            // Wait for frames that may still sample textures being updated or freed.
             unsafe { device.raw.device_wait_idle() }.expect("Failed to wait for device idle.");
             for id in self.retired.drain(..) {
                 self.renderer
@@ -79,11 +78,11 @@ impl GuiRenderer {
         self.retired.extend(delta.free.drain());
     }
 
-    /// Records the draw calls for `frame`. Call after everything the GUI goes on top of; it
-    /// leaves its own viewport and scissor set.
+    /// Records GUI draw calls after the underlying scene.
+    /// Leaves the GUI viewport and scissor active.
     pub fn draw(&mut self, pass: &mut Pass, frame: &GuiFrame) {
-        // A rebuilt swapchain can have another format. Nothing has been submitted since the
-        // rebuild, which waited for the GPU, so the old pipeline is free to go.
+        // Swapchain recreation may change the format. It waits for the GPU, and no work
+        // has been submitted since, so the old pipeline can be destroyed.
         if self.format != pass.format() {
             self.renderer
                 .set_render_mode(render_mode(pass.format()))

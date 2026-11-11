@@ -10,14 +10,14 @@ use super::fly_to::{FlyTo, View};
 use crate::config;
 use crate::theater::BMS_FT_PER_M;
 
-/// Notches closer together than this (seconds) count as one fast spin.
+/// Maximum interval between wheel notches in an accelerated scroll, in seconds.
 const WHEEL_RAMP_WINDOW: f64 = 0.06;
 const WHEEL_RAMP_PER_NOTCH: f64 = 0.08;
 
 /// Closest zoom: 4 pixels per BMS foot.
 const MAX_SCALE: f64 = 4.0 * BMS_FT_PER_M;
 
-/// Release velocity is measured over this much of the end of the drag, seconds.
+/// Time window for measuring drag release velocity, in seconds.
 const FLING_WINDOW: f64 = 0.05;
 const FLING_STOP_SPEED: f64 = 5.0;
 
@@ -74,7 +74,7 @@ impl Controller {
         }
     }
 
-    /// Changes how the camera feels from here on; the view itself stays put.
+    /// Updates motion settings without changing the current view.
     pub fn set_config(&mut self, cfg: config::Camera) {
         self.cfg = cfg;
     }
@@ -83,7 +83,7 @@ impl Controller {
         &self.camera
     }
 
-    /// Where the theater map lands on screen, if any of it is visible.
+    /// Returns the visible theater map rectangle in screen coordinates.
     pub fn theater_quad(&self) -> Option<ScreenQuad> {
         self.camera.screen_quad(self.theater)
     }
@@ -123,8 +123,8 @@ impl Controller {
         self.set_target(self.target_log_zoom + lines * step.ln());
     }
 
-    /// Touchpad scroll in pixels (positive zooms in). Applied immediately: the fingers already
-    /// move smoothly.
+    /// Applies touchpad scroll immediately, without wheel easing.
+    /// `pixels` is the scroll distance; positive values zoom in.
     pub fn wheel_pixels(&mut self, pixels: f64, cursor: DVec2) {
         let per_pixel = std::f64::consts::LN_2 / self.cfg.scroll_pixels_per_doubling;
         self.zoom_now(pixels * per_pixel, cursor);
@@ -164,7 +164,7 @@ impl Controller {
         self.cursor = None;
     }
 
-    /// A pan button went down at the current cursor position.
+    /// Starts a drag at the current cursor position.
     pub fn drag_begin(&mut self, time: f64) {
         let Some(cursor) = self.cursor else { return };
         self.stop();
@@ -176,8 +176,7 @@ impl Controller {
         });
     }
 
-    /// The pan button was released. Returns false if the pointer never moved far enough to
-    /// count as a drag, i.e. this was a click.
+    /// Ends the drag. Returns false if pointer movement was below the drag threshold.
     pub fn drag_end(&mut self, time: f64) -> bool {
         let Some(drag) = self.drag.take() else {
             return false;
@@ -229,7 +228,7 @@ impl Controller {
         self.fly_to(self.theater.center(), zoom);
     }
 
-    /// Animates to `center` at `log_zoom`, zooming out on the way if it's far.
+    /// Animates to `center` at `log_zoom`, with intermediate zoom-out for long moves.
     pub fn fly_to(&mut self, center: DVec2, log_zoom: f64) {
         self.stop();
         let width = |lz: f64| self.camera.viewport().x / lz.exp();
