@@ -4,7 +4,7 @@ use ash::vk;
 use bytemuck::Pod;
 
 use super::bindless::Bindless;
-use super::buffer::{Arena, BufferHandle, Buffers, GpuSlice, Index};
+use super::buffer::{BufferHandle, Buffers, GpuSlice, Index, MappedArena};
 use super::device::Device;
 use super::pipeline::PipelineHandle;
 use super::pipelines::Pipelines;
@@ -21,7 +21,7 @@ pub struct Pass<'a> {
     pub(super) pipelines: &'a Pipelines,
     pub(super) textures: &'a Textures,
     pub(super) buffers: &'a Buffers,
-    pub(super) arena: &'a mut Arena,
+    pub(super) mapped_arena: &'a mut MappedArena,
 }
 
 impl Pass<'_> {
@@ -66,13 +66,13 @@ impl Pass<'_> {
         }
     }
 
-    /// Copies `data` into this frame's upload arena and returns its GPU address and length.
+    /// Copies `data` directly into mapped GPU memory and returns its GPU address and length.
     /// The allocation is valid for this frame only.
     ///
     /// Returns `None` if the arena is full; skip draw calls that require this data.
     /// The arena grows when its frame slot is reused.
-    pub fn upload<T: Pod>(&mut self, data: &[T]) -> Option<GpuSlice<T>> {
-        self.arena.upload(data)
+    pub fn write_transient<T: Pod>(&mut self, data: &[T]) -> Option<GpuSlice<T>> {
+        self.mapped_arena.write(data)
     }
 
     /// Returns the buffer's GPU address and length for use in push constants.

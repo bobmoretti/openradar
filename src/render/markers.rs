@@ -64,9 +64,10 @@ impl Markers {
         }
         self.positions.clear();
         self.positions.extend(entities.iter().map(|k| k.pos));
-        let (Some(positions), Some(shape)) =
-            (pass.upload(&self.positions), pass.buffer(self.corners))
-        else {
+        let (Some(positions), Some(shape)) = (
+            pass.write_transient(&self.positions),
+            pass.buffer(self.corners),
+        ) else {
             return;
         };
 

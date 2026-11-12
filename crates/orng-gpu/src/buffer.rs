@@ -11,7 +11,7 @@ use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, AllocationScheme, 
 use super::FRAMES_IN_FLIGHT;
 use super::device::Device;
 
-/// Byte alignment used for allocations in the upload arena.
+/// Byte alignment used for allocations in the mapped arena.
 const ALIGNMENT: u64 = 16;
 
 /// A run of `T`s in GPU memory, laid out like `GpuSlice<T>` in `shaders/orng_gpu.slang` so it
@@ -92,14 +92,14 @@ impl Index for u32 {
 }
 
 /// A buffer in mapped video memory.
-struct Mapped {
+struct MappedBuffer {
     buffer: vk::Buffer,
     allocation: Allocation,
     address: vk::DeviceAddress,
     size: u64,
 }
 
-impl Mapped {
+impl MappedBuffer {
     fn new(
         device: &Device,
         allocator: &mut Allocator,
@@ -180,12 +180,12 @@ pub(super) struct Buffers {
     slots: Vec<Slot>,
     free_slots: Vec<u32>,
     /// Unloaded buffers and the frame number at which they were unloaded.
-    retired: Vec<(Mapped, u32)>,
+    retired: Vec<(MappedBuffer, u32)>,
 }
 
 struct Slot {
     generation: u32,
-    buffer: Option<(Mapped, u32)>,
+    buffer: Option<(MappedBuffer, u32)>,
 }
 
 impl Buffers {
@@ -206,7 +206,7 @@ impl Buffers {
     ) -> BufferHandle<T> {
         let bytes: &[u8] = bytemuck::cast_slice(data);
         let usage = vk::BufferUsageFlags::INDEX_BUFFER;
-        let mut mapped = Mapped::new(device, allocator, bytes.len() as u64, usage, name);
+        let mut mapped = MappedBuffer::new(device, allocator, bytes.len() as u64, usage, name);
         mapped.write(0, bytes);
 
         let index = self.free_slots.pop().unwrap_or_else(|| {
@@ -236,7 +236,7 @@ impl Buffers {
             .map(|(mapped, len)| (mapped.buffer, len))
     }
 
-    fn resolve<T>(&self, handle: BufferHandle<T>) -> Option<(&Mapped, u32)> {
+    fn resolve<T>(&self, handle: BufferHandle<T>) -> Option<(&MappedBuffer, u32)> {
         let slot = self.slots.get(handle.index as usize)?;
         match &slot.buffer {
             Some((mapped, len)) if slot.generation == handle.generation => Some((mapped, *len)),
@@ -283,21 +283,22 @@ impl Buffers {
     }
 }
 
-/// Upload arena for one frame slot. Reset before the slot is reused.
-pub(super) struct Arena {
-    mapped: Mapped,
+/// Allocates temporary ranges in CPU-mapped GPU memory.
+/// Reused only after the GPU finishes the previous frame assigned to this arena.
+pub(super) struct MappedArena {
+    mapped: MappedBuffer,
     /// Bytes requested this frame, including failed allocations.
     used: u64,
 }
 
-impl Arena {
+impl MappedArena {
     pub const INITIAL_CAPACITY: u64 = 64 * 1024;
 
     pub fn new(device: &Device, allocator: &mut Allocator, slot: usize, capacity: u64) -> Self {
-        let name = format!("Frame {slot} uploads");
+        let name = format!("Mapped arena {slot}");
         let usage = vk::BufferUsageFlags::empty();
         Self {
-            mapped: Mapped::new(device, allocator, capacity, usage, &name),
+            mapped: MappedBuffer::new(device, allocator, capacity, usage, &name),
             used: 0,
         }
     }
@@ -306,18 +307,18 @@ impl Arena {
         self.mapped.size
     }
 
-    /// Returns the total upload space requested this frame.
+    /// Returns the total bytes requested since the last reset, including failed allocations.
     pub fn used(&self) -> u64 {
         self.used
     }
 
-    /// Resets the upload arena. The GPU must have finished the previous frame.
+    /// Resets the allocation offset. The GPU must have finished using all allocated ranges.
     pub fn reset(&mut self) {
         self.used = 0;
     }
 
-    /// Copies `data` in, if there is room left.
-    pub fn upload<T: Pod>(&mut self, data: &[T]) -> Option<GpuSlice<T>> {
+    /// Copies `data` into an aligned range in mapped GPU memory, if capacity permits.
+    pub fn write<T: Pod>(&mut self, data: &[T]) -> Option<GpuSlice<T>> {
         let bytes: &[u8] = bytemuck::cast_slice(data);
         let offset = self.used.next_multiple_of(ALIGNMENT);
         self.used = offset + bytes.len() as u64;

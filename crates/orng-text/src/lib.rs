@@ -457,7 +457,7 @@ impl Text {
         let extent = pass.extent();
         let to_ndc = [2.0 / extent.width as f32, 2.0 / extent.height as f32];
         if !self.pills.is_empty()
-            && let Some(pills) = pass.upload(&self.pills)
+            && let Some(pills) = pass.write_transient(&self.pills)
         {
             let constants = PillConstants {
                 pills,
@@ -470,7 +470,7 @@ impl Text {
         let table = self.current.buffer.and_then(|buffer| pass.buffer(buffer));
         if !self.glyphs.is_empty()
             && let Some(glyphs) = table
-            && let Some(instances) = pass.upload(&self.glyphs)
+            && let Some(instances) = pass.write_transient(&self.glyphs)
         {
             let constants = GlyphConstants {
                 instances,

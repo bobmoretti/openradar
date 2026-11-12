@@ -30,7 +30,7 @@ mod texture;
 mod timing;
 
 use bindless::Bindless;
-use buffer::{Arena, Buffers};
+use buffer::{Buffers, MappedArena};
 pub use buffer::{BufferHandle, GpuSlice, Index};
 pub use device::Device;
 use frame::Frame;
@@ -70,10 +70,10 @@ pub struct VulkanCore {
     next: Option<Prepared>,
     textures: Textures,
     buffers: Buffers,
-    /// Each frame slot's uploads.
-    arenas: [Option<Arena>; FRAMES_IN_FLIGHT],
+    /// Mapped arena for each frame slot.
+    mapped_arenas: [Option<MappedArena>; FRAMES_IN_FLIGHT],
     /// Target arena capacity applied when each frame slot is reused.
-    arena_capacity: u64,
+    mapped_arena_capacity: u64,
     bindless: Bindless,
     pipelines: Pipelines,
     /// Latest window size from winit; the swapchain is rebuilt to match it lazily.
@@ -134,9 +134,14 @@ impl VulkanCore {
         let frames: [Frame; FRAMES_IN_FLIGHT] =
             std::array::from_fn(|idx| Frame::new(idx as u32, &device));
         let textures = Textures::new(&device);
-        let arena_capacity = Arena::INITIAL_CAPACITY;
-        let arenas = std::array::from_fn(|slot| {
-            Some(Arena::new(&device, &mut allocator, slot, arena_capacity))
+        let mapped_arena_capacity = MappedArena::INITIAL_CAPACITY;
+        let mapped_arenas = std::array::from_fn(|slot| {
+            Some(MappedArena::new(
+                &device,
+                &mut allocator,
+                slot,
+                mapped_arena_capacity,
+            ))
         });
         let bindless = Bindless::new(&device);
         let pipelines = Pipelines::new(swapchain.format.format);
@@ -153,8 +158,8 @@ impl VulkanCore {
             next: None,
             textures,
             buffers: Buffers::new(),
-            arenas,
-            arena_capacity,
+            mapped_arenas,
+            mapped_arena_capacity,
             bindless,
             pipelines,
             window_extent,
@@ -307,14 +312,21 @@ impl VulkanCore {
         };
 
         let t0 = Instant::now();
-        // The slot's last frame has finished, so nothing reads its uploads any more.
-        if let Some(arena) = self.arenas[slot].take_if(|a| a.capacity() < self.arena_capacity) {
-            unsafe { arena.destroy(&self.device, &mut self.allocator) };
+        // The GPU has finished reading this slot's temporary data.
+        if let Some(mapped_arena) =
+            self.mapped_arenas[slot].take_if(|a| a.capacity() < self.mapped_arena_capacity)
+        {
+            unsafe { mapped_arena.destroy(&self.device, &mut self.allocator) };
         }
-        let arena = self.arenas[slot].get_or_insert_with(|| {
-            Arena::new(&self.device, &mut self.allocator, slot, self.arena_capacity)
+        let mapped_arena = self.mapped_arenas[slot].get_or_insert_with(|| {
+            MappedArena::new(
+                &self.device,
+                &mut self.allocator,
+                slot,
+                self.mapped_arena_capacity,
+            )
         });
-        arena.reset();
+        mapped_arena.reset();
         let frame = &self.frames[slot];
         let cmd = frame.begin(&self.device);
 
@@ -359,13 +371,13 @@ impl VulkanCore {
             pipelines: &self.pipelines,
             textures: &self.textures,
             buffers: &self.buffers,
-            arena,
+            mapped_arena,
         });
-        if arena.used() > self.arena_capacity {
-            self.arena_capacity = arena.used().next_power_of_two();
+        if mapped_arena.used() > self.mapped_arena_capacity {
+            self.mapped_arena_capacity = mapped_arena.used().next_power_of_two();
             log::debug!(
-                "Growing per-frame upload space to {} KiB",
-                self.arena_capacity / 1024
+                "Growing mapped arena capacity to {} KiB",
+                self.mapped_arena_capacity / 1024
             );
         }
         unsafe { self.device.raw.cmd_end_rendering(cmd) };
@@ -431,8 +443,8 @@ impl Drop for VulkanCore {
             let _ = self.device.raw.device_wait_idle();
             self.textures.destroy(&self.device, &mut self.allocator);
             self.buffers.destroy(&self.device, &mut self.allocator);
-            for arena in self.arenas.iter_mut().filter_map(Option::take) {
-                arena.destroy(&self.device, &mut self.allocator);
+            for mapped_arena in self.mapped_arenas.iter_mut().filter_map(Option::take) {
+                mapped_arena.destroy(&self.device, &mut self.allocator);
             }
             self.pipelines.destroy(&self.device);
             self.bindless.destroy(&self.device);
