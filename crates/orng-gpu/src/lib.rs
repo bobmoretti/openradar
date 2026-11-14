@@ -30,8 +30,8 @@ mod texture;
 mod timing;
 
 use bindless::Bindless;
-use buffer::{Buffers, MappedArena};
 pub use buffer::{BufferHandle, GpuSlice, Index};
+use buffer::{Buffers, MappedArena};
 pub use device::Device;
 use frame::Frame;
 use image::ImageState;
@@ -48,8 +48,8 @@ use timing::FrameTimings;
 /// Maximum number of frames in flight.
 pub const FRAMES_IN_FLIGHT: usize = 2;
 
-/// A frame slot whose previous submission has finished, with a swapchain image already
-/// acquired for it. Recording into it doesn't block.
+/// A frame slot and an acquired swapchain image.
+/// Constructed by `prepare_next` after waiting for the slot's previous submission.
 struct Prepared {
     slot: usize,
     image: SwapchainImage,
@@ -65,12 +65,11 @@ pub struct VulkanCore {
     swapchain: Swapchain,
     frames: [Frame; FRAMES_IN_FLIGHT],
     frame_count: u32,
-    /// The next frame, waited for and acquired at the end of the previous one so input
-    /// that arrives during the wait still makes it into the frame.
+    /// Prepared ahead of time to avoid waiting for a frame slot or image
+    /// between input processing and rendering.
     next: Option<Prepared>,
     textures: Textures,
     buffers: Buffers,
-    /// Mapped arena for each frame slot.
     mapped_arenas: [Option<MappedArena>; FRAMES_IN_FLIGHT],
     /// Target arena capacity applied when each frame slot is reused.
     mapped_arena_capacity: u64,
@@ -84,7 +83,6 @@ pub struct VulkanCore {
 }
 
 impl VulkanCore {
-    /// Sets up Vulkan to draw to a window that is `width` by `height` pixels.
     pub fn new(
         window: WindowHandle,
         display: DisplayHandle,
@@ -199,9 +197,10 @@ impl VulkanCore {
         unsafe { self.device.raw.device_wait_idle() }.expect("Failed to wait for device idle.");
     }
 
-    /// Builds a pipeline whose shader takes a `P` as its push constants. `P` must be laid out
-    /// exactly like the shader's block; use `()` for a shader without one. The pipeline lasts
-    /// as long as the renderer and follows the swapchain's format by itself.
+    /// Creates a pipeline with push constants of type `P`.
+    /// `P` must match the shader's push-constant layout; use `()` for none.
+    /// The pipeline is retained until `VulkanCore` is dropped and rebuilt
+    /// if the swapchain's image format changes.
     pub fn create_pipeline<P: Pod>(&mut self, desc: &PipelineDesc) -> PipelineHandle<P> {
         self.pipelines.create(&self.device, &self.bindless, desc)
     }
@@ -213,7 +212,9 @@ impl VulkanCore {
     /// Rebuilds the swapchain at the current window size, giving up any image held in `next`.
     /// Waits for the device to go idle, so nothing in flight still references the old images.
     fn recreate_swapchain(&mut self) -> Result<(), vk::Result> {
-        // The held image is never presented; it goes away with its swapchain.
+        // A resize or present-mode change can invalidate the image acquired after the
+        // previous frame. Make sure to consume the acquisition semaphore's signal,
+        // since we're skipping the render submission that would normally wait on it.
         if let Some(Prepared { slot, .. }) = self.next.take() {
             self.frames[slot].consume_acquire(&self.device)?;
         }
@@ -245,11 +246,10 @@ impl VulkanCore {
             .load(&self.device, &mut self.allocator, path, name)
     }
 
-    /// Starts creating a texture whose pixels `fill` writes; see [`VulkanCore::texture`].
-    ///
-    /// `fill` receives the zeroed pixels as tightly packed rows, top row first. It runs on a
-    /// worker thread dedicated to these closures, one at a time in the order submitted, so it
-    /// can take as long as it needs without delaying a frame.
+    /// Creates a texture asynchronously from pixel data written by `fill`.
+    /// `fill` receives a zeroed buffer of tightly packed rows, top row first.
+    /// Fill callbacks run sequentially on a dedicated worker thread.
+    /// `texture(handle)` returns `Some(texture)` once the upload is complete.
     pub fn create_texture(
         &mut self,
         desc: &TextureDesc,
@@ -268,8 +268,9 @@ impl VulkanCore {
         self.textures.unload(handle, self.frame_count);
     }
 
-    /// Puts `data` in a buffer shaders can read by address, or draw with as indices. It is
-    /// ready at once and never changes: to replace it, make another and unload this one.
+    /// Creates an immutable GPU buffer from `data`, ready for use immediately.
+    /// Shaders can read the buffer by address; indexed draws can use it as an index buffer.
+    /// To change the contents, create a replacement and unload the old buffer.
     pub fn create_buffer<T: Pod>(&mut self, data: &[T], name: &str) -> BufferHandle<T> {
         self.buffers
             .create(&self.device, &mut self.allocator, data, name)
@@ -284,12 +285,19 @@ impl VulkanCore {
         self.buffers.unload(handle, self.frame_count);
     }
 
-    /// Records a frame cleared to `clear_color` (linear RGBA) with whatever `draw` adds,
-    /// submits and presents it, then waits for the next frame slot and acquires its image
-    /// before returning. Doing the blocking after present means the event loop handles any
-    /// input that arrived meanwhile before the next frame is built.
+    /// Steps to render a frame:
+    /// 1. Get a prepared frame slot and swapchain image. Each slot holds reusable
+    ///    command resources and temporary GPU memory.
+    /// 2. Clear the image to `clear_color` (linear RGBA) and call `draw` to record commands.
+    /// 3. Submit the commands and queue the image for presentation.
+    /// 4. Wait for the next frame slot to finish its previous submission and acquire
+    ///    another swapchain image.
     ///
-    /// `draw` isn't called when there is nothing to draw to, such as a minimized window.
+    /// Preparing the next frame before returning avoids waiting between input
+    /// processing and rendering.
+    ///
+    /// If no image is available, (i.e., window is minimized), just returns
+    /// without calling `draw`.
     pub fn render_frame(
         &mut self,
         clear_color: [f32; 4],
@@ -312,7 +320,7 @@ impl VulkanCore {
         };
 
         let t0 = Instant::now();
-        // The GPU has finished reading this slot's temporary data.
+        // prepare_next waited for this slot's fence; its arena can now be replaced or reset.
         if let Some(mapped_arena) =
             self.mapped_arenas[slot].take_if(|a| a.capacity() < self.mapped_arena_capacity)
         {
@@ -398,10 +406,10 @@ impl VulkanCore {
         Ok(())
     }
 
-    /// Streams textures, then (unless minimized) waits for the next frame slot
-    /// and acquires an image into `self.next`. Holds nothing if the swapchain
-    /// turns out to be out of date. Returns when the wait and the acquire
-    /// finished.
+    /// Processes texture uploads, waits for a reusable frame slot, and acquires
+    /// a swapchain image. Stores the (slot, image) pair in `next`. Leaves
+    /// `next` empty when minimized or the swapchain is out of date. Returns
+    /// timestamps after the fence wait and acquisition for frame timings.
     fn prepare_next(&mut self) -> Result<[Instant; 2], vk::Result> {
         self.textures.update(&self.device, &mut self.allocator);
         for (slot, image_view) in self.textures.take_ready() {
@@ -422,8 +430,8 @@ impl VulkanCore {
             .retire(&self.device, &mut self.allocator, self.frame_count);
         let t_wait = Instant::now();
         let acquired = self.swapchain.acquire(self.frames[slot].image_acq_sem)?;
-        // The fence stays signaled (wait doesn't reset it), so the slot is still usable after
-        // the rebuild.
+        // If acquisition fails, leave `next` empty so render_frame skips recording
+        // and retries after rebuilding the swapchain.
         self.swapchain_dirty |= acquired.is_none();
         self.next = acquired.map(|image| Prepared { slot, image });
         Ok([t_wait, Instant::now()])
@@ -432,11 +440,10 @@ impl VulkanCore {
 
 impl Drop for VulkanCore {
     fn drop(&mut self) {
-        // Reverse creation order: textures and buffers -> pipelines -> descriptors -> frames ->
-        // swapchain -> allocator -> device -> surface -> instance.
+        // The allocator and device can only be freed once all other GPU resources have been freed.
         unsafe {
-            // A held image's acquire semaphore still has a pending signal; consume it so
-            // the semaphore is idle before it's destroyed.
+            // `next` may contain an acquired swapchain image, so consume the
+            // acquisition semaphore before destroying it.
             if let Some(prepared) = self.next.take() {
                 let _ = self.frames[prepared.slot].consume_acquire(&self.device);
             }

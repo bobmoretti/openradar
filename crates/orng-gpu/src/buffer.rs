@@ -1,5 +1,5 @@
-//! GpuSlice representing a buffer of type T. Accessed by address in a shader.
-//! No staging is supported currently; requires PCIe ReBAR.
+//! Persistent buffers and per-frame allocations in CPU-mapped GPU memory.
+//! Buffer writes go directly to device-local memory, without staging copies.
 
 use std::marker::PhantomData;
 
@@ -11,12 +11,12 @@ use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, AllocationScheme, 
 use super::FRAMES_IN_FLIGHT;
 use super::device::Device;
 
-/// Byte alignment used for allocations in the mapped arena.
 const ALIGNMENT: u64 = 16;
 
-/// A run of `T`s in GPU memory, laid out like `GpuSlice<T>` in `shaders/orng_gpu.slang` so it
-/// can go straight into a pipeline's push constants. `T` must be laid out like the shader's
-/// own `T`.
+/// Handle to a contiguous span of type `T`. Memory layout of the handle matches
+/// that of the one in `shaders/orng_gpu.slang` so it can be read directly in
+/// the GPU.
+/// The elements must also match the shader's layout for `T`.
 #[repr(C)]
 pub struct GpuSlice<T> {
     address: vk::DeviceAddress,
@@ -35,7 +35,6 @@ impl<T> GpuSlice<T> {
         }
     }
 
-    /// Number of elements.
     pub fn len(&self) -> u32 {
         self.len
     }
@@ -57,13 +56,13 @@ impl<T> Clone for GpuSlice<T> {
 
 impl<T> Copy for GpuSlice<T> {}
 
-// An address, a length and explicit padding: no uninitialized bytes, and any bit pattern is a
-// value. `T` is only a marker.
+// Explicit padding leaves no uninitialized bytes. All bit patterns are valid;
+// `T` is a marker and contributes no bytes.
 unsafe impl<T: 'static> Zeroable for GpuSlice<T> {}
 unsafe impl<T: 'static> Pod for GpuSlice<T> {}
 
-/// Refers to a buffer made by `VulkanCore::create_buffer`. Stale handles (after unload) resolve
-/// to nothing.
+/// Handle returned by `VulkanCore::create_buffer`. Resolves to `None` after unload,
+/// even if its slot is reused.
 pub struct BufferHandle<T> {
     index: u32,
     generation: u32,
@@ -147,8 +146,7 @@ impl MappedBuffer {
         }
     }
 
-    /// Copies `bytes` in at `offset`. The memory is write-combined, so it is only ever written,
-    /// front to back.
+    // Copy without reading the mapped memory; CPU reads can be slow.
     fn write(&mut self, offset: u64, bytes: &[u8]) {
         assert!(offset + bytes.len() as u64 <= self.size);
         let base = self
@@ -230,7 +228,6 @@ impl Buffers {
         Some(GpuSlice::new(mapped.address, len as usize))
     }
 
-    /// The Vulkan buffer and its number of elements.
     pub fn raw<T>(&self, handle: BufferHandle<T>) -> Option<(vk::Buffer, u32)> {
         self.resolve(handle)
             .map(|(mapped, len)| (mapped.buffer, len))
@@ -244,8 +241,8 @@ impl Buffers {
         }
     }
 
-    /// Releases a buffer. `frame` is the number of the next frame to be submitted; the memory
-    /// is freed once every earlier frame has finished.
+    /// Invalidates the handle now and defers freeing its memory.
+    /// `frame` is the number of the next frame to be submitted.
     pub fn unload<T>(&mut self, handle: BufferHandle<T>, frame: u32) {
         if self.resolve(handle).is_none() {
             return;
@@ -258,8 +255,8 @@ impl Buffers {
         self.free_slots.push(handle.index);
     }
 
-    /// Destroys unloaded buffers that no frame can still be using. `completed_frame` is a frame
-    /// number whose fence has been waited on.
+    /// Frees retired buffers after the frames that could reference them have finished.
+    /// `completed_frame` is the frame counter for the slot whose fence was waited on.
     pub fn retire(&mut self, device: &Device, allocator: &mut Allocator, completed_frame: u32) {
         let mut i = 0;
         while i < self.retired.len() {
@@ -287,7 +284,7 @@ impl Buffers {
 /// Reused only after the GPU finishes the previous frame assigned to this arena.
 pub(super) struct MappedArena {
     mapped: MappedBuffer,
-    /// Bytes requested this frame, including failed allocations.
+    /// Bytes requested this frame, including alignment padding and failed allocations.
     used: u64,
 }
 
@@ -307,7 +304,7 @@ impl MappedArena {
         self.mapped.size
     }
 
-    /// Returns the total bytes requested since the last reset, including failed allocations.
+    /// Includes padding and failed allocations so the caller can size the next arena.
     pub fn used(&self) -> u64 {
         self.used
     }

@@ -57,8 +57,9 @@ impl Frame {
         }
     }
 
-    /// Resets the fence and command pool and begins recording. Once called the frame must
-    /// eventually be submitted.
+    /// Resets the command pool and starts recording GPU commands. Also resets
+    /// `render_fence`, so this must be followed by `submit()` before calling
+    /// `wait()` again.
     pub fn begin(&self, device: &Device) -> vk::CommandBuffer {
         unsafe { device.raw.reset_fences(&[self.render_fence]) }.expect("Failed to reset fence.");
         unsafe {
@@ -78,8 +79,9 @@ impl Frame {
         self.cmd
     }
 
-    /// Ends recording and submits, waiting on this frame's image-acquired semaphore and
-    /// signaling `render_done` (the acquired image's semaphore) and the frame fence.
+    /// Ends recording of commands and submits them to the GPU command queue
+    /// associating `image_acq_sem` as a wait semaphore for the submission. Also
+    /// queues up the signaling of `render_done` and `render_fence`.
     pub fn submit(&self, device: &Device, render_done: vk::Semaphore) {
         unsafe { device.raw.end_command_buffer(self.cmd) }.expect("Failed to end command buffer.");
         let wait_info = [vk::SemaphoreSubmitInfo::default()
@@ -101,9 +103,9 @@ impl Frame {
         .expect("Failed to submit frame.");
     }
 
-    /// Consumes the pending signal on `image_acq_sem` after its image was acquired but not
-    /// rendered. Submits a batch that only waits on it, fenced with the
-    /// frame fence, so the next `wait` also guarantees the semaphore is idle again.
+    /// GPU queue submission to wait on (and thus consume) `image_acq_sem` for
+    /// cases where a swapchain image was acquired but not rendered. Also queues
+    /// up the signaling of `render_fence` so `wait` can still block on it.
     pub fn consume_acquire(&self, device: &Device) -> Result<(), vk::Result> {
         unsafe { device.raw.reset_fences(&[self.render_fence]) }?;
         let wait_info = [vk::SemaphoreSubmitInfo::default()
@@ -117,7 +119,9 @@ impl Frame {
         }
     }
 
-    /// Caller must ensure the GPU is no longer using this frame (e.g. after `device_wait_idle`).
+    /// # Safety
+    /// The GPU must no longer be using this frame's resources. Only call after
+    /// `device_wait_idle()` or equivalent synchronization.
     pub unsafe fn destroy(&mut self, device: &Device) {
         unsafe {
             // Destroying the pool frees its command buffers too.

@@ -27,18 +27,14 @@ use winit::{
 
 use config::Config;
 
-/// Delay before saving settings edits, to batch repeated changes such as slider movement.
+// Timeout when dragging any slider before we save the config to disk
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(500);
 
-/// Time the label size must stay unchanged before its glyphs are rasterized again. Until
-/// then the labels are drawn at the new size from the old glyphs, which keeps a slider drag
-/// from rasterizing every size it passes through.
+// Timeout when dragging a font size slider before we rasterize a new set of glyphs
 const LABEL_SETTLE_DELAY: Duration = Duration::from_millis(200);
 
-/// Asset path of the font used for map labels.
 const LABEL_FONT: &str = "fonts/B612-Regular.ttf";
 
-/// Label appearance for `config` on a display with the given scale factor.
 fn label_style(config: &config::Text, scale_factor: f64) -> render::LabelStyle {
     let with_alpha = |color: config::Color, alpha: f64| {
         let [r, g, b] = color.0;
@@ -81,7 +77,7 @@ struct Cli {
 }
 
 enum UserEvent {
-    /// The config file was saved and loaded cleanly.
+    /// A valid configuration read by the file watcher.
     ConfigChanged(Box<Config>),
 }
 
@@ -94,7 +90,6 @@ struct App {
     config_path: Option<PathBuf>,
     /// When the oldest edit not yet saved was made.
     unsaved_since: Option<Instant>,
-    /// Asset paths of available maps.
     available_maps: Vec<String>,
     /// Window state to restore on the next launch; `None` until geometry is available.
     window_state: Option<state::WindowState>,
@@ -103,7 +98,6 @@ struct App {
 }
 
 impl App {
-    /// Applies changed configuration values.
     fn apply_config(&mut self, new: Config) {
         let old = std::mem::replace(&mut self.config, new);
         let new = &self.config;
@@ -119,7 +113,9 @@ impl App {
             state.input.set_bindings(&mut state.view, bindings);
         }
         if new.map.background != old.map.background {
-            state.renderer.set_clear_color(new.map.background.to_linear());
+            state
+                .renderer
+                .set_clear_color(new.map.background.to_linear());
         }
         if new.graphics.vsync != old.graphics.vsync {
             state.renderer.set_vsync(new.graphics.vsync);
@@ -141,17 +137,21 @@ impl App {
         match state.map {
             Some(map) => {
                 let resident = state.renderer.texture(map).is_some();
-                log::info!("Unloading {} (resident: {resident})", self.config.map.current);
+                log::info!(
+                    "Unloading {} (resident: {resident})",
+                    self.config.map.current
+                );
                 state.unload_map();
             }
             None => state.load_map(&self.assets, &self.config),
         }
     }
 
-    /// Writes edits made in the app to the config file.
     fn save_config(&mut self) {
         self.unsaved_since = None;
-        let Some(path) = &self.config_path else { return };
+        let Some(path) = &self.config_path else {
+            return;
+        };
         match config::save(path, &self.config) {
             Ok(()) => self.saved = self.config.clone(),
             Err(err) => {
@@ -163,8 +163,7 @@ impl App {
         }
     }
 
-    /// Updates saved window geometry. Preserves restore geometry while maximized
-    /// and ignores minimized or zero-sized windows.
+    // Keep the unmaximized geometry for restoring the window.
     fn track_window(&mut self) {
         let Some(state) = &self.state else { return };
         let window = &state.window;
@@ -210,7 +209,7 @@ struct Replay {
 }
 
 impl Replay {
-    /// Advances playback. Returns false when the inspector asked to quit.
+    /// Returns false when the inspector asks to quit.
     fn tick(&mut self) -> bool {
         let now = Instant::now();
         let stats = self.session.tick(now - self.last_tick);
@@ -242,14 +241,14 @@ struct Running {
     input: view::Input,
     gui: gui::Gui,
     last_frame: Instant,
-    /// Smoothed frame rate, for display.
+    /// Smoothed for display.
     fps: f64,
-    /// When the label size last changed, until its glyphs have been requested at that size.
+    /// Last size change; cleared when rasterization is requested.
     labels_resized: Option<Instant>,
 }
 
 impl Running {
-    /// Applies label settings. `resized` says whether the size in pixels changed.
+    /// `resized` indicates a change in pixel size, including display scaling.
     fn restyle_labels(&mut self, config: &config::Text, resized: bool) {
         let style = label_style(config, self.window.scale_factor());
         self.renderer.set_label_style(style);
@@ -258,7 +257,6 @@ impl Running {
         }
     }
 
-    /// Starts loading the configured map and shows its theater.
     fn load_map(&mut self, assets: &assets::Assets, config: &Config) {
         let name = &config.map.current;
         match assets.texture(name) {
@@ -295,7 +293,8 @@ impl ApplicationHandler<UserEvent> for App {
                 })
             };
             if let Some(position) = remembered.position.filter(|&p| on_a_monitor(p)) {
-                attributes = attributes.with_position(PhysicalPosition::new(position[0], position[1]));
+                attributes =
+                    attributes.with_position(PhysicalPosition::new(position[0], position[1]));
             }
         }
         let window = event_loop.create_window(attributes).unwrap();
@@ -394,7 +393,13 @@ impl ApplicationHandler<UserEvent> for App {
                 let (gui, commands) = state.gui.frame(&state.window, &status);
                 let mut frame = render::FrameView {
                     map: state.map.zip(state.view.theater_quad()).map(|(map, quad)| {
-                        (map, render::Quad { ndc: quad.ndc, uv: quad.uv })
+                        (
+                            map,
+                            render::Quad {
+                                ndc: quad.ndc,
+                                uv: quad.uv,
+                            },
+                        )
                     }),
                     entities: self
                         .replay
@@ -442,9 +447,11 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
 
     let mut logger = log_builder(cli.log_level);
-    let log_file = cli
-        .inspector
-        .then(|| cli.log_file.clone().unwrap_or_else(|| std::env::temp_dir().join("orng.log")));
+    let log_file = cli.inspector.then(|| {
+        cli.log_file
+            .clone()
+            .unwrap_or_else(|| std::env::temp_dir().join("orng.log"))
+    });
     if let Some(path) = &log_file {
         match File::create(path) {
             Ok(file) => {
@@ -575,9 +582,7 @@ fn log_builder(level: Option<log::LevelFilter>) -> env_logger::Builder {
             builder.filter_level(level);
             builder
         }
-        None => env_logger::Builder::from_env(
-            env_logger::Env::default().default_filter_or("info"),
-        ),
+        None => env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")),
     }
 }
 
@@ -599,13 +604,21 @@ mod cli_tests {
             let cli = Cli::try_parse_from(["orng", "--log-level", name]).unwrap();
             assert_eq!(cli.log_level, Some(level));
             let logger = log_builder(cli.log_level).build();
-            for severity in [log::Level::Error, log::Level::Warn, log::Level::Info,
-                             log::Level::Debug, log::Level::Trace] {
+            for severity in [
+                log::Level::Error,
+                log::Level::Warn,
+                log::Level::Info,
+                log::Level::Debug,
+                log::Level::Trace,
+            ] {
                 let metadata = log::Metadata::builder()
                     .target("vulkan")
                     .level(severity)
                     .build();
-                assert_eq!(logger.enabled(&metadata), severity.to_level_filter() <= level);
+                assert_eq!(
+                    logger.enabled(&metadata),
+                    severity.to_level_filter() <= level
+                );
             }
         }
     }
