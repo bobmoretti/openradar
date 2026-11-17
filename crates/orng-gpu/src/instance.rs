@@ -10,7 +10,7 @@ use raw_window_handle::DisplayHandle;
 const VALIDATION_LAYER: &CStr = c"VK_LAYER_KHRONOS_validation";
 
 pub(super) struct Instance {
-    // Need to hang onto this to keep the function pointers loaded; must outlive `raw`.
+    // Keep the Vulkan library open until we've destroyed the device and instance
     pub entry: ash::Entry,
     pub raw: ash::Instance,
     /// Whether VK_EXT_debug_utils is enabled (object names, messenger).

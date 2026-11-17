@@ -39,8 +39,9 @@ impl ImageState {
         access: vk::AccessFlags2::TRANSFER_WRITE,
     };
 
-    /// Handed to the presentation engine. Visibility to present is provided by the
-    /// semaphore signal, so no destination stage/access is needed.
+    /// Layout for presenting a swapchain image.
+    /// Presentation waits on `render_done`, so the barrier needs no
+    /// destination stage or access flags.
     pub const PRESENT: Self = Self {
         layout: vk::ImageLayout::PRESENT_SRC_KHR,
         stage: vk::PipelineStageFlags2::NONE,
@@ -61,8 +62,8 @@ impl ImageState {
     }
 }
 
-/// Records a single-image barrier from `from` to `to` covering all mips and layers.
-/// Skipped when nothing would change (same state, read-only).
+/// Records an image barrier covering all mip levels and array layers.
+/// Skips the barrier if the state is unchanged and the previous use had no write access.
 pub(super) fn transition(
     device: &Device,
     cmd: vk::CommandBuffer,

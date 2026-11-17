@@ -1,5 +1,3 @@
-//! Interface for recording draw calls.
-
 use ash::vk;
 use bytemuck::Pod;
 
@@ -10,8 +8,8 @@ use super::pipeline::PipelineHandle;
 use super::pipelines::Pipelines;
 use super::texture::{Texture, TextureHandle, Textures};
 
-/// The color pass of the frame being recorded: the swapchain image, already cleared, with
-/// viewport and scissor covering all of it.
+/// Records draws into the cleared swapchain image.
+/// Viewport and scissor initially cover the whole image.
 pub struct Pass<'a> {
     pub(super) device: &'a Device,
     pub(super) cmd: vk::CommandBuffer,
@@ -42,8 +40,6 @@ impl Pass<'_> {
             .push(self.device, self.cmd, bytemuck::bytes_of(constants));
     }
 
-    /// Draws with the bound pipeline. The vertex shader makes its geometry from the vertex
-    /// and instance indices.
     pub fn draw(&mut self, vertices: u32, instances: u32) {
         unsafe {
             self.device
@@ -52,7 +48,6 @@ impl Pass<'_> {
         };
     }
 
-    /// Records an indexed draw with the bound pipeline.
     /// The vertex shader receives values from `indices` as its vertex index.
     /// Skips the draw if the index buffer has been unloaded.
     pub fn draw_indexed<I: Index>(&mut self, indices: BufferHandle<I>, instances: u32) {
@@ -66,11 +61,9 @@ impl Pass<'_> {
         }
     }
 
-    /// Copies `data` directly into mapped GPU memory and returns its GPU address and length.
-    /// The allocation is valid for this frame only.
-    ///
-    /// Returns `None` if the arena is full; skip draw calls that require this data.
-    /// The arena grows when its frame slot is reused.
+    /// Copies `data` into mapped GPU memory for use in this frame only.
+    /// Returns `None` if the allocation fails, in which case we must skip
+    /// the affected draw calls.
     pub fn write_transient<T: Pod>(&mut self, data: &[T]) -> Option<GpuSlice<T>> {
         self.mapped_arena.write(data)
     }
@@ -99,8 +92,9 @@ impl Pass<'_> {
         self.device
     }
 
-    /// Returns the command buffer for custom commands.
-    /// Custom commands may change the bound pipeline, viewport or scissor.
+    /// Returns the command buffer for recording custom GPU commands.
+    /// After recording custom commands, make sure to restore any pipeline,
+    /// viewport or scissor state needed by subsequent draws.
     pub fn cmd(&self) -> vk::CommandBuffer {
         self.cmd
     }

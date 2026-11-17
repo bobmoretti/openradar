@@ -1,7 +1,7 @@
-//! Background texture loading. Workers produce pixels in system memory and copy them into
-//! staging buffers: one decompresses KTX2 files, the other runs caller-supplied fill closures.
-//! The owner thread submits copies on the graphics queue and tracks completion with a timeline
-//! semaphore.
+//! Loads textures from KTX2 files or from pixels supplied by a callback.
+//! The `texture loader` thread decompresses KTX2 files. The `texture fill` thread
+//! runs the callbacks. The render thread uploads the results from staging buffers
+//! and checks a timeline semaphore for completion.
 
 use std::fs::File;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -68,7 +68,6 @@ struct Job {
     source: Source,
 }
 
-/// Origin of a job's pixels.
 enum Source {
     Ktx(PathBuf),
     Fill(Fill),
@@ -137,8 +136,9 @@ impl Textures {
         }
     }
 
-    /// Starts loading a KTX2 texture. The handle resolves after the upload completes.
-    /// If loading fails, logs the error and leaves the handle unresolved.
+    /// Reads the KTX2 header and starts loading the image in the background.
+    /// `get(handle)` returns `Some(texture)` once the upload completes.
+    /// If loading fails, we log the error and `get(handle)` keeps returning `None`.
     pub fn load(
         &mut self,
         device: &Device,
@@ -176,9 +176,9 @@ impl Textures {
         handle
     }
 
-    /// Starts creating a texture from pixels that `fill` writes on the fill thread.
-    /// The handle resolves after the upload completes.
-    /// If `fill` panics, logs the error and leaves the handle unresolved.
+    /// Calls `fill` in the background to write the pixel data.
+    /// Both dimensions in `desc` must be greater than zero.
+    /// If `fill` panics, we log the error and `get(handle)` keeps returning `None`.
     pub fn create(
         &mut self,
         device: &Device,
@@ -249,7 +249,8 @@ impl Textures {
         }
     }
 
-    /// Textures that became resident since the last call, as slot and image view.
+    /// Returns the slot and image view for each texture that became ready since
+    /// the last call. Use these to update the bindless descriptor set before drawing.
     pub fn take_ready(&mut self) -> Vec<(u32, vk::ImageView)> {
         std::mem::take(&mut self.ready)
             .into_iter()
@@ -260,8 +261,9 @@ impl Textures {
             .collect()
     }
 
-    /// Submits uploads for textures the worker has finished decoding and makes finished uploads
-    /// available. Call once per tick, whether or not a frame is rendered.
+    /// Submits uploads for texture data prepared by the workers.
+    /// Checks the upload timeline so `get()` can return textures once they're ready.
+    /// Call once per tick, even if we skip rendering.
     pub fn update(&mut self, device: &Device, allocator: &mut Allocator) {
         while let Ok(Done { job, result }) = self.done.try_recv() {
             if !self.is_current(job.handle) {
@@ -306,7 +308,8 @@ impl Textures {
         }
     }
 
-    /// Stops the worker and destroys every texture and upload resource.
+    /// Waits for both workers to finish their queued jobs, then frees the textures
+    /// and upload resources.
     ///
     /// # Safety
     /// The GPU must be idle.

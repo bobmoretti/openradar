@@ -10,7 +10,6 @@ use winit::window::Window;
 use super::Controller;
 use crate::config::{self, Action, KeyChord};
 
-/// Keyboard and mouse bindings.
 pub struct Bindings {
     keys: Vec<(KeyChord, Action)>,
     pan_buttons: Vec<MouseButton>,
@@ -46,8 +45,8 @@ impl Bindings {
             .map(|&(_, action)| action)
     }
 
-    /// Returns all actions bound to `key`, regardless of modifiers.
-    /// Releasing a key must end held actions even if the modifiers have changed.
+    /// Ignore modifiers on release. If Shift+W starts a pan and the user lets go of
+    /// Shift first, releasing W still needs to stop the pan.
     fn released(&self, key: KeyCode) -> impl Iterator<Item = Action> + '_ {
         self.keys
             .iter()
@@ -55,7 +54,8 @@ impl Bindings {
             .map(|&(_, action)| action)
     }
 
-    /// Returns the bit mask for `button`, or `None` if it is not a pan button.
+    /// Give each mouse button used to drag the map its own bit. If two are held,
+    /// the drag ends when the user releases the last one.
     fn pan_bit(&self, button: MouseButton) -> Option<u8> {
         let index = self.pan_buttons.iter().position(|&b| b == button)?;
         Some(1 << index)
@@ -82,7 +82,8 @@ impl Held {
         self.zoom_in as i8 as f64 - self.zoom_out as i8 as f64
     }
 
-    /// Returns the held-state flag, or `None` for an action triggered once per press.
+    /// Moving or zooming the map continues while the key is down. Actions like
+    /// toggling the map happen once per press, so they have no flag to update.
     fn flag(&mut self, action: Action) -> Option<&mut bool> {
         match action {
             Action::PanLeft => Some(&mut self.left),
@@ -99,9 +100,10 @@ impl Held {
 pub struct Input {
     epoch: Instant,
     scale_factor: f64,
-    /// Last non-empty inner size and its screen position. The position is `None` where the
-    /// platform doesn't report one (Wayland); resizes then keep the top-left fixed instead.
+    /// Size of the window's drawing area in pixels. Ignore resizes to zero width or height.
     size: DVec2,
+    /// Screen position of the drawing area's top-left corner, when available.
+    /// Without it, dragging an edge leaves the same map point in that corner.
     position: Option<DVec2>,
     /// The next resize comes from a display scale change, not from dragging an edge.
     rescaled: bool,

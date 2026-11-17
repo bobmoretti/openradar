@@ -16,10 +16,9 @@ pub enum PresentMode {
     Immediate,
 }
 
-/// Stage at which the frame's submit waits on the image-acquired semaphore. The first
-/// barrier on a freshly acquired image must use this as its source stage so it chains
-/// onto the semaphore wait; otherwise the layout transition can run before the
-/// presentation engine has released the image.
+/// The render submission waits on `image_acq_sem` at this stage.
+/// Use this as the source stage for the first image barrier so the layout
+/// transition waits until the image is available.
 pub(super) const ACQUIRE_WAIT_STAGE: vk::PipelineStageFlags2 =
     vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT;
 
@@ -44,8 +43,8 @@ pub(super) struct Swapchain {
     render_done: Vec<vk::Semaphore>,
 }
 
-/// An acquired swapchain image, valid for one frame.
-/// Tracks the current layout for subsequent transitions.
+/// An acquired swapchain image and the presentation wait semaphore.
+/// Tracks image state as rendering commands are recorded.
 pub(super) struct SwapchainImage {
     pub index: u32,
     pub image: vk::Image,
@@ -91,8 +90,8 @@ impl Swapchain {
         )
     }
 
-    /// Rebuilds the swapchain (e.g. after a resize or OUT_OF_DATE), handing the old one
-    /// to the driver via `old_swapchain` and then destroying it.
+    /// Waits for all submitted GPU work to complete, then creates a replacement swapchain.
+    /// Passes the old swapchain to Vulkan during creation and destroys it afterward.
     pub fn recreate(
         &mut self,
         device: &Device,
@@ -257,6 +256,12 @@ impl Swapchain {
         }
     }
 
+    /// Acquires a swapchain image. Pass `signal` as a wait semaphore in the
+    /// render submission so the GPU waits until the image is ready for use.
+    /// Returns `Ok(None)` if the swapchain is out of date.
+    ///
+    /// `signal` must be a valid binary semaphore from the swapchain's device.
+    /// It must be unsignaled with no pending signal or wait operations.
     pub fn acquire(&self, signal: vk::Semaphore) -> Result<Option<SwapchainImage>, vk::Result> {
         let result = unsafe {
             self.loader

@@ -1,6 +1,5 @@
-//! Single texture descriptor layout shared by every pipeline. A sampler and array of sampled
-//! images. Shaders reference them using a slot offset. Draws commands pass in texture indices
-//! to reference individual texture resources.
+//! Single texture descriptor layout shared by various pipelines: a sampler and a texture array.
+//! Shaders can reference a texture by indexing into the array.
 
 use ash::vk;
 
@@ -105,10 +104,13 @@ impl Bindless {
         }
     }
 
-    /// Places an ImageView into texture slot #`index`, updating what will be
-    /// drawn if a shader samples from `texture[index]`. Updating a slot used by
-    /// an unretired frame (frame in flight) invokes undefined behavior.
-    pub fn write_texture(&self, device: &Device, index: u32, view: vk::ImageView) {
+    /// Writes `view` into the texture descriptor at `index`.
+    ///
+    /// # Safety
+    /// `device` must own the descriptor set and `view`. The view must support sampling
+    /// and stay alive while draws use it. The image must be in `READ_ONLY_OPTIMAL` when sampled.
+    /// No in-flight draw may use the slot, and no other thread may update it concurrently.
+    pub unsafe fn write_texture(&self, device: &Device, index: u32, view: vk::ImageView) {
         assert!(
             index < MAX_TEXTURES,
             "Texture slot {index} is out of range."

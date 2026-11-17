@@ -106,8 +106,8 @@ impl Camera {
         self.viewport = viewport;
     }
 
-    /// The zoom at which `rect` fits the viewport with `margin` (a fraction of the viewport)
-    /// left around it.
+    /// Returns the log zoom that fits `rect` within the viewport. Margin given
+    /// in fraction of the viewport.
     pub fn fit_log_zoom(&self, rect: Rect, margin: f64) -> f64 {
         let fit = self.viewport * (1.0 - margin) / rect.size();
         fit.x.min(fit.y).ln()

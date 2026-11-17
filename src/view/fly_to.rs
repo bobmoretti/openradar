@@ -19,7 +19,7 @@ pub struct FlyTo {
     from: View,
     to: View,
     rho: f64,
-    /// Length of the path, in units of the starting view width.
+    /// Length of the virtual camera path in the zoom and pan model.
     length: f64,
     r0: f64,
     distance: f64,
@@ -59,8 +59,8 @@ impl FlyTo {
         }
     }
 
-    /// Advances by `dt` seconds and returns the view to show, plus whether the flight has
-    /// arrived.
+    /// Step forward by `dt` seconds. The returned flag is `true` once the
+    /// pan/zoom is complete.
     pub fn advance(&mut self, dt: f64) -> (View, bool) {
         self.elapsed = (self.elapsed + dt).min(self.duration);
         if self.elapsed >= self.duration {
@@ -123,10 +123,7 @@ mod tests {
     #[test]
     fn ends_exactly_on_target() {
         let to = view(900_000.0, 100_000.0, 2_000.0);
-        let views = fly(
-            fly_to(view(100_000.0, 800_000.0, 50_000.0), to),
-            1.0 / 60.0,
-        );
+        let views = fly(fly_to(view(100_000.0, 800_000.0, 50_000.0), to), 1.0 / 60.0);
         assert_eq!(*views.last().unwrap(), to);
     }
 

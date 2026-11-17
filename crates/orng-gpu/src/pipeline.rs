@@ -1,10 +1,11 @@
-//! Graphics pipeline creation with shared renderer defaults.
+//! Graphics pipelines with shared renderer defaults:
+//! - Render into a swapchain image.
+//! - Set viewport and scissor dynamically.
+//! - Bind textures and the sampler through descriptor set 0.
+//! - Pass draw parameters through one push-constant block shared by both shader stages.
+//! - Read geometry by vertex index or buffer address, without vertex input bindings.
 //!
-//! Every pipeline draws into the swapchain image with dynamic viewport and scissor, takes
-//! the bindless set as set 0, and gets its per-draw parameters from one push-constant block
-//! visible to both stages. Geometry comes from the vertex index alone, or from buffers the
-//! shader reads by address, so there is no vertex input state. Its shader is one Slang file
-//! with `vertexMain` and `fragmentMain`.
+//! Each pipeline uses a Slang file with `vertexMain` and `fragmentMain` entry points.
 
 use std::ffi::CStr;
 use std::io::Cursor;
@@ -19,8 +20,8 @@ const STAGES: vk::ShaderStageFlags = vk::ShaderStageFlags::from_raw(
     vk::ShaderStageFlags::VERTEX.as_raw() | vk::ShaderStageFlags::FRAGMENT.as_raw(),
 );
 
-/// The SPIR-V that the calling crate's build script compiled from `shaders/<name>.slang` with
-/// `orng_gpu_build::compile_shaders`.
+/// Includes SPIR-V compiled by `orng_gpu_build::compile_shaders`.
+/// `shader!("map")` includes `map.spv` from the calling crate's build output.
 #[macro_export]
 macro_rules! shader {
     ($name:literal) => {
@@ -76,8 +77,8 @@ pub struct PipelineDesc {
     pub blend: Blend,
 }
 
-/// Refers to a pipeline made by `VulkanCore::create_pipeline` whose shader takes a `P` as its
-/// push constants.
+/// Handle returned by `VulkanCore::create_pipeline`.
+/// `P` is the push-constant type required by `Pass::bind` and `Pass::push`.
 pub struct PipelineHandle<P> {
     pub(super) index: u32,
     pub(super) constants: PhantomData<fn(&P)>,
@@ -99,7 +100,6 @@ pub(super) struct Pipeline {
 }
 
 impl Pipeline {
-    /// Builds the pipeline to draw into color attachments of `format`.
     pub fn new(
         device: &Device,
         bindless: &Bindless,
@@ -185,7 +185,8 @@ impl Pipeline {
         }
     }
 
-    /// Binds this pipeline and sets its push constants for subsequent draw calls.
+    /// Binds this pipeline, the shared texture descriptor set, and push constants
+    /// for subsequent draw calls.
     pub fn bind(
         &self,
         device: &Device,
@@ -208,7 +209,8 @@ impl Pipeline {
         self.push(device, cmd, constants);
     }
 
-    /// Changes the parameters for the draw calls that follow, while this pipeline is bound.
+    /// Updates push constants for subsequent draw calls.
+    /// `constants` must contain exactly `push_size` bytes.
     pub fn push(&self, device: &Device, cmd: vk::CommandBuffer, constants: &[u8]) {
         debug_assert_eq!(constants.len(), self.push_size as usize);
         if self.push_size > 0 {

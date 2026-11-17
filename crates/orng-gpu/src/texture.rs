@@ -68,8 +68,8 @@ pub struct TextureDesc<'a> {
     pub format: PixelFormat,
 }
 
-/// Refers to a texture being loaded or already loaded. Stale handles (after unload) resolve to
-/// nothing.
+/// Pass this handle to `VulkanCore::texture` to check if the texture is ready.
+/// Unloading the texture invalidates the handle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TextureHandle {
     index: u32,

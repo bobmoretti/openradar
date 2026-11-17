@@ -72,7 +72,8 @@ impl Markers {
         };
 
         let origin = camera.screen_to_world(DVec2::ZERO);
-        // North is up on screen and down in NDC.
+        // The top of the viewport is at NDC Y = -1, so negate the Y scale to
+        // keep north up.
         let to_ndc = DVec2::new(2.0, -2.0) * camera.scale() / camera.viewport();
         let size = 2.0 * HALF_SIZE_PX / camera.viewport();
         let constants = PushConstants {

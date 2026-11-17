@@ -1,4 +1,5 @@
-//! Every pipeline the renderer has, rebuilt and destroyed together.
+//! Stores pipelines and the descriptions needed to rebuild them when
+//! the swapchain format changes. Existing handles remain valid after rebuilding.
 
 use std::marker::PhantomData;
 

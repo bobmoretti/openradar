@@ -11,8 +11,6 @@ use super::TextureError;
 pub const FORMAT: vk::Format = vk::Format::BC7_SRGB_BLOCK;
 const BLOCK_BYTES: u64 = 16;
 
-/// Location of mip level within the file and its destination within the staging
-/// buffer
 #[derive(Debug, Clone)]
 pub struct Layout {
     pub extent: vk::Extent2D,
@@ -31,6 +29,8 @@ pub struct Level {
 }
 
 /// Reads the header and level index from the start of a KTX2 file.
+/// Calculates the offset of each mip level into the staging buffer, and the total
+/// number of bytes required for the staging buffer.
 pub fn read_layout(r: &mut impl Read) -> Result<Layout, TextureError> {
     let mut bytes = [0u8; Header::LENGTH];
     r.read_exact(&mut bytes)?;
@@ -102,7 +102,11 @@ pub fn read_layout(r: &mut impl Read) -> Result<Layout, TextureError> {
     })
 }
 
-/// Inflates every level of `file` into `dst` at the offsets given by `layout`.
+/// Decompresses each mip level into `dst` at the destination offset specified
+/// by `layout`. Leaves the BC7 blocks intact.
+///
+/// Pass the complete KTX2 file and the layout returned by `read_layout()` for
+/// that file. `dst` must be at least `layout.staging_size` bytes long.
 pub fn inflate_into(
     decompressor: &mut zstd::bulk::Decompressor,
     file: &[u8],

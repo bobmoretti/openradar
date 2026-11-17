@@ -440,7 +440,12 @@ impl VulkanCore {
     fn prepare_next(&mut self) -> Result<[Instant; 2], vk::Result> {
         self.textures.update(&self.device, &mut self.allocator);
         for (slot, image_view) in self.textures.take_ready() {
-            self.bindless.write_texture(&self.device, slot, image_view);
+            // SAFETY: Synchronize CPU-side texture updates by updating
+            // descriptors on only the render thread. Separately the texture
+            // manager supplies image views from completed GPU uploads, and does
+            // the bookkeeping to ensure that no slots are overwritten until all
+            // GPU commands that could reference said image view are retired.
+            unsafe { self.bindless.write_texture(&self.device, slot, image_view) };
         }
 
         // A zero-sized swapchain is invalid; hold nothing until the window is restored.

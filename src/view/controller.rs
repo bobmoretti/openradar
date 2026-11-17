@@ -88,8 +88,6 @@ impl Controller {
         self.camera.screen_quad(self.theater)
     }
 
-    /// Switches theaters. A theater of a different size is fitted to the window; the same one
-    /// keeps the current view.
     pub fn set_theater(&mut self, theater: Rect) {
         if theater == self.theater {
             return;
@@ -283,11 +281,14 @@ impl Controller {
         }
 
         if self.key_zoom != 0.0 {
-            self.set_target(self.target_log_zoom + self.key_zoom * self.cfg.key_zoom_rate.ln() * dt);
+            self.set_target(
+                self.target_log_zoom + self.key_zoom * self.cfg.key_zoom_rate.ln() * dt,
+            );
         }
         let current = self.camera.log_zoom();
         if current != self.target_log_zoom {
-            let mut next = current + (self.target_log_zoom - current) * smoothing(dt, self.cfg.zoom_tau);
+            let mut next =
+                current + (self.target_log_zoom - current) * smoothing(dt, self.cfg.zoom_tau);
             if (self.target_log_zoom - next).abs() < 1e-4 {
                 next = self.target_log_zoom;
             }
@@ -310,7 +311,8 @@ impl Controller {
 
         let speed = self.cfg.key_pan_speed * self.camera.viewport().min_element();
         let wanted = self.key_pan * speed;
-        self.key_pan_velocity += (wanted - self.key_pan_velocity) * smoothing(dt, self.cfg.key_pan_tau);
+        self.key_pan_velocity +=
+            (wanted - self.key_pan_velocity) * smoothing(dt, self.cfg.key_pan_tau);
         if wanted == DVec2::ZERO && self.key_pan_velocity.length() < 1.0 {
             self.key_pan_velocity = DVec2::ZERO;
         }
@@ -325,8 +327,8 @@ impl Controller {
         self.camera.zoom_about(cursor, self.target_log_zoom);
     }
 
-    /// Sets the zoom target, held between the furthest and closest zoom. A view that is already
-    /// beyond a limit (say the window grew) is never pulled back by zooming the other way.
+    /// Clamps the requested zoom. If the current zoom is already outside a
+    /// limit, use the current zoom as that limit so the view doesn't jump.
     fn set_target(&mut self, log_zoom: f64) {
         let current = self.camera.log_zoom();
         let min = self

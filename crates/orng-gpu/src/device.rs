@@ -123,15 +123,15 @@ impl Device {
     /// Destroys the logical device.
     ///
     /// # Safety
-    /// Every object created from this device (allocator, swapchain, buffers, ...) must
-    /// already be destroyed, and the GPU must be idle.
+    /// Every object created from this device (allocator, swapchain, buffers,
+    /// ...) must already be destroyed, and the GPU must be idle.
     pub(super) unsafe fn destroy(&mut self) {
         unsafe { self.raw.destroy_device(None) };
     }
 }
 
-/// Whether buffers can live in video memory and still be written directly by the CPU. Without
-/// Resizable BAR only a small window of video memory is mappable, as a heap of its own.
+/// Checks for host-visible, host-coherent memory in the largest device-local
+/// heap. The renderer needs this to write buffers directly into GPU memory.
 fn video_memory_is_mappable(instance: &ash::Instance, gpu: vk::PhysicalDevice) -> bool {
     let memory = unsafe { instance.get_physical_device_memory_properties(gpu) };
     let video_heap = memory

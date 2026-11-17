@@ -120,7 +120,10 @@ impl Renderer {
             core,
             ..
         } = self;
-        // Apply GUI texture changes even when the frame is not rendered.
+
+        // Apply egui's texture changes before calling core.render_frame(). It
+        // may return without drawing if no swapchain image is available
+        // (minimized etc.)
         if let Some(frame) = &mut view.gui {
             gui.update_textures(core.device(), &mut frame.textures);
         }
@@ -144,7 +147,7 @@ impl Renderer {
 
 impl Drop for Renderer {
     fn drop(&mut self) {
-        // The GUI renderer frees what frames in flight may still be drawing with.
+        // Wait for pending GUI draws to finish before dropping any resources they use
         self.core.wait_idle();
     }
 }

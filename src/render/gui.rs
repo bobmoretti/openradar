@@ -19,7 +19,8 @@ pub(super) struct GuiRenderer {
     upload_pool: vk::CommandPool,
     /// The color attachment format the renderer's pipeline is built for.
     format: vk::Format,
-    /// Textures pending deletion after their final frame.
+    /// Textures egui asked us to free after drawing the current frame.
+    /// Freed on the next `update_textures()` call, after waiting for the GPU.
     retired: Vec<egui::TextureId>,
 }
 
@@ -80,9 +81,10 @@ impl GuiRenderer {
 
     /// Records GUI draw calls after the underlying scene.
     /// Leaves the GUI viewport and scissor active.
+    ///
+    ///  If the target format changed, any draws using the old GUI pipeline
+    /// must have finished before this call.
     pub fn draw(&mut self, pass: &mut Pass, frame: &GuiFrame) {
-        // Swapchain recreation may change the format. It waits for the GPU, and no work
-        // has been submitted since, so the old pipeline can be destroyed.
         if self.format != pass.format() {
             self.renderer
                 .set_render_mode(render_mode(pass.format()))
