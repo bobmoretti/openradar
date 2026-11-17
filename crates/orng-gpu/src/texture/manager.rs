@@ -14,7 +14,6 @@ use ash::vk;
 use gpu_allocator::MemoryLocation;
 use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, AllocationScheme, Allocator};
 
-use super::super::FRAMES_IN_FLIGHT;
 use super::super::device::Device;
 use super::super::image::{self, ImageState};
 use super::ktx::{self, Layout, Level};
@@ -39,8 +38,8 @@ pub(in super::super) struct Textures {
     uploads: Vec<Upload>,
     /// Slots that became ready since the last `take_ready`.
     ready: Vec<u32>,
-    /// Unloaded textures and the frame number at which they were unloaded.
-    retired: Vec<(Texture, u32)>,
+    /// Unloaded textures paired with the last render submission that could use them.
+    retired: Vec<(Texture, u64)>,
 }
 
 struct Slot {
@@ -236,17 +235,16 @@ impl Textures {
         }
     }
 
-    /// Releases a texture. `frame` is the number of the next frame to be submitted; the GPU
-    /// resources are destroyed once every earlier frame has finished. A resident texture's slot
-    /// is only reused after that, so its descriptor is never rewritten while a frame reads it.
-    pub fn unload(&mut self, handle: TextureHandle, frame: u32) {
+    /// Invalidates `handle` immediately. If the texture was ready, keep its image
+    /// and descriptor slot until the `last_submitted` render submission has finished.
+    pub fn unload(&mut self, handle: TextureHandle, last_submitted: u64) {
         if !self.is_current(handle) {
             return;
         }
         let slot = &mut self.slots[handle.index as usize];
         slot.generation = slot.generation.wrapping_add(1);
         match std::mem::replace(&mut slot.state, State::Free) {
-            State::Ready(texture) => self.retired.push((texture, frame)),
+            State::Ready(texture) => self.retired.push((texture, last_submitted)),
             _ => self.free_slots.push(handle.index),
         }
     }
@@ -293,12 +291,12 @@ impl Textures {
         }
     }
 
-    /// Destroys unloaded textures that no frame can still be using. `completed_frame` is a frame
-    /// number whose fence has been waited on.
-    pub fn retire(&mut self, device: &Device, allocator: &mut Allocator, completed_frame: u32) {
+    /// Frees retired images and descriptor slots through `completed_through`.
+    pub fn retire(&mut self, device: &Device, allocator: &mut Allocator, completed_through: u64) {
         let mut i = 0;
         while i < self.retired.len() {
-            if completed_frame.wrapping_sub(self.retired[i].1) >= FRAMES_IN_FLIGHT as u32 {
+            let (_, free_after) = &self.retired[i];
+            if *free_after <= completed_through {
                 let (texture, _) = self.retired.swap_remove(i);
                 self.free_slots.push(texture.slot);
                 unsafe { texture.destroy(device, allocator) };

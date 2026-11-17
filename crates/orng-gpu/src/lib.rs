@@ -55,6 +55,32 @@ struct Prepared {
     image: SwapchainImage,
 }
 
+#[derive(Default)]
+struct RenderSubmissions {
+    last_submitted: u64,
+    completed_through: u64,
+    pending: [Option<u64>; FRAMES_IN_FLIGHT],
+}
+
+impl RenderSubmissions {
+    fn next_slot(&self) -> usize {
+        (self.last_submitted % FRAMES_IN_FLIGHT as u64) as usize
+    }
+
+    fn record_submit(&mut self, slot: usize) {
+        debug_assert!(self.pending[slot].is_none());
+        self.last_submitted += 1;
+        self.pending[slot] = Some(self.last_submitted);
+    }
+
+    fn record_wait(&mut self, slot: usize) {
+        if let Some(submission) = self.pending[slot].take() {
+            // The fence also covers earlier submissions on the same graphics queue.
+            self.completed_through = self.completed_through.max(submission);
+        }
+    }
+}
+
 pub struct VulkanCore {
     instance: Instance,
     surface_loader: khr::surface::Instance,
@@ -64,7 +90,7 @@ pub struct VulkanCore {
     allocator: ManuallyDrop<Allocator>,
     swapchain: Swapchain,
     frames: [Frame; FRAMES_IN_FLIGHT],
-    frame_count: u32,
+    submissions: RenderSubmissions,
     /// Prepared ahead of time to avoid waiting for a frame slot or image
     /// between input processing and rendering.
     next: Option<Prepared>,
@@ -152,7 +178,7 @@ impl VulkanCore {
             allocator: ManuallyDrop::new(allocator),
             swapchain,
             frames,
-            frame_count: 0,
+            submissions: RenderSubmissions::default(),
             next: None,
             textures,
             buffers: Buffers::new(),
@@ -265,7 +291,8 @@ impl VulkanCore {
     }
 
     pub fn unload_texture(&mut self, handle: TextureHandle) {
-        self.textures.unload(handle, self.frame_count);
+        self.textures
+            .unload(handle, self.submissions.last_submitted);
     }
 
     /// Creates an immutable GPU buffer from `data`, ready for use immediately.
@@ -282,7 +309,7 @@ impl VulkanCore {
     }
 
     pub fn unload_buffer<T>(&mut self, handle: BufferHandle<T>) {
-        self.buffers.unload(handle, self.frame_count);
+        self.buffers.unload(handle, self.submissions.last_submitted);
     }
 
     /// Steps to render a frame:
@@ -392,11 +419,11 @@ impl VulkanCore {
         img.transition(&self.device, cmd, ImageState::PRESENT);
 
         frame.submit(&self.device, img.render_done);
+        self.submissions.record_submit(slot);
         let t_sub = Instant::now();
         if self.swapchain.present(self.device.queue, img)? {
             self.swapchain_dirty = true;
         }
-        self.frame_count = self.frame_count.wrapping_add(1);
         let t_pres = Instant::now();
         let [t_wait, t_acq] = self.prepare_next()?;
         self.timings.record(
@@ -422,12 +449,14 @@ impl VulkanCore {
             return Ok([now, now]);
         }
 
-        let slot = self.frame_count as usize % FRAMES_IN_FLIGHT;
+        let slot = self.submissions.next_slot();
         self.frames[slot].wait(&self.device)?;
+        self.submissions.record_wait(slot);
+        let completed_through = self.submissions.completed_through;
         self.textures
-            .retire(&self.device, &mut self.allocator, self.frame_count);
+            .retire(&self.device, &mut self.allocator, completed_through);
         self.buffers
-            .retire(&self.device, &mut self.allocator, self.frame_count);
+            .retire(&self.device, &mut self.allocator, completed_through);
         let t_wait = Instant::now();
         let acquired = self.swapchain.acquire(self.frames[slot].image_acq_sem)?;
         // If acquisition fails, leave `next` empty so render_frame skips recording
@@ -464,5 +493,42 @@ impl Drop for VulkanCore {
             self.surface_loader.destroy_surface(self.surface, None);
             self.instance.destroy();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RenderSubmissions;
+
+    #[test]
+    fn retirement_follows_the_submission_on_the_waited_slot() {
+        let mut submissions = RenderSubmissions::default();
+        let first = submissions.next_slot();
+        submissions.record_wait(first);
+        assert_eq!(submissions.completed_through, 0);
+        submissions.record_submit(first);
+
+        let second = submissions.next_slot();
+        assert_ne!(first, second);
+        submissions.record_wait(second);
+        assert_eq!(submissions.completed_through, 0);
+        submissions.record_submit(second);
+        let free_after = submissions.last_submitted;
+
+        assert_eq!(submissions.next_slot(), first);
+        submissions.record_wait(first);
+        assert_eq!(submissions.completed_through, 1);
+        assert!(submissions.completed_through < free_after);
+
+        // Acquisition can fail after the wait. Retrying keeps the same slot and submission number.
+        submissions.record_wait(first);
+        assert_eq!(submissions.next_slot(), first);
+        assert_eq!(submissions.last_submitted, free_after);
+        assert_eq!(submissions.completed_through, 1);
+
+        submissions.record_submit(first);
+        assert_eq!(submissions.next_slot(), second);
+        submissions.record_wait(second);
+        assert_eq!(submissions.completed_through, free_after);
     }
 }

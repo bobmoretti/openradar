@@ -8,7 +8,6 @@ use bytemuck::{Pod, Zeroable};
 use gpu_allocator::MemoryLocation;
 use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, AllocationScheme, Allocator};
 
-use super::FRAMES_IN_FLIGHT;
 use super::device::Device;
 
 const ALIGNMENT: u64 = 16;
@@ -177,8 +176,8 @@ impl MappedBuffer {
 pub(super) struct Buffers {
     slots: Vec<Slot>,
     free_slots: Vec<u32>,
-    /// Unloaded buffers and the frame number at which they were unloaded.
-    retired: Vec<(MappedBuffer, u32)>,
+    /// Unloaded buffers paired with the last render submission that could use them.
+    retired: Vec<(MappedBuffer, u64)>,
 }
 
 struct Slot {
@@ -241,26 +240,25 @@ impl Buffers {
         }
     }
 
-    /// Invalidates the handle now and defers freeing its memory.
-    /// `frame` is the number of the next frame to be submitted.
-    pub fn unload<T>(&mut self, handle: BufferHandle<T>, frame: u32) {
+    /// Invalidates the handle now and keeps the buffer until `last_submitted` has finished.
+    pub fn unload<T>(&mut self, handle: BufferHandle<T>, last_submitted: u64) {
         if self.resolve(handle).is_none() {
             return;
         }
         let slot = &mut self.slots[handle.index as usize];
         slot.generation = slot.generation.wrapping_add(1);
         if let Some((mapped, _)) = slot.buffer.take() {
-            self.retired.push((mapped, frame));
+            self.retired.push((mapped, last_submitted));
         }
         self.free_slots.push(handle.index);
     }
 
-    /// Frees retired buffers after the frames that could reference them have finished.
-    /// `completed_frame` is the frame counter for the slot whose fence was waited on.
-    pub fn retire(&mut self, device: &Device, allocator: &mut Allocator, completed_frame: u32) {
+    /// Frees retired buffers whose last possible use is at or before `completed_through`.
+    pub fn retire(&mut self, device: &Device, allocator: &mut Allocator, completed_through: u64) {
         let mut i = 0;
         while i < self.retired.len() {
-            if completed_frame.wrapping_sub(self.retired[i].1) >= FRAMES_IN_FLIGHT as u32 {
+            let (_, free_after) = &self.retired[i];
+            if *free_after <= completed_through {
                 let (mapped, _) = self.retired.swap_remove(i);
                 unsafe { mapped.destroy(device, allocator) };
             } else {
@@ -272,8 +270,12 @@ impl Buffers {
     /// # Safety
     /// The GPU must be idle.
     pub unsafe fn destroy(&mut self, device: &Device, allocator: &mut Allocator) {
-        let live = self.slots.drain(..).filter_map(|slot| slot.buffer);
-        for (mapped, _) in live.chain(self.retired.drain(..)) {
+        let live = self
+            .slots
+            .drain(..)
+            .filter_map(|slot| slot.buffer.map(|(mapped, _)| mapped));
+        let retired = self.retired.drain(..).map(|(mapped, _)| mapped);
+        for mapped in live.chain(retired) {
             unsafe { mapped.destroy(device, allocator) };
         }
         self.free_slots.clear();
