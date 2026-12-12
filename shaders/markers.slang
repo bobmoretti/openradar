@@ -3,7 +3,7 @@
 import orng_gpu;
 
 struct Markers {
-    GpuSlice<float2> positions; // one per entity: world space, meters
+    GpuSlice<float2> positions; // world space, meters
     GpuSlice<float2> shape;     // the diamond's corners, in units of its half-size
     float4 color;
     float2 origin;              // world point at the top-left corner of the screen

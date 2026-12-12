@@ -446,7 +446,7 @@ impl Text {
             self.pills.push(PillInstance {
                 rect: [left - pad_x, top, pen + pad_x, bottom],
                 color: u32::from_le_bytes(background),
-                radius: (bottom - top) / 2.0,
+                radius: (bottom - top) / 4.0,
                 padding: [0.0; 2],
             });
         }
