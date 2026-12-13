@@ -111,95 +111,22 @@ impl Labels {
     ) {
         let viewport = camera.viewport();
 
-        // 1. World-anchored bullseye range-ring and radial-bearing labels.
-        // Anchoring labels at fixed world intersections (never viewport-relative fallbacks) keeps
-        // them completely rigid during panning and glides them smoothly across screen edges.
-        if let Some(grid) = bullseye_grid {
-            let margin_x = 48.0 * scale_factor;
-            let margin_y = 28.0 * scale_factor;
-            let visible_on_screen = |s: DVec2| {
-                s.x > -margin_x
-                    && s.x < viewport.x + margin_x
-                    && s.y > -margin_y
-                    && s.y < viewport.y + margin_y
-            };
+        // 1. Single collinear line of bullseye range-ring labels along the best visible ray.
+        if let Some(grid) = bullseye_grid
+            && let Some((dir, t_enter, t_exit)) = grid.label_ray(camera, layers, scale_factor)
+        {
             let ring_style = Style {
                 color: [0xe0, 0xea, 0xf6, 0xd8],
                 background: Some([0x0c, 0x10, 0x16, 0x98]),
             };
-            let spoke_style = Style {
-                color: [0x9e, 0xc4, 0xe8, 0xc8],
-                background: Some([0x0c, 0x10, 0x16, 0x88]),
-            };
-
-            let logical_scale = camera.scale() / scale_factor.max(1e-3);
             for ring in &grid.rings {
-                if !ring.is_major {
+                if !ring.is_major || ring.radius_m < t_enter || ring.radius_m > t_exit {
                     continue;
                 }
-                let ring_px = ring.radius_m * logical_scale;
                 let label = format!("{:.0}", ring.radius_nm);
-
-                // Pick a fixed angular spacing around this ring so adjacent labels stay ~300+ px
-                // apart along the arc: North-only when small, cardinals at mid radius, and 30°
-                // (or 10°) spoke intersections when zoomed into large off-center rings.
-                let angle_step_deg: u32 = if ring_px < 110.0 {
-                    360
-                } else if !layers.bullseye_spokes || ring_px < 460.0 {
-                    90
-                } else if ring_px < 1400.0 {
-                    30
-                } else {
-                    10
-                };
-
-                let mut deg = 0u32;
-                while deg < 360 {
-                    let (s, c) = (deg as f64 + grid.mag_var_deg).to_radians().sin_cos();
-                    let screen =
-                        camera.world_to_screen(grid.center + DVec2::new(s, c) * ring.radius_m);
-                    if visible_on_screen(screen) {
-                        self.text.add_centered(
-                            &label,
-                            [screen.x as f32, screen.y as f32],
-                            &ring_style,
-                        );
-                    }
-                    deg += angle_step_deg;
-                }
-            }
-
-            // World-anchored 30° radial bearing tags placed cleanly halfway between major rings
-            // (every other band: 1.5, 3.5, 5.5, ... major steps) so they never collide with ring
-            // range labels and stay visible when zoomed in or when bullseye is offscreen.
-            if layers.bullseye_spokes && grid.major_step_m > 0.0 {
-                let mut band = 1u32;
-                loop {
-                    let r_m = (band as f64 + 0.5) * grid.major_step_m;
-                    if r_m > grid.grid_outer_m {
-                        break;
-                    }
-                    if r_m * logical_scale >= 120.0 {
-                        for spoke in &grid.spokes {
-                            if !spoke.mag_deg.is_multiple_of(30) {
-                                continue;
-                            }
-                            if r_m < spoke.inner_m {
-                                continue;
-                            }
-                            let screen = camera.world_to_screen(grid.center + spoke.dir * r_m);
-                            if visible_on_screen(screen) {
-                                let tag = format!("{:03}\u{00b0}", spoke.mag_deg);
-                                self.text.add_centered(
-                                    &tag,
-                                    [screen.x as f32, screen.y as f32],
-                                    &spoke_style,
-                                );
-                            }
-                        }
-                    }
-                    band += 2;
-                }
+                let screen = camera.world_to_screen(grid.center + dir * ring.radius_m);
+                self.text
+                    .add_centered(&label, [screen.x as f32, screen.y as f32], &ring_style);
             }
         }
 

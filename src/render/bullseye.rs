@@ -28,8 +28,6 @@ pub(super) struct RingSpec {
 /// One magnetic radial spoke radiating outward from bullseye.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct SpokeSpec {
-    /// Magnetic bearing in degrees `[0, 360)`.
-    pub mag_deg: u32,
     /// Unit direction vector in world space `(east, north)`.
     pub dir: DVec2,
     pub inner_m: f64,
@@ -42,8 +40,6 @@ pub(super) struct SpokeSpec {
 pub(super) struct BullseyeGrid {
     pub center: DVec2,
     pub mag_var_deg: f64,
-    pub major_step_m: f64,
-    pub grid_outer_m: f64,
     pub rings: Vec<RingSpec>,
     pub spokes: Vec<SpokeSpec>,
 }
@@ -180,7 +176,6 @@ impl BullseyeGrid {
                 let true_rad = (mag_deg as f64 + mag_var_deg).to_radians();
                 let (s, c) = true_rad.sin_cos();
                 spokes.push(SpokeSpec {
-                    mag_deg,
                     dir: DVec2::new(s, c),
                     inner_m,
                     outer_m: grid_outer_m,
@@ -194,11 +189,92 @@ impl BullseyeGrid {
         Self {
             center,
             mag_var_deg,
-            major_step_m,
-            grid_outer_m,
             rings,
             spokes,
         }
+    }
+
+    /// Picks a single collinear ray from bullseye through the visible viewport that maximizes
+    /// the number of visible major rings along one straight line (preferring cardinal/30° spokes
+    /// when they cover just as many rings). Returns `(unit_dir, t_enter_m, t_exit_m)` in world
+    /// meters, or `None` if no major rings intersect the inset viewport.
+    pub fn label_ray(
+        &self,
+        camera: &Camera,
+        layers: &Layers,
+        scale_factor: f64,
+    ) -> Option<(DVec2, f64, f64)> {
+        let viewport = camera.viewport();
+        let pad_x = (44.0 * scale_factor).min(viewport.x * 0.25);
+        let pad_y = (40.0 * scale_factor).min(viewport.y * 0.25);
+        let top_left = camera.screen_to_world(DVec2::new(pad_x, pad_y));
+        let bottom_right = camera.screen_to_world(DVec2::new(viewport.x - pad_x, viewport.y - pad_y));
+        let min_w = DVec2::new(top_left.x.min(bottom_right.x), top_left.y.min(bottom_right.y));
+        let max_w = DVec2::new(top_left.x.max(bottom_right.x), top_left.y.max(bottom_right.y));
+
+        let min_label_r_m = 26.0 * scale_factor / camera.scale().max(1e-9);
+        let major_radii: Vec<f64> = self
+            .rings
+            .iter()
+            .filter(|r| r.is_major && r.radius_m >= min_label_r_m)
+            .map(|r| r.radius_m)
+            .collect();
+        if major_radii.is_empty() {
+            return None;
+        }
+
+        // Deterministic candidate list: cardinals first, then 30° spokes (when spokes are on),
+        // then viewport center and the 4 inset corners so every visible ring can be shown
+        // collinearly even on wide aspect ratios or when bullseye is offscreen.
+        let mut candidates: Vec<DVec2> = Vec::with_capacity(18);
+        let cardinal_degs: [u32; 4] = [0, 90, 180, 270];
+        for deg in cardinal_degs {
+            let (s, c) = (deg as f64 + self.mag_var_deg).to_radians().sin_cos();
+            candidates.push(DVec2::new(s, c));
+        }
+        if layers.bullseye_spokes {
+            for deg in [60u32, 30, 300, 330, 120, 150, 240, 210] {
+                let (s, c) = (deg as f64 + self.mag_var_deg).to_radians().sin_cos();
+                candidates.push(DVec2::new(s, c));
+            }
+        }
+        let view_center = (min_w + max_w) * 0.5;
+        let corners = [
+            view_center,
+            DVec2::new(max_w.x, max_w.y), // NE
+            DVec2::new(min_w.x, max_w.y), // NW
+            DVec2::new(max_w.x, min_w.y), // SE
+            DVec2::new(min_w.x, min_w.y), // SW
+        ];
+        for pt in corners {
+            let dir = (pt - self.center).normalize_or_zero();
+            if dir.length_squared() > 0.5 {
+                candidates.push(dir);
+            }
+        }
+
+        let mut best: Option<(usize, DVec2, f64, f64)> = None;
+        for dir in candidates {
+            let Some((t_enter, t_exit)) = ray_aabb_interval(self.center, dir, min_w, max_w) else {
+                continue;
+            };
+            let count = major_radii
+                .iter()
+                .filter(|&&r| r >= t_enter && r <= t_exit)
+                .count();
+            if count == 0 {
+                continue;
+            }
+            // Strictly greater count wins; ties preserve our deterministic priority order
+            // (cardinals -> 30° spokes -> viewport center -> corners) so panning stays steady.
+            if best.is_none_or(|(best_count, ..)| count > best_count) {
+                best = Some((count, dir, t_enter, t_exit));
+                if count == major_radii.len() {
+                    break;
+                }
+            }
+        }
+        best.map(|(_, dir, t_enter, t_exit)| (dir, t_enter, t_exit))
     }
 
     /// Emits GPU circle and line instances with balanced dark casing so the grid stays legible
@@ -251,6 +327,36 @@ impl BullseyeGrid {
             });
         }
     }
+}
+
+/// Intersects the ray `origin + t * dir` (`t >= 0`) with the axis-aligned box `[min, max]`,
+/// returning `Some((t_enter, t_exit))` clamped to `t >= 0` if the ray hits the box.
+fn ray_aabb_interval(origin: DVec2, dir: DVec2, min: DVec2, max: DVec2) -> Option<(f64, f64)> {
+    let mut t_min = 0.0_f64;
+    let mut t_max = f64::INFINITY;
+    for axis in 0..2 {
+        let o = origin[axis];
+        let d = dir[axis];
+        let lo = min[axis];
+        let hi = max[axis];
+        if d.abs() < 1e-12 {
+            if o < lo || o > hi {
+                return None;
+            }
+        } else {
+            let mut t1 = (lo - o) / d;
+            let mut t2 = (hi - o) / d;
+            if t1 > t2 {
+                std::mem::swap(&mut t1, &mut t2);
+            }
+            t_min = t_min.max(t1);
+            t_max = t_max.min(t2);
+            if t_min > t_max {
+                return None;
+            }
+        }
+    }
+    (t_max >= t_min).then_some((t_min, t_max))
 }
 
 /// Picks the smallest aviation NM step whose logical spacing is at least ~180 px.
@@ -318,5 +424,22 @@ mod tests {
         let with_spokes =
             BullseyeGrid::build([512_000.0, 512_000.0], &cam, &layers, &radar, -7.5, 1.0);
         assert_eq!(with_spokes.spokes.len(), 12);
+    }
+
+    #[test]
+    fn label_ray_picks_collinear_angle_covering_wide_viewport_rings() {
+        let mut cam = Camera::new(DVec2::new(1920.0, 800.0));
+        cam.fit(
+            crate::view::Rect::new(DVec2::ZERO, DVec2::splat(1_024_000.0)),
+            0.02,
+        );
+        let layers = Layers::default();
+        let radar = Radar::default();
+        let grid = BullseyeGrid::build([512_000.0, 512_000.0], &cam, &layers, &radar, 0.0, 1.0);
+        let (dir, t_enter, t_exit) = grid.label_ray(&cam, &layers, 1.0).unwrap();
+        // On a wide 1920x800 viewport centered on BE, North is short while a horizontal/diagonal
+        // ray covers more rings collinearly (|dir.x| > 0).
+        assert!(dir.x.abs() > 0.4, "expected wide-axis ray, got {dir:?}");
+        assert!(t_exit > t_enter);
     }
 }
