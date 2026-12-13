@@ -405,6 +405,9 @@ mod tests {
             can_open_file: true,
             world_time: None,
             replay: None,
+            selected_track: None,
+            cursor_readout: None,
+            pixels_per_meter: 0.001,
         };
         let ctx = egui::Context::default();
         let mut settings = Settings {

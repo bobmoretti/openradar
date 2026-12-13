@@ -4,17 +4,15 @@ use bytemuck::{Pod, Zeroable};
 use glam::DVec2;
 use orng_gpu::ash::vk;
 use orng_gpu::{Blend, GpuSlice, Pass, PipelineDesc, PipelineHandle, VulkanCore, shader};
-use orng_world::World;
+use orng_world::{ObjectId, World};
 
 use crate::config::{Layers, Radar};
 use crate::tactical::{self, Category};
 use crate::view::Camera;
 
 const FLAG_AIR_DEFENSE: u32 = 1 << 6;
-#[allow(dead_code)]
-pub(crate) const FLAG_HOVERED: u32 = 1 << 7;
-#[allow(dead_code)]
-pub(crate) const FLAG_SELECTED: u32 = 1 << 8;
+const FLAG_HOVERED: u32 = 1 << 7;
+const FLAG_SELECTED: u32 = 1 << 8;
 
 /// `MarkerInstance` in `shaders/markers.slang`.
 #[repr(C)]
@@ -79,6 +77,7 @@ impl Markers {
     }
 
     /// Draws visible entity symbols projected through `camera`.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
         pass: &mut Pass,
@@ -87,6 +86,8 @@ impl Markers {
         layers: &Layers,
         radar: &Radar,
         scale_factor: f64,
+        hovered: Option<ObjectId>,
+        selected: Option<ObjectId>,
     ) {
         let entities = world.entities();
         if entities.is_empty() {
@@ -100,11 +101,12 @@ impl Markers {
         self.instances.clear();
         // Draw lower-priority layers (ground/other/sea/bullseye) first so air tracks and missiles
         // always sit cleanly on top.
+        let ids = entities.ids();
         let kinematics = entities.kinematics();
         let visuals = entities.visual();
 
         for pass_order in 0..2 {
-            for (kin, vis) in kinematics.iter().zip(visuals) {
+            for ((&id, kin), vis) in ids.iter().zip(kinematics).zip(visuals) {
                 if !tactical::is_visible(vis.kind, layers) {
                     continue;
                 }
@@ -113,7 +115,8 @@ impl Markers {
                 let is_foreground = matches!(
                     category,
                     Category::FixedWing | Category::RotaryWing | Category::Missile
-                );
+                ) || selected == Some(id)
+                    || hovered == Some(id);
                 if (pass_order == 1) != is_foreground {
                     continue;
                 }
@@ -128,6 +131,12 @@ impl Markers {
                 let mut shape = (category as u32) | ((affiliation as u32) << 4);
                 if category == Category::Ground && tactical::is_air_defense(vis.kind) {
                     shape |= FLAG_AIR_DEFENSE;
+                }
+                if hovered == Some(id) {
+                    shape |= FLAG_HOVERED;
+                }
+                if selected == Some(id) {
+                    shape |= FLAG_SELECTED;
                 }
                 self.instances.push(MarkerInstance {
                     color,

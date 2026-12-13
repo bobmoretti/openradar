@@ -1,15 +1,19 @@
-//! The interface drawn over the map: menu bar, status/playback bar, and settings window.
+//! The interface drawn over the map: menu bar, status/playback bar, HUD, and floating windows.
 
+mod hud;
 mod playback;
 mod settings;
+mod track_info;
 
 use std::path::Path;
 
+use orng_world::ObjectId;
 use winit::event::{ElementState, WindowEvent};
 use winit::window::Window;
 
 use crate::config::Config;
 use crate::render::GuiFrame;
+use crate::tactical::TrackSnapshot;
 
 /// User request for the application to execute.
 pub enum Command {
@@ -20,9 +24,19 @@ pub enum Command {
     CloseReplay,
     TogglePause,
     SetPlaybackSpeed(f64),
+    SelectTrack(Option<ObjectId>),
     FitTheater,
     ToggleMap,
     Quit,
+}
+
+/// Cursor polar readouts shown near the pointer while hovering the map.
+pub struct CursorReadout {
+    pub cursor_logical: [f32; 2],
+    /// `(bearing_deg, distance_nm)` from bullseye.
+    pub bullseye: Option<(f64, f64)>,
+    /// `(bearing_deg, distance_nm)` from active BRAA ruler drag origin.
+    pub braa: Option<(f64, f64)>,
 }
 
 /// Time and entity count from the active world (replay or live telemetry).
@@ -48,12 +62,17 @@ pub struct Status<'a> {
     pub can_open_file: bool,
     pub world_time: Option<WorldTime<'a>>,
     pub replay: Option<ReplayStatus<'a>>,
+    pub selected_track: Option<TrackSnapshot>,
+    pub cursor_readout: Option<CursorReadout>,
+    /// Logical pixels per world meter, for the scale bar.
+    pub pixels_per_meter: f64,
 }
 
 pub struct Gui {
     ctx: egui::Context,
     winit: egui_winit::State,
     settings: settings::Settings,
+    track_info: track_info::TrackInfo,
     /// Dismissible notice (e.g. failed recording load) shown below the menu bar.
     notice: Option<String>,
 }
@@ -75,6 +94,7 @@ impl Gui {
             ctx,
             winit,
             settings: settings::Settings::default(),
+            track_info: track_info::TrackInfo::default(),
             notice: None,
         }
     }
@@ -90,6 +110,14 @@ impl Gui {
             _ => false,
         };
         consumed && starts_something
+    }
+
+    pub fn wants_pointer(&self) -> bool {
+        self.ctx.is_pointer_over_egui() || self.ctx.egui_wants_pointer_input()
+    }
+
+    pub fn open_track_info(&mut self) {
+        self.track_info.open = true;
     }
 
     pub fn toggle_settings(&mut self) {
@@ -112,11 +140,14 @@ impl Gui {
         let mut commands = Vec::new();
         let input = self.winit.take_egui_input(window);
         let settings = &mut self.settings;
+        let track_info = &mut self.track_info;
         let notice = &mut self.notice;
         let output = self.ctx.run_ui(input, |ui| {
-            menu_bar(ui, status, settings, &mut commands);
+            menu_bar(ui, status, settings, track_info, &mut commands);
             notice_bar(ui, notice);
             playback::show(ui, status, &mut commands);
+            hud::show(ui, status);
+            track_info.show(ui, status, &mut commands);
             settings.show(ui, status, &mut commands);
         });
         self.winit
@@ -150,6 +181,7 @@ fn menu_bar(
     ui: &mut egui::Ui,
     status: &Status,
     settings: &mut settings::Settings,
+    track_info: &mut track_info::TrackInfo,
     commands: &mut Vec<Command>,
 ) {
     let keys = &status.config.keys;
@@ -197,6 +229,10 @@ fn menu_bar(
                     commands.push(Command::ToggleMap);
                 }
                 ui.separator();
+                let track_btn = egui::Button::new("Track Information").selected(track_info.open);
+                if ui.add(track_btn).clicked() {
+                    track_info.open = !track_info.open;
+                }
                 let label = egui::Button::new("Settings")
                     .selected(settings.open)
                     .shortcut_text(shortcut(&keys.toggle_settings));

@@ -5,6 +5,7 @@ use glam::DVec2;
 use orng_world::{Flight, Kind, Kinematics, Meta, ObjectId, Visual, World};
 
 use crate::config::{Color, Layers, NorthMode, RadarColors};
+use crate::view::Camera;
 
 pub const NM_TO_METERS: f64 = 1852.0;
 pub const METERS_TO_FT: f64 = 3.28084;
@@ -225,9 +226,162 @@ pub fn air_telemetry_line(kin: &Kinematics, flight: &Flight) -> Option<String> {
 }
 
 /// Converts a true heading (degrees) to magnetic heading given `mag_var_deg`.
-#[allow(dead_code)]
 pub fn apply_mag_var(true_deg: f64, mag_var_deg: f64) -> f64 {
     (true_deg - mag_var_deg).rem_euclid(360.0)
+}
+
+/// Finds the nearest visible entity to `cursor_px` within `max_dist_px`, slightly preferring
+/// airborne tracks and missiles over ground clutter when icons overlap.
+pub fn pick_nearest(
+    world: &World,
+    camera: &Camera,
+    cursor_px: DVec2,
+    layers: &Layers,
+    max_dist_px: f64,
+) -> Option<ObjectId> {
+    let entities = world.entities();
+    let ids = entities.ids();
+    let kinematics = entities.kinematics();
+    let visuals = entities.visual();
+
+    let mut best: Option<(ObjectId, f64)> = None;
+    for ((&id, kin), vis) in ids.iter().zip(kinematics).zip(visuals) {
+        if !is_visible(vis.kind, layers) {
+            continue;
+        }
+        let screen = camera.world_to_screen(DVec2::from(kin.pos.map(f64::from)));
+        let dist = screen.distance(cursor_px);
+        if dist > max_dist_px {
+            continue;
+        }
+        let category = classify_kind(vis.kind);
+        let priority_bias = match category {
+            Category::FixedWing | Category::RotaryWing | Category::Missile => 0.0,
+            Category::Sea | Category::Bullseye => 4.0,
+            Category::Ground | Category::Other => 8.0,
+        };
+        let score = dist + priority_bias;
+        if best.is_none_or(|(_, best_score)| score < best_score) {
+            best = Some((id, score));
+        }
+    }
+    best.map(|(id, _)| id)
+}
+
+/// Resolved target entry shown in the Track Information panel.
+pub struct LockedTargetInfo {
+    pub id: ObjectId,
+    pub label: String,
+}
+
+/// Snapshot of a selected track's telemetry and metadata for the Track Information window.
+pub struct TrackSnapshot {
+    pub id: ObjectId,
+    pub display_name: String,
+    pub category: Category,
+    pub affiliation: Affiliation,
+    pub color: Color,
+    pub callsign: String,
+    pub pilot: String,
+    pub aircraft_name: String,
+    pub group: String,
+    pub coalition: String,
+    pub country: String,
+    pub alt_ft: f64,
+    pub alt_m: f32,
+    pub heading_true: f64,
+    pub heading_mag: Option<f64>,
+    pub cas_kt: f64,
+    pub ias_kt: f64,
+    pub tas_kt: f64,
+    pub mach: f32,
+    pub fuel_weight: f32,
+    pub aoa: f32,
+    pub health: f32,
+    pub lon: f64,
+    pub lat: f64,
+    pub bullseye: Option<(f64, f64)>,
+    pub locked_targets: Vec<LockedTargetInfo>,
+}
+
+/// Builds a [`TrackSnapshot`] for `id` if it is currently alive in `world`.
+pub fn snapshot_track(
+    world: &World,
+    id: ObjectId,
+    mag_var_deg: f64,
+    palette: &RadarColors,
+) -> Option<TrackSnapshot> {
+    let entities = world.entities();
+    let row = entities.row_of(id)?;
+    let kin = entities.kinematics()[row];
+    let vis = entities.visual()[row];
+    let flight = entities.flight()[row];
+    let meta = entities.meta()[row];
+
+    let category = classify_kind(vis.kind);
+    let coalition_str = world.str(vis.coalition);
+    let color_str = world.str(vis.color);
+    let affiliation = classify_affiliation(coalition_str, color_str);
+    let color = contact_color(category, affiliation, color_str, palette);
+
+    let heading_true = (kin.heading as f64).rem_euclid(360.0);
+    let heading_mag = (mag_var_deg.abs() > 1e-3).then(|| apply_mag_var(heading_true, mag_var_deg));
+
+    let bullseye = find_bullseye(world).map(|be| {
+        let be_pos = DVec2::from(be.map(f64::from));
+        let pos = DVec2::from(kin.pos.map(f64::from));
+        (
+            world_bearing_deg(be_pos, pos, mag_var_deg),
+            world_distance_nm(be_pos, pos),
+        )
+    });
+
+    let mut locked_targets = Vec::new();
+    for target_id in entities.locks()[row].iter().copied().filter(|t| t.0 != 0) {
+        let label = if let Some(t_row) = entities.row_of(target_id) {
+            let name = display_name(world, &entities.meta()[t_row]);
+            if name.is_empty() {
+                format!("{target_id}")
+            } else {
+                name
+            }
+        } else {
+            format!("{target_id}")
+        };
+        locked_targets.push(LockedTargetInfo {
+            id: target_id,
+            label,
+        });
+    }
+
+    Some(TrackSnapshot {
+        id,
+        display_name: display_name(world, &meta),
+        category,
+        affiliation,
+        color,
+        callsign: world.str(meta.callsign).to_owned(),
+        pilot: world.str(meta.pilot).to_owned(),
+        aircraft_name: world.str(meta.name).to_owned(),
+        group: world.str(meta.group).to_owned(),
+        coalition: coalition_str.to_owned(),
+        country: world.str(meta.country).to_owned(),
+        alt_ft: kin.alt as f64 * METERS_TO_FT,
+        alt_m: kin.alt,
+        heading_true,
+        heading_mag,
+        cas_kt: kin.cas as f64 * MPS_TO_KNOTS,
+        ias_kt: flight.ias as f64 * MPS_TO_KNOTS,
+        tas_kt: flight.tas as f64 * MPS_TO_KNOTS,
+        mach: flight.mach,
+        fuel_weight: flight.fuel_weight,
+        aoa: flight.aoa,
+        health: flight.health,
+        lon: flight.lon,
+        lat: flight.lat,
+        bullseye,
+        locked_targets,
+    })
 }
 
 #[cfg(test)]

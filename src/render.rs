@@ -4,7 +4,7 @@ use std::path::Path;
 
 use orng_gpu::ash::vk;
 use orng_gpu::{PresentMode, Texture, TextureHandle, VulkanCore};
-use orng_world::World;
+use orng_world::{ObjectId, World};
 use winit::raw_window_handle::{DisplayHandle, WindowHandle};
 
 mod circles;
@@ -34,6 +34,8 @@ pub struct FrameView<'a> {
     pub map: Option<(TextureHandle, Quad, f32)>,
     /// World whose entities to render, and the camera used to project them.
     pub entities: Option<(&'a mut World, Camera)>,
+    /// Camera used for map-space overlays (e.g. BRAA ruler) even when no world is loaded.
+    pub camera: Camera,
     pub layers: Layers,
     pub radar: Radar,
     /// Effective magnetic variation in degrees (positive East, negative West; 0 for true north).
@@ -41,6 +43,10 @@ pub struct FrameView<'a> {
     pub scale_factor: f64,
     /// Elapsed wall time in seconds, for radar lock pulse animation.
     pub time_s: f32,
+    pub hovered: Option<ObjectId>,
+    pub selected: Option<ObjectId>,
+    /// Active BRAA ruler endpoints `(start_world_m, end_world_m)`.
+    pub braa_ruler: Option<([f32; 2], [f32; 2])>,
     /// Interface overlay.
     pub gui: Option<GuiFrame>,
 }
@@ -177,13 +183,24 @@ impl Renderer {
             );
         }
 
+        if let Some((start, end)) = view.braa_ruler {
+            line_buf.push(LineInstance {
+                color: [1.0, 0.36, 0.04, 0.95],
+                a: start,
+                b: end,
+                width_px: 2.0 * view.scale_factor as f32,
+                flags: FLAG_HALO,
+                padding: [0; 2],
+            });
+        }
+
         core.render_frame(self.clear_color, |pass| {
             if let Some((texture, quad, opacity)) = view.map {
                 map.draw(pass, quad, texture, opacity);
             }
+            circles.draw(pass, circle_buf, &view.camera);
+            lines.draw(pass, line_buf, &view.camera, view.time_s);
             if let Some((world, camera)) = &view.entities {
-                circles.draw(pass, circle_buf, camera);
-                lines.draw(pass, line_buf, camera, view.time_s);
                 markers.draw(
                     pass,
                     world,
@@ -191,6 +208,8 @@ impl Renderer {
                     &view.layers,
                     &view.radar,
                     view.scale_factor,
+                    view.hovered,
+                    view.selected,
                 );
                 labels.draw(pass);
             }

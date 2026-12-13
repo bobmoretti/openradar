@@ -20,11 +20,11 @@ use std::{
 
 use clap::Parser;
 use glam::DVec2;
-use orng_world::{Playback, Session};
+use orng_world::{ObjectId, Playback, Session};
 use winit::{
     application::ApplicationHandler,
     dpi::{PhysicalPosition, PhysicalSize},
-    event::WindowEvent,
+    event::{ElementState, MouseButton, WindowEvent},
     event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy},
     raw_window_handle::{HasDisplayHandle, HasWindowHandle},
     window::Window,
@@ -242,6 +242,10 @@ impl App {
             last_tick: Instant::now(),
             ended: false,
         });
+        if let Some(state) = &mut self.state {
+            state.hovered = None;
+            state.selected = None;
+        }
     }
 
     fn close_replay(&mut self) {
@@ -250,6 +254,10 @@ impl App {
                 self.detached_inspector = Some(inspector);
             }
             log::info!("Closed recording {}", replay.name);
+        }
+        if let Some(state) = &mut self.state {
+            state.hovered = None;
+            state.selected = None;
         }
     }
 
@@ -281,6 +289,14 @@ impl App {
             gui::Command::SetPlaybackSpeed(speed) => {
                 if let Some(replay) = &mut self.replay {
                     replay.session.set_speed(speed);
+                }
+            }
+            gui::Command::SelectTrack(id) => {
+                if let Some(state) = &mut self.state {
+                    state.selected = id;
+                    if id.is_some() {
+                        state.gui.open_track_info();
+                    }
                 }
             }
             gui::Command::FitTheater => {
@@ -340,6 +356,14 @@ struct Running {
     fps: f64,
     /// Last size change; cleared when rasterization is requested.
     labels_resized: Option<Instant>,
+    /// Contact currently under the cursor.
+    hovered: Option<ObjectId>,
+    /// Contact selected for the Track Information window.
+    selected: Option<ObjectId>,
+    /// Left-button press origin `(screen_px, world_m)` for click-to-select vs drag BRAA ruler.
+    left_press: Option<(DVec2, DVec2)>,
+    /// True once left-button movement exceeds drag threshold (active BRAA ruler).
+    ruler_active: bool,
 }
 
 impl Running {
@@ -425,6 +449,10 @@ impl ApplicationHandler<UserEvent> for App {
             last_frame: now,
             fps: 0.0,
             labels_resized: None,
+            hovered: None,
+            selected: None,
+            left_press: None,
+            ruler_active: false,
         });
         state.load_map(&self.assets, config);
     }
@@ -456,7 +484,8 @@ impl ApplicationHandler<UserEvent> for App {
         event: winit::event::WindowEvent,
     ) {
         let Some(state) = &mut self.state else { return };
-        let action = if state.gui.window_event(&state.window, &event) {
+        let ui_consumed = state.gui.window_event(&state.window, &event);
+        let action = if ui_consumed {
             None
         } else {
             state
@@ -473,6 +502,56 @@ impl ApplicationHandler<UserEvent> for App {
                 return;
             }
             _ => (),
+        }
+        // Left-button click selects a track; left-button drag operates the BRAA ruler (unless
+        // the user bound left-button to map panning).
+        let left_is_pan = self
+            .config
+            .mouse
+            .pan_buttons
+            .contains(&config::MouseButton::Left);
+        if !left_is_pan {
+            match &event {
+                WindowEvent::MouseInput {
+                    state: ElementState::Pressed,
+                    button: MouseButton::Left,
+                    ..
+                } if !ui_consumed => {
+                    if let Some(cursor) = state.view.cursor() {
+                        let world = state.view.camera().screen_to_world(cursor);
+                        state.left_press = Some((cursor, world));
+                        state.ruler_active = false;
+                    }
+                }
+                WindowEvent::CursorMoved { position, .. } => {
+                    if let Some((start_px, _)) = state.left_press {
+                        let cur = DVec2::new(position.x, position.y);
+                        if cur.distance(start_px) >= self.config.camera.drag_threshold {
+                            state.ruler_active = true;
+                        }
+                    }
+                }
+                WindowEvent::MouseInput {
+                    state: ElementState::Released,
+                    button: MouseButton::Left,
+                    ..
+                } => {
+                    if state.left_press.take().is_some() {
+                        let was_ruler = std::mem::take(&mut state.ruler_active);
+                        if !was_ruler && !ui_consumed {
+                            state.selected = state.hovered;
+                            if state.selected.is_some() {
+                                state.gui.open_track_info();
+                            }
+                        }
+                    }
+                }
+                WindowEvent::Focused(false) => {
+                    state.left_press = None;
+                    state.ruler_active = false;
+                }
+                _ => (),
+            }
         }
         match event {
             WindowEvent::CloseRequested => {
@@ -504,6 +583,85 @@ impl ApplicationHandler<UserEvent> for App {
                 if dt > 0.0 {
                     state.fps += (1.0 / dt - state.fps) * 0.05;
                 }
+                let scale_factor = state.window.scale_factor();
+                let camera = *state.view.camera();
+                let theater =
+                    theater::Theater::for_map(&self.config.map.current, &self.config.maps);
+                let data_recorder = self
+                    .replay
+                    .as_ref()
+                    .map(|r| {
+                        r.session
+                            .world()
+                            .str(r.session.world().globals().data_recorder)
+                    })
+                    .unwrap_or("");
+                let mag_var_deg = tactical::effective_mag_var_deg(
+                    self.config.navigation.north,
+                    theater.magnetic_variation_deg,
+                    data_recorder,
+                );
+
+                // Hover picking and cursor bullseye / BRAA polar readout when pointer is on map.
+                let map_cursor = (!state.gui.wants_pointer())
+                    .then(|| state.view.cursor())
+                    .flatten();
+                state.hovered = match (&self.replay, map_cursor) {
+                    (Some(replay), Some(cursor)) => tactical::pick_nearest(
+                        replay.session.world(),
+                        &camera,
+                        cursor,
+                        &self.config.layers,
+                        40.0 * scale_factor,
+                    ),
+                    _ => None,
+                };
+                let braa_ruler = match (state.ruler_active, state.left_press, state.view.cursor()) {
+                    (true, Some((_, start_w)), Some(cursor_px)) => {
+                        let end_w = camera.screen_to_world(cursor_px);
+                        Some((start_w, end_w))
+                    }
+                    _ => None,
+                };
+                let cursor_readout = map_cursor.map(|cursor_px| {
+                    let cursor_w = camera.screen_to_world(cursor_px);
+                    let braa = braa_ruler.map(|(start_w, end_w)| {
+                        (
+                            tactical::world_bearing_deg(start_w, end_w, mag_var_deg),
+                            tactical::world_distance_nm(start_w, end_w),
+                        )
+                    });
+                    let bullseye = self
+                        .replay
+                        .as_ref()
+                        .and_then(|r| tactical::find_bullseye(r.session.world()))
+                        .map(|be| {
+                            let be_w = DVec2::from(be.map(f64::from));
+                            (
+                                tactical::world_bearing_deg(be_w, cursor_w, mag_var_deg),
+                                tactical::world_distance_nm(be_w, cursor_w),
+                            )
+                        });
+                    gui::CursorReadout {
+                        cursor_logical: [
+                            (cursor_px.x / scale_factor) as f32,
+                            (cursor_px.y / scale_factor) as f32,
+                        ],
+                        bullseye,
+                        braa,
+                    }
+                });
+                let selected_track = self.replay.as_ref().zip(state.selected).and_then(
+                    |(replay, id)| {
+                        tactical::snapshot_track(
+                            replay.session.world(),
+                            id,
+                            mag_var_deg,
+                            &self.config.radar.colors,
+                        )
+                    },
+                );
+
                 let world_time = self.replay.as_ref().map(|replay| {
                     let world = replay.session.world();
                     gui::WorldTime {
@@ -524,19 +682,11 @@ impl ApplicationHandler<UserEvent> for App {
                     can_open_file: !self.file_dialog_open.load(Ordering::Relaxed),
                     world_time,
                     replay: replay_status,
+                    selected_track,
+                    cursor_readout,
+                    pixels_per_meter: camera.scale() / scale_factor,
                 };
                 let (gui, commands) = state.gui.frame(&state.window, &status);
-                let theater = theater::Theater::for_map(&self.config.map.current, &self.config.maps);
-                let data_recorder = self
-                    .replay
-                    .as_ref()
-                    .map(|r| r.session.world().str(r.session.world().globals().data_recorder))
-                    .unwrap_or("");
-                let mag_var_deg = tactical::effective_mag_var_deg(
-                    self.config.navigation.north,
-                    theater.magnetic_variation_deg,
-                    data_recorder,
-                );
                 let mut frame = render::FrameView {
                     map: state.map.zip(state.view.theater_quad()).map(|(map, quad)| {
                         (
@@ -551,12 +701,17 @@ impl ApplicationHandler<UserEvent> for App {
                     entities: self
                         .replay
                         .as_mut()
-                        .map(|replay| (replay.session.world_mut(), *state.view.camera())),
+                        .map(|replay| (replay.session.world_mut(), camera)),
+                    camera,
                     layers: self.config.layers,
                     radar: self.config.radar,
                     mag_var_deg,
-                    scale_factor: state.window.scale_factor(),
+                    scale_factor,
                     time_s: state.started_at.elapsed().as_secs_f32(),
+                    hovered: state.hovered,
+                    selected: state.selected,
+                    braa_ruler: braa_ruler
+                        .map(|(a, b)| (a.as_vec2().to_array(), b.as_vec2().to_array())),
                     gui: Some(gui),
                 };
                 if let Err(err) = state.renderer.render_frame(&mut frame) {
