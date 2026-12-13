@@ -29,6 +29,7 @@ orng-gpu = { version = "0.1.0", path = "crates/orng-gpu" }
 orng-inspector = { version = "0.1.0", path = "crates/orng-inspector" }
 orng-text = { version = "0.1.0", path = "crates/orng-text" }
 orng-world = { version = "0.1.0", path = "crates/orng-world" }
+rfd = "0.18.0"
 schemars = { version = "1.2.3", features = ["preserve_order"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_ignored = "0.1.14"

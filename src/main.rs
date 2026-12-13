@@ -8,8 +8,12 @@ mod view;
 
 use std::{
     fs::File,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::ExitCode,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -20,7 +24,7 @@ use winit::{
     application::ApplicationHandler,
     dpi::{PhysicalPosition, PhysicalSize},
     event::WindowEvent,
-    event_loop::{ActiveEventLoop, EventLoop},
+    event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy},
     raw_window_handle::{HasDisplayHandle, HasWindowHandle},
     window::Window,
 };
@@ -79,6 +83,8 @@ struct Cli {
 enum UserEvent {
     /// A valid configuration read by the file watcher.
     ConfigChanged(Box<Config>),
+    /// User picked a recording from the native file dialog (or cancelled).
+    RecordingPicked(Option<PathBuf>),
 }
 
 struct App {
@@ -93,7 +99,11 @@ struct App {
     available_maps: Vec<String>,
     /// Window state to restore on the next launch; `None` until geometry is available.
     window_state: Option<state::WindowState>,
+    proxy: EventLoopProxy<UserEvent>,
+    file_dialog_open: Arc<AtomicBool>,
     replay: Option<Replay>,
+    /// Preserved across closing/reopening a recording when launched with `--inspector`.
+    detached_inspector: Option<orng_inspector::Host>,
     state: Option<Running>,
 }
 
@@ -184,11 +194,93 @@ impl App {
         }
     }
 
+    fn open_recording_dialog(&self) {
+        if self.file_dialog_open.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let proxy = self.proxy.clone();
+        let flag = Arc::clone(&self.file_dialog_open);
+        std::thread::Builder::new()
+            .name("file-dialog".into())
+            .spawn(move || {
+                let picked = rfd::FileDialog::new()
+                    .set_title("Open ACMI Recording")
+                    .add_filter("ACMI Recordings", &["acmi", "zip", "txt"])
+                    .pick_file();
+                flag.store(false, Ordering::Release);
+                let _ = proxy.send_event(UserEvent::RecordingPicked(picked));
+            })
+            .expect("Failed to spawn file dialog thread");
+    }
+
+    fn open_recording(&mut self, path: &Path, speed: f64) {
+        let session = match Session::open(path) {
+            Ok(mut session) => {
+                session.set_speed(speed);
+                session
+            }
+            Err(err) => {
+                let msg = format!("Can't open {}: {err}", path.display());
+                log::error!("{msg}");
+                if let Some(state) = &mut self.state {
+                    state.gui.show_notice(msg);
+                }
+                return;
+            }
+        };
+        log::info!("Replaying {}", path.display());
+        let inspector = self
+            .replay
+            .take()
+            .and_then(|r| r.inspector)
+            .or_else(|| self.detached_inspector.take());
+        self.replay = Some(Replay {
+            name: recording_display_name(path),
+            session,
+            inspector,
+            last_tick: Instant::now(),
+            ended: false,
+        });
+    }
+
+    fn close_replay(&mut self) {
+        if let Some(replay) = self.replay.take() {
+            if let Some(inspector) = replay.inspector {
+                self.detached_inspector = Some(inspector);
+            }
+            log::info!("Closed recording {}", replay.name);
+        }
+    }
+
+    fn restart_replay(&mut self) {
+        let Some((path, speed)) = self
+            .replay
+            .as_ref()
+            .map(|r| (r.session.path().to_path_buf(), r.session.speed()))
+        else {
+            return;
+        };
+        self.open_recording(&path, speed);
+    }
+
     fn run(&mut self, command: gui::Command, event_loop: &ActiveEventLoop) {
         match command {
             gui::Command::SetConfig(config) => {
                 self.apply_config(*config);
                 self.unsaved_since.get_or_insert_with(Instant::now);
+            }
+            gui::Command::OpenRecordingDialog => self.open_recording_dialog(),
+            gui::Command::RestartReplay => self.restart_replay(),
+            gui::Command::CloseReplay => self.close_replay(),
+            gui::Command::TogglePause => {
+                if let Some(replay) = &mut self.replay {
+                    replay.session.toggle_paused();
+                }
+            }
+            gui::Command::SetPlaybackSpeed(speed) => {
+                if let Some(replay) = &mut self.replay {
+                    replay.session.set_speed(speed);
+                }
             }
             gui::Command::FitTheater => {
                 if let Some(state) = &mut self.state {
@@ -202,6 +294,7 @@ impl App {
 }
 
 struct Replay {
+    name: String,
     session: Session,
     inspector: Option<orng_inspector::Host>,
     last_tick: Instant,
@@ -341,6 +434,14 @@ impl ApplicationHandler<UserEvent> for App {
                     self.apply_config(*config);
                 }
             }
+            UserEvent::RecordingPicked(Some(path)) => {
+                let speed = self
+                    .replay
+                    .as_ref()
+                    .map_or(1.0, |r| r.session.speed());
+                self.open_recording(&path, speed);
+            }
+            UserEvent::RecordingPicked(None) => (),
         }
     }
 
@@ -361,12 +462,27 @@ impl ApplicationHandler<UserEvent> for App {
         match action {
             Some(config::Action::ToggleMap) => return self.toggle_map(),
             Some(config::Action::ToggleSettings) => return state.gui.toggle_settings(),
+            Some(config::Action::TogglePause) => {
+                if let Some(replay) = &mut self.replay {
+                    replay.session.toggle_paused();
+                }
+                return;
+            }
             _ => (),
         }
         match event {
             WindowEvent::CloseRequested => {
                 log::info!("Close button pressed; stopping");
                 event_loop.exit()
+            }
+            WindowEvent::DroppedFile(path) => {
+                if is_acmi_path(&path) {
+                    let speed = self
+                        .replay
+                        .as_ref()
+                        .map_or(1.0, |r| r.session.speed());
+                    self.open_recording(&path, speed);
+                }
             }
             WindowEvent::Resized(size) => {
                 state.renderer.resize(size.width, size.height);
@@ -384,11 +500,26 @@ impl ApplicationHandler<UserEvent> for App {
                 if dt > 0.0 {
                     state.fps += (1.0 / dt - state.fps) * 0.05;
                 }
+                let world_time = self.replay.as_ref().map(|replay| {
+                    let world = replay.session.world();
+                    gui::WorldTime {
+                        reference_time: world.str(world.globals().reference_time),
+                        sim_time: world.time(),
+                        entity_count: world.entities().len(),
+                    }
+                });
+                let replay_status = self.replay.as_ref().map(|replay| gui::ReplayStatus {
+                    name: &replay.name,
+                    status: replay.session.status(),
+                });
                 let status = gui::Status {
                     config: &self.config,
                     config_path: self.config_path.as_deref(),
                     available_maps: &self.available_maps,
                     fps: state.fps,
+                    can_open_file: !self.file_dialog_open.load(Ordering::Relaxed),
+                    world_time,
+                    replay: replay_status,
                 };
                 let (gui, commands) = state.gui.frame(&state.window, &status);
                 let mut frame = render::FrameView {
@@ -519,6 +650,7 @@ fn main() -> ExitCode {
         .ok()
     });
 
+    let proxy = event_loop.create_proxy();
     let mut app = App {
         available_maps: assets.maps(),
         assets,
@@ -527,7 +659,10 @@ fn main() -> ExitCode {
         config_path,
         unsaved_since: None,
         window_state: remembered.window,
+        proxy,
+        file_dialog_open: Arc::new(AtomicBool::new(false)),
         replay,
+        detached_inspector: None,
         state: None,
     };
     let result = event_loop.run_app(&mut app);
@@ -546,7 +681,11 @@ fn main() -> ExitCode {
     }
 
     // Give the terminal back before printing anything.
-    let inspector = app.replay.take().and_then(|r| r.inspector);
+    let inspector = app
+        .replay
+        .take()
+        .and_then(|r| r.inspector)
+        .or_else(|| app.detached_inspector.take());
     let inspector_result = inspector.map(|i| i.finish());
     if let Some(path) = &log_file {
         eprintln!("log written to {}", path.display());
@@ -568,11 +707,28 @@ fn start_replay(assets: &assets::Assets, query: &str, inspector: bool) -> Result
         .transpose()
         .map_err(|e| format!("inspector: {e}"))?;
     Ok(Replay {
+        name: recording_display_name(&path),
         session,
         inspector,
         last_tick: Instant::now(),
         ended: false,
     })
+}
+
+fn recording_display_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+fn is_acmi_path(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "acmi" | "zip" | "txt"
+    )
 }
 
 fn log_builder(level: Option<log::LevelFilter>) -> env_logger::Builder {

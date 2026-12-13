@@ -274,6 +274,7 @@ pub enum Action {
     FitTheater,
     ToggleMap,
     ToggleSettings,
+    TogglePause,
 }
 
 /// Keyboard bindings. Each action takes a list of keys, any of which triggers it; an empty
@@ -305,6 +306,9 @@ pub struct Keys {
     /// Show or hide the settings window.
     #[garde(skip)]
     pub toggle_settings: Vec<KeyChord>,
+    /// Pause or resume replay playback.
+    #[garde(skip)]
+    pub toggle_pause: Vec<KeyChord>,
 }
 
 impl Keys {
@@ -319,6 +323,7 @@ impl Keys {
             (&self.fit_theater, Action::FitTheater),
             (&self.toggle_map, Action::ToggleMap),
             (&self.toggle_settings, Action::ToggleSettings),
+            (&self.toggle_pause, Action::TogglePause),
         ]
         .into_iter()
         .flat_map(|(chords, action)| chords.iter().map(move |&chord| (chord, action)))
@@ -346,6 +351,7 @@ impl Default for Keys {
             fit_theater: keys(&[KeyCode::Home]),
             toggle_map: keys(&[KeyCode::KeyT]),
             toggle_settings: keys(&[KeyCode::F1]),
+            toggle_pause: keys(&[KeyCode::Space]),
         }
     }
 }

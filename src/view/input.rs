@@ -92,7 +92,10 @@ impl Held {
             Action::PanDown => Some(&mut self.down),
             Action::ZoomIn => Some(&mut self.zoom_in),
             Action::ZoomOut => Some(&mut self.zoom_out),
-            Action::FitTheater | Action::ToggleMap | Action::ToggleSettings => None,
+            Action::FitTheater
+            | Action::ToggleMap
+            | Action::ToggleSettings
+            | Action::TogglePause => None,
         }
     }
 }

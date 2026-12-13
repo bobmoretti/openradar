@@ -402,6 +402,9 @@ mod tests {
             config_path: None,
             available_maps: &["maps/Korea.jpg".to_owned()],
             fps: 60.0,
+            can_open_file: true,
+            world_time: None,
+            replay: None,
         };
         let ctx = egui::Context::default();
         let mut settings = Settings {

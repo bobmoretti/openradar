@@ -1,5 +1,6 @@
-//! The interface drawn over the map: a menu bar and the settings window.
+//! The interface drawn over the map: menu bar, status/playback bar, and settings window.
 
+mod playback;
 mod settings;
 
 use std::path::Path;
@@ -14,9 +15,27 @@ use crate::render::GuiFrame;
 pub enum Command {
     /// Apply and save this validated configuration.
     SetConfig(Box<Config>),
+    OpenRecordingDialog,
+    RestartReplay,
+    CloseReplay,
+    TogglePause,
+    SetPlaybackSpeed(f64),
     FitTheater,
     ToggleMap,
     Quit,
+}
+
+/// Time and entity count from the active world (replay or live telemetry).
+pub struct WorldTime<'a> {
+    pub reference_time: &'a str,
+    pub sim_time: f64,
+    pub entity_count: usize,
+}
+
+/// Replay-specific status shown in the bottom bar.
+pub struct ReplayStatus<'a> {
+    pub name: &'a str,
+    pub status: orng_world::Status,
 }
 
 /// Application state displayed in the current frame.
@@ -26,12 +45,17 @@ pub struct Status<'a> {
     /// Asset paths of available maps.
     pub available_maps: &'a [String],
     pub fps: f64,
+    pub can_open_file: bool,
+    pub world_time: Option<WorldTime<'a>>,
+    pub replay: Option<ReplayStatus<'a>>,
 }
 
 pub struct Gui {
     ctx: egui::Context,
     winit: egui_winit::State,
     settings: settings::Settings,
+    /// Dismissible notice (e.g. failed recording load) shown below the menu bar.
+    notice: Option<String>,
 }
 
 impl Gui {
@@ -51,6 +75,7 @@ impl Gui {
             ctx,
             winit,
             settings: settings::Settings::default(),
+            notice: None,
         }
     }
 
@@ -71,10 +96,15 @@ impl Gui {
         self.settings.open = !self.settings.open;
     }
 
-    /// Displays an error from executing a [`Command`].
+    /// Displays an error from saving or validating settings.
     pub fn show_problem(&mut self, problem: String) {
         self.settings.problem = Some(problem);
         self.settings.open = true;
+    }
+
+    /// Displays a non-blocking error banner (e.g. when a recording can't be opened).
+    pub fn show_notice(&mut self, message: String) {
+        self.notice = Some(message);
     }
 
     /// Lays out the interface for this frame.
@@ -82,8 +112,11 @@ impl Gui {
         let mut commands = Vec::new();
         let input = self.winit.take_egui_input(window);
         let settings = &mut self.settings;
+        let notice = &mut self.notice;
         let output = self.ctx.run_ui(input, |ui| {
             menu_bar(ui, status, settings, &mut commands);
+            notice_bar(ui, notice);
+            playback::show(ui, status, &mut commands);
             settings.show(ui, status, &mut commands);
         });
         self.winit
@@ -95,6 +128,22 @@ impl Gui {
         };
         (frame, commands)
     }
+}
+
+fn notice_bar(ui: &mut egui::Ui, notice: &mut Option<String>) {
+    let Some(message) = notice.clone() else {
+        return;
+    };
+    egui::Panel::top("notice bar").show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.colored_label(ui.visuals().error_fg_color, message);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("Dismiss").clicked() {
+                    *notice = None;
+                }
+            });
+        });
+    });
 }
 
 fn menu_bar(
@@ -110,6 +159,29 @@ fn menu_bar(
     egui::Panel::top("menu bar").show(ui, |ui| {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
+                if ui
+                    .add_enabled(status.can_open_file, egui::Button::new("Open Recording..."))
+                    .clicked()
+                {
+                    commands.push(Command::OpenRecordingDialog);
+                    ui.close();
+                }
+                let has_replay = status.replay.is_some();
+                if ui
+                    .add_enabled(has_replay, egui::Button::new("Restart Recording"))
+                    .clicked()
+                {
+                    commands.push(Command::RestartReplay);
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(has_replay, egui::Button::new("Close Recording"))
+                    .clicked()
+                {
+                    commands.push(Command::CloseReplay);
+                    ui.close();
+                }
+                ui.separator();
                 if ui.button("Quit").clicked() {
                     commands.push(Command::Quit);
                 }
