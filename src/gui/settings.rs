@@ -405,6 +405,7 @@ mod tests {
             can_open_file: true,
             world_time: None,
             replay: None,
+            has_annotations: false,
             selected_track: None,
             cursor_readout: None,
             pixels_per_meter: 0.001,

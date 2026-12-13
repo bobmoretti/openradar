@@ -22,6 +22,8 @@ pub enum Command {
     OpenRecordingDialog,
     RestartReplay,
     CloseReplay,
+    OpenIniDialog,
+    ClearIni,
     TogglePause,
     SetPlaybackSpeed(f64),
     SelectTrack(Option<ObjectId>),
@@ -62,6 +64,7 @@ pub struct Status<'a> {
     pub can_open_file: bool,
     pub world_time: Option<WorldTime<'a>>,
     pub replay: Option<ReplayStatus<'a>>,
+    pub has_annotations: bool,
     pub selected_track: Option<TrackSnapshot>,
     pub cursor_readout: Option<CursorReadout>,
     /// Logical pixels per world meter, for the scale bar.
@@ -214,6 +217,24 @@ fn menu_bar(
                     ui.close();
                 }
                 ui.separator();
+                if ui
+                    .add_enabled(status.can_open_file, egui::Button::new("Load Mission INI..."))
+                    .clicked()
+                {
+                    commands.push(Command::OpenIniDialog);
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(
+                        status.has_annotations,
+                        egui::Button::new("Clear Mission INI"),
+                    )
+                    .clicked()
+                {
+                    commands.push(Command::ClearIni);
+                    ui.close();
+                }
+                ui.separator();
                 if ui.button("Quit").clicked() {
                     commands.push(Command::Quit);
                 }
@@ -256,6 +277,9 @@ fn menu_bar(
                 changed |= ui.checkbox(&mut layers.lock_lines, "Lock Lines").changed();
                 changed |= ui
                     .checkbox(&mut layers.surface_labels, "Ground / Sea Labels")
+                    .changed();
+                changed |= ui
+                    .checkbox(&mut layers.annotations, "Mission INI Annotations")
                     .changed();
                 ui.separator();
                 changed |= ui

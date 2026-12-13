@@ -23,6 +23,7 @@ bullseye = true
 velocity_vectors = true
 lock_lines = true
 surface_labels = false
+annotations = true
 other = false
 
 [radar]
@@ -43,6 +44,11 @@ orange = "#ff8c38"
 white = "#e8eef5"
 brown = "#c48f65"
 black = "#8a93a6"
+
+[annotations]
+# Color and line width of BMS .ini steerpoint lines and PPT threat rings.
+color = "#f59e0b"
+line_width = 2.0
 
 [navigation]
 # North reference for bearings and bullseye radials: "auto", "magnetic", or "true".

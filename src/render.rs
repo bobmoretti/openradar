@@ -24,7 +24,8 @@ use map::MapPipeline;
 pub use map::Quad;
 use markers::Markers;
 
-use crate::config::{Layers, Radar, Vsync};
+use crate::bms_ini::MissionAnnotations;
+use crate::config::{Annotations, Layers, Radar, Vsync};
 use crate::tactical::{self, Category, NM_TO_METERS};
 use crate::view::Camera;
 
@@ -34,7 +35,10 @@ pub struct FrameView<'a> {
     pub map: Option<(TextureHandle, Quad, f32)>,
     /// World whose entities to render, and the camera used to project them.
     pub entities: Option<(&'a mut World, Camera)>,
-    /// Camera used for map-space overlays (e.g. BRAA ruler) even when no world is loaded.
+    /// Optional Falcon BMS `.ini` mission annotations (steerpoint lines and PPT rings).
+    pub annotations: Option<&'a MissionAnnotations>,
+    pub annotation_style: Annotations,
+    /// Camera used for map-space overlays (e.g. annotations and BRAA ruler) even without a world.
     pub camera: Camera,
     pub layers: Layers,
     pub radar: Radar,
@@ -162,6 +166,21 @@ impl Renderer {
 
         circle_buf.clear();
         line_buf.clear();
+        labels.begin_frame(core);
+
+        if view.layers.annotations
+            && let Some(annotations) = view.annotations
+        {
+            build_annotations(
+                annotations,
+                &view.annotation_style,
+                view.scale_factor,
+                circle_buf,
+                line_buf,
+            );
+            labels.prepare_annotations(annotations, &view.camera, view.annotation_style.color.0);
+        }
+
         if let Some((world, camera)) = &mut view.entities {
             build_tactical_overlays(
                 world,
@@ -172,8 +191,7 @@ impl Renderer {
                 circle_buf,
                 line_buf,
             );
-            labels.prepare(
-                core,
+            labels.prepare_world(
                 world,
                 camera,
                 &view.layers,
@@ -211,12 +229,51 @@ impl Renderer {
                     view.hovered,
                     view.selected,
                 );
-                labels.draw(pass);
             }
+            labels.draw(pass);
             if let Some(frame) = &view.gui {
                 gui.draw(pass, frame);
             }
         })
+    }
+}
+
+/// Populates Falcon BMS `.ini` steerpoint polylines and PPT threat circles.
+fn build_annotations(
+    annotations: &MissionAnnotations,
+    style: &Annotations,
+    scale_factor: f64,
+    circles: &mut Vec<CircleInstance>,
+    lines: &mut Vec<LineInstance>,
+) {
+    let mut color = style.color.to_linear();
+    color[3] = 0.80;
+    let width_px = (style.line_width * scale_factor) as f32;
+
+    for poly in &annotations.lines {
+        for pair in poly.windows(2) {
+            lines.push(LineInstance {
+                color,
+                a: pair[0],
+                b: pair[1],
+                width_px,
+                flags: FLAG_HALO,
+                padding: [0; 2],
+            });
+        }
+    }
+
+    let mut ring_color = style.color.to_linear();
+    ring_color[3] = 0.72;
+    for threat in &annotations.threats {
+        if threat.radius_m > 0.0 {
+            circles.push(CircleInstance {
+                color: ring_color,
+                center: threat.center,
+                radius_m: threat.radius_m,
+                width_px,
+            });
+        }
     }
 }
 

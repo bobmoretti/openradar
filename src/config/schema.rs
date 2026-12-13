@@ -21,6 +21,8 @@ pub struct Config {
     #[garde(dive)]
     pub radar: Radar,
     #[garde(dive)]
+    pub annotations: Annotations,
+    #[garde(dive)]
     pub navigation: Navigation,
     #[garde(dive)]
     pub text: Text,
@@ -152,6 +154,9 @@ pub struct Layers {
     /// Show text labels on ground and naval units (air and missile labels stay on).
     #[garde(skip)]
     pub surface_labels: bool,
+    /// Falcon BMS `.ini` mission lines and pre-planned threat rings.
+    #[garde(skip)]
+    pub annotations: bool,
     /// Chaff, flares, bombs, buildings, and other non-tactical objects.
     #[garde(skip)]
     pub other: bool,
@@ -169,6 +174,7 @@ impl Default for Layers {
             velocity_vectors: true,
             lock_lines: true,
             surface_labels: false,
+            annotations: true,
             other: false,
         }
     }
@@ -204,6 +210,28 @@ impl Default for Radar {
             bullseye_rings: 6,
             bullseye_ring_nm: 20.0,
             colors: RadarColors::default(),
+        }
+    }
+}
+
+/// Appearance of Falcon BMS `.ini` mission annotations (steerpoint lines and PPT rings).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Validate)]
+#[serde(default)]
+#[schemars(deny_unknown_fields)]
+pub struct Annotations {
+    /// Color of steerpoint lines and threat rings.
+    #[garde(skip)]
+    pub color: Color,
+    /// Line thickness, in pixels before display scaling.
+    #[garde(range(min = 1.0, max = 8.0))]
+    pub line_width: f64,
+}
+
+impl Default for Annotations {
+    fn default() -> Self {
+        Self {
+            color: Color([0xf5, 0x9e, 0x0b]),
+            line_width: 2.0,
         }
     }
 }

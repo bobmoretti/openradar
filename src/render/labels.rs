@@ -6,6 +6,7 @@ use orng_text::{Style, Text};
 use orng_world::World;
 
 use super::markers;
+use crate::bms_ini::MissionAnnotations;
 use crate::config::{Layers, Radar};
 use crate::tactical::{self, Category, NM_TO_METERS};
 use crate::view::Camera;
@@ -62,16 +63,44 @@ impl Labels {
         self.text.rebuild();
     }
 
-    /// Exposes the underlying text renderer for centered annotation labels (e.g. PPT threats).
-    #[allow(dead_code)]
-    pub fn add_centered(&mut self, text: &str, center: [f32; 2], style: &Style) {
-        self.text.add_centered(text, center, style);
+    /// Resets per-frame text state and applies finished glyph pages. Call once per frame
+    /// before preparing annotation or entity labels.
+    pub fn begin_frame(&mut self, core: &mut VulkanCore) {
+        self.text.update(core);
+    }
+
+    /// Lays out centered labels for BMS `.ini` PPT threat rings.
+    pub fn prepare_annotations(
+        &mut self,
+        annotations: &MissionAnnotations,
+        camera: &Camera,
+        color_rgb: [u8; 3],
+    ) {
+        let viewport = camera.viewport();
+        let style = Style {
+            color: [color_rgb[0], color_rgb[1], color_rgb[2], 0xf0],
+            background: Some([0x10, 0x14, 0x18, 0xa8]),
+        };
+        for threat in &annotations.threats {
+            if threat.name.is_empty() {
+                continue;
+            }
+            let screen = camera.world_to_screen(DVec2::from(threat.center.map(f64::from)));
+            if screen.x > -60.0
+                && screen.x < viewport.x + 60.0
+                && screen.y > -30.0
+                && screen.y < viewport.y + 30.0
+            {
+                self.text
+                    .add_centered(&threat.name, [screen.x as f32, screen.y as f32], &style);
+            }
+        }
     }
 
     /// Lays out tactical datablocks and bullseye ring labels for this frame.
-    pub fn prepare(
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_world(
         &mut self,
-        core: &mut VulkanCore,
         world: &World,
         camera: &Camera,
         layers: &Layers,
@@ -79,7 +108,6 @@ impl Labels {
         mag_var_deg: f64,
         scale_factor: f64,
     ) {
-        self.text.update(core);
         let viewport = camera.viewport();
 
         // 1. Subtle bullseye range-ring distance labels along the magnetic north radial.

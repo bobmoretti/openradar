@@ -1,4 +1,5 @@
 mod assets;
+mod bms_ini;
 mod config;
 mod gui;
 mod render;
@@ -75,6 +76,10 @@ struct Cli {
     #[arg(long, value_name = "FILE", requires = "inspector")]
     log_file: Option<PathBuf>,
 
+    /// Load a Falcon BMS `.ini` mission file (steerpoint lines and PPT threat rings).
+    #[arg(long, value_name = "FILE")]
+    ini: Option<PathBuf>,
+
     /// Settings file to use instead of the one next to the executable or in the user's config
     /// directory.
     #[arg(long, value_name = "FILE")]
@@ -86,6 +91,8 @@ enum UserEvent {
     ConfigChanged(Box<Config>),
     /// User picked a recording from the native file dialog (or cancelled).
     RecordingPicked(Option<PathBuf>),
+    /// User picked a Falcon BMS `.ini` file from the native file dialog (or cancelled).
+    IniPicked(Option<PathBuf>),
 }
 
 struct App {
@@ -103,6 +110,7 @@ struct App {
     proxy: EventLoopProxy<UserEvent>,
     file_dialog_open: Arc<AtomicBool>,
     replay: Option<Replay>,
+    annotations: Option<bms_ini::MissionAnnotations>,
     /// Preserved across closing/reopening a recording when launched with `--inspector`.
     detached_inspector: Option<orng_inspector::Host>,
     state: Option<Running>,
@@ -272,6 +280,46 @@ impl App {
         self.open_recording(&path, speed);
     }
 
+    fn open_ini_dialog(&self) {
+        if self.file_dialog_open.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let proxy = self.proxy.clone();
+        let flag = Arc::clone(&self.file_dialog_open);
+        std::thread::Builder::new()
+            .name("file-dialog".into())
+            .spawn(move || {
+                let picked = rfd::FileDialog::new()
+                    .set_title("Load Falcon BMS Mission INI")
+                    .add_filter("BMS Mission INI", &["ini"])
+                    .pick_file();
+                flag.store(false, Ordering::Release);
+                let _ = proxy.send_event(UserEvent::IniPicked(picked));
+            })
+            .expect("Failed to spawn file dialog thread");
+    }
+
+    fn load_ini(&mut self, path: &Path) {
+        match bms_ini::MissionAnnotations::load(path) {
+            Ok(ann) => {
+                log::info!(
+                    "Loaded {} ({} lines, {} PPT threats)",
+                    ann.name,
+                    ann.lines.len(),
+                    ann.threats.len()
+                );
+                self.annotations = Some(ann);
+            }
+            Err(err) => {
+                let msg = format!("Can't load {}: {err}", path.display());
+                log::error!("{msg}");
+                if let Some(state) = &mut self.state {
+                    state.gui.show_notice(msg);
+                }
+            }
+        }
+    }
+
     fn run(&mut self, command: gui::Command, event_loop: &ActiveEventLoop) {
         match command {
             gui::Command::SetConfig(config) => {
@@ -281,6 +329,12 @@ impl App {
             gui::Command::OpenRecordingDialog => self.open_recording_dialog(),
             gui::Command::RestartReplay => self.restart_replay(),
             gui::Command::CloseReplay => self.close_replay(),
+            gui::Command::OpenIniDialog => self.open_ini_dialog(),
+            gui::Command::ClearIni => {
+                if let Some(ann) = self.annotations.take() {
+                    log::info!("Cleared mission INI {}", ann.name);
+                }
+            }
             gui::Command::TogglePause => {
                 if let Some(replay) = &mut self.replay {
                     replay.session.toggle_paused();
@@ -474,6 +528,8 @@ impl ApplicationHandler<UserEvent> for App {
                 self.open_recording(&path, speed);
             }
             UserEvent::RecordingPicked(None) => (),
+            UserEvent::IniPicked(Some(path)) => self.load_ini(&path),
+            UserEvent::IniPicked(None) => (),
         }
     }
 
@@ -559,7 +615,9 @@ impl ApplicationHandler<UserEvent> for App {
                 event_loop.exit()
             }
             WindowEvent::DroppedFile(path) => {
-                if is_acmi_path(&path) {
+                if is_ini_path(&path) {
+                    self.load_ini(&path);
+                } else if is_acmi_path(&path) {
                     let speed = self
                         .replay
                         .as_ref()
@@ -682,6 +740,7 @@ impl ApplicationHandler<UserEvent> for App {
                     can_open_file: !self.file_dialog_open.load(Ordering::Relaxed),
                     world_time,
                     replay: replay_status,
+                    has_annotations: self.annotations.is_some(),
                     selected_track,
                     cursor_readout,
                     pixels_per_meter: camera.scale() / scale_factor,
@@ -702,6 +761,8 @@ impl ApplicationHandler<UserEvent> for App {
                         .replay
                         .as_mut()
                         .map(|replay| (replay.session.world_mut(), camera)),
+                    annotations: self.annotations.as_ref(),
+                    annotation_style: self.config.annotations,
                     camera,
                     layers: self.config.layers,
                     radar: self.config.radar,
@@ -811,6 +872,25 @@ fn main() -> ExitCode {
         },
     };
 
+    let annotations = match cli.ini.as_deref() {
+        None => None,
+        Some(path) => match bms_ini::MissionAnnotations::load(path) {
+            Ok(ann) => {
+                log::info!(
+                    "Loaded {} ({} lines, {} PPT threats)",
+                    ann.name,
+                    ann.lines.len(),
+                    ann.threats.len()
+                );
+                Some(ann)
+            }
+            Err(err) => {
+                eprintln!("orng: {}: {err}", path.display());
+                return ExitCode::from(2);
+            }
+        },
+    };
+
     let event_loop = EventLoop::<UserEvent>::with_user_event()
         .build()
         .expect("Failed to create event loop.");
@@ -838,6 +918,7 @@ fn main() -> ExitCode {
         proxy,
         file_dialog_open: Arc::new(AtomicBool::new(false)),
         replay,
+        annotations,
         detached_inspector: None,
         state: None,
     };
@@ -905,6 +986,12 @@ fn is_acmi_path(path: &Path) -> bool {
         ext.to_ascii_lowercase().as_str(),
         "acmi" | "zip" | "txt"
     )
+}
+
+fn is_ini_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("ini"))
 }
 
 fn log_builder(level: Option<log::LevelFilter>) -> env_logger::Builder {
