@@ -11,6 +11,7 @@ use crate::view::Camera;
 pub(crate) const FLAG_SCREEN_OFFSET: u32 = 1 << 0;
 pub(crate) const FLAG_PULSE: u32 = 1 << 1;
 pub(crate) const FLAG_HALO: u32 = 1 << 2;
+pub(crate) const FLAG_SOFT_HALO: u32 = 1 << 3;
 
 /// `LineInstance` in `shaders/lines.slang`.
 #[repr(C)]

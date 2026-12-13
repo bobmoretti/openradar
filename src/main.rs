@@ -681,6 +681,22 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                     _ => None,
                 };
+                let bullseye_world = self
+                    .replay
+                    .as_ref()
+                    .and_then(|r| tactical::find_bullseye(r.session.world()))
+                    .map(|be| DVec2::from(be.map(f64::from)));
+                let bullseye_hud = bullseye_world.map(|be_w| {
+                    let be_px = camera.world_to_screen(be_w);
+                    let view_center_w = camera.screen_to_world(camera.viewport() * 0.5);
+                    gui::BullseyeHud {
+                        screen_logical: [
+                            (be_px.x / scale_factor) as f32,
+                            (be_px.y / scale_factor) as f32,
+                        ],
+                        dist_from_center_nm: tactical::world_distance_nm(view_center_w, be_w),
+                    }
+                });
                 let cursor_readout = map_cursor.map(|cursor_px| {
                     let cursor_w = camera.screen_to_world(cursor_px);
                     let braa = braa_ruler.map(|(start_w, end_w)| {
@@ -689,17 +705,12 @@ impl ApplicationHandler<UserEvent> for App {
                             tactical::world_distance_nm(start_w, end_w),
                         )
                     });
-                    let bullseye = self
-                        .replay
-                        .as_ref()
-                        .and_then(|r| tactical::find_bullseye(r.session.world()))
-                        .map(|be| {
-                            let be_w = DVec2::from(be.map(f64::from));
-                            (
-                                tactical::world_bearing_deg(be_w, cursor_w, mag_var_deg),
-                                tactical::world_distance_nm(be_w, cursor_w),
-                            )
-                        });
+                    let bullseye = bullseye_world.map(|be_w| {
+                        (
+                            tactical::world_bearing_deg(be_w, cursor_w, mag_var_deg),
+                            tactical::world_distance_nm(be_w, cursor_w),
+                        )
+                    });
                     gui::CursorReadout {
                         cursor_logical: [
                             (cursor_px.x / scale_factor) as f32,
@@ -743,6 +754,7 @@ impl ApplicationHandler<UserEvent> for App {
                     has_annotations: self.annotations.is_some(),
                     selected_track,
                     cursor_readout,
+                    bullseye_hud,
                     pixels_per_meter: camera.scale() / scale_factor,
                 };
                 let (gui, commands) = state.gui.frame(&state.window, &status);

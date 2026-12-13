@@ -11,7 +11,7 @@ use orng_world::ObjectId;
 use winit::event::{ElementState, WindowEvent};
 use winit::window::Window;
 
-use crate::config::Config;
+use crate::config::{BullseyePointer, Config};
 use crate::render::GuiFrame;
 use crate::tactical::TrackSnapshot;
 
@@ -54,6 +54,12 @@ pub struct ReplayStatus<'a> {
     pub status: orng_world::Status,
 }
 
+/// Bullseye screen geometry for directional cursor / edge pointers.
+pub struct BullseyeHud {
+    pub screen_logical: [f32; 2],
+    pub dist_from_center_nm: f64,
+}
+
 /// Application state displayed in the current frame.
 pub struct Status<'a> {
     pub config: &'a Config,
@@ -67,6 +73,7 @@ pub struct Status<'a> {
     pub has_annotations: bool,
     pub selected_track: Option<TrackSnapshot>,
     pub cursor_readout: Option<CursorReadout>,
+    pub bullseye_hud: Option<BullseyeHud>,
     /// Logical pixels per world meter, for the scale bar.
     pub pixels_per_meter: f64,
 }
@@ -263,6 +270,7 @@ fn menu_bar(
             });
             ui.menu_button("Layers", |ui| {
                 let mut layers = status.config.layers;
+                let mut radar = status.config.radar;
                 let mut changed = false;
                 changed |= ui.checkbox(&mut layers.fixed_wing, "Fixed Wing").changed();
                 changed |= ui.checkbox(&mut layers.rotary_wing, "Rotary Wing").changed();
@@ -271,6 +279,28 @@ fn menu_bar(
                 changed |= ui.checkbox(&mut layers.sea, "Sea").changed();
                 ui.separator();
                 changed |= ui.checkbox(&mut layers.bullseye, "Bullseye").changed();
+                changed |= ui
+                    .checkbox(&mut layers.bullseye_spokes, "Bullseye Spokes")
+                    .changed();
+                changed |= ui
+                    .checkbox(&mut radar.bullseye_dynamic_grid, "Dynamic Bullseye Grid")
+                    .changed();
+                ui.menu_button("Bullseye Pointer", |ui| {
+                    for (mode, label) in [
+                        (BullseyePointer::Both, "Cursor + Offscreen Edge"),
+                        (BullseyePointer::Cursor, "Cursor Only"),
+                        (BullseyePointer::Edge, "Offscreen Edge Only"),
+                        (BullseyePointer::Off, "Off"),
+                    ] {
+                        if ui
+                            .selectable_value(&mut radar.bullseye_pointer, mode, label)
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                    }
+                });
+                ui.separator();
                 changed |= ui
                     .checkbox(&mut layers.velocity_vectors, "Velocity Vectors")
                     .changed();
@@ -288,6 +318,7 @@ fn menu_bar(
                 if changed {
                     let mut next = status.config.clone();
                     next.layers = layers;
+                    next.radar = radar;
                     commands.push(Command::SetConfig(Box::new(next)));
                 }
             });

@@ -408,6 +408,7 @@ mod tests {
             has_annotations: false,
             selected_track: None,
             cursor_readout: None,
+            bullseye_hud: None,
             pixels_per_meter: 0.001,
         };
         let ctx = egui::Context::default();

@@ -7,7 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use winit::keyboard::KeyCode;
 
-use super::types::{Color, KeyChord, MouseButton, NorthMode, Vsync};
+use super::types::{BullseyePointer, Color, KeyChord, MouseButton, NorthMode, Vsync};
 
 /// OpenRadar NG settings.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, Validate)]
@@ -145,6 +145,9 @@ pub struct Layers {
     /// Bullseye marker and range rings.
     #[garde(skip)]
     pub bullseye: bool,
+    /// Radial bearing spokes radiating from the bullseye.
+    #[garde(skip)]
+    pub bullseye_spokes: bool,
     /// Heading and speed vectors for airborne contacts.
     #[garde(skip)]
     pub velocity_vectors: bool,
@@ -171,6 +174,7 @@ impl Default for Layers {
             ground: true,
             sea: true,
             bullseye: true,
+            bullseye_spokes: true,
             velocity_vectors: true,
             lock_lines: true,
             surface_labels: false,
@@ -189,14 +193,20 @@ pub struct Radar {
     #[garde(range(min = 8.0, max = 40.0))]
     pub icon_size: f64,
     /// Line thickness of contact symbols, in pixels before display scaling.
-    #[garde(range(min = 1.0, max = 4.0))]
+    #[garde(range(min = 1.0, max = 5.0))]
     pub stroke_width: f64,
-    /// Number of concentric range rings around bullseye.
+    /// Dynamically refine bullseye ring spacing and radial spokes as you zoom.
+    #[garde(skip)]
+    pub bullseye_dynamic_grid: bool,
+    /// Number of concentric range rings around bullseye (used when dynamic grid is off).
     #[garde(range(min = 1, max = 20))]
     pub bullseye_rings: u32,
-    /// Spacing between concentric bullseye rings, in nautical miles.
+    /// Spacing between concentric bullseye rings, in nautical miles (used when dynamic grid is off).
     #[garde(range(min = 5.0, max = 100.0))]
     pub bullseye_ring_nm: f64,
+    /// Directional pointer toward bullseye: "off", "cursor", "edge", or "both".
+    #[garde(skip)]
+    pub bullseye_pointer: BullseyePointer,
     /// High-contrast tactical color palette mapped from Tacview contact colors.
     #[garde(dive)]
     pub colors: RadarColors,
@@ -205,10 +215,12 @@ pub struct Radar {
 impl Default for Radar {
     fn default() -> Self {
         Self {
-            icon_size: 16.0,
-            stroke_width: 1.8,
+            icon_size: 20.0,
+            stroke_width: 2.2,
+            bullseye_dynamic_grid: true,
             bullseye_rings: 6,
             bullseye_ring_nm: 20.0,
+            bullseye_pointer: BullseyePointer::Both,
             colors: RadarColors::default(),
         }
     }
@@ -222,16 +234,24 @@ pub struct Annotations {
     /// Color of steerpoint lines and threat rings.
     #[garde(skip)]
     pub color: Color,
-    /// Line thickness, in pixels before display scaling.
+    /// Steerpoint line thickness, in pixels before display scaling.
     #[garde(range(min = 1.0, max = 8.0))]
     pub line_width: f64,
+    /// PPT threat circle stroke thickness, in pixels before display scaling.
+    #[garde(range(min = 1.0, max = 8.0))]
+    pub threat_stroke_width: f64,
+    /// Subtle translucent fill opacity inside PPT threat circles, from 0 (outline only) to 0.4.
+    #[garde(range(min = 0.0, max = 0.4))]
+    pub threat_fill_opacity: f64,
 }
 
 impl Default for Annotations {
     fn default() -> Self {
         Self {
             color: Color([0xf5, 0x9e, 0x0b]),
-            line_width: 2.0,
+            line_width: 2.2,
+            threat_stroke_width: 2.5,
+            threat_fill_opacity: 0.06,
         }
     }
 }

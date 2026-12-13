@@ -20,6 +20,7 @@ missiles = true
 ground = true
 sea = true
 bullseye = true
+bullseye_spokes = true
 velocity_vectors = true
 lock_lines = true
 surface_labels = false
@@ -28,11 +29,15 @@ other = false
 
 [radar]
 # Contact symbol size and stroke width, in pixels before display scaling.
-icon_size = 16.0
-stroke_width = 1.8
-# Bullseye range ring count (1 to 20) and spacing in nautical miles (5 to 100).
+icon_size = 20.0
+stroke_width = 2.2
+# Dynamically refine bullseye ring spacing and radial spokes as you zoom.
+bullseye_dynamic_grid = true
+# Fixed bullseye ring count (1 to 20) and spacing in NM (5 to 100) when dynamic grid is off.
 bullseye_rings = 6
 bullseye_ring_nm = 20.0
+# Directional pointer toward bullseye: "off", "cursor", "edge", or "both".
+bullseye_pointer = "both"
 
 [radar.colors]
 # High-contrast tactical colors mapped from Tacview's color names.
@@ -46,9 +51,11 @@ brown = "#c48f65"
 black = "#8a93a6"
 
 [annotations]
-# Color and line width of BMS .ini steerpoint lines and PPT threat rings.
+# Color, line width, and PPT threat ring stroke/fill for BMS .ini mission annotations.
 color = "#f59e0b"
-line_width = 2.0
+line_width = 2.2
+threat_stroke_width = 2.5
+threat_fill_opacity = 0.06
 
 [navigation]
 # North reference for bearings and bullseye radials: "auto", "magnetic", or "true".

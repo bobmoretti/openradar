@@ -15,6 +15,9 @@ pub(crate) struct CircleInstance {
     pub center: [f32; 2],
     pub radius_m: f32,
     pub width_px: f32,
+    pub halo_alpha: f32,
+    pub fill_alpha: f32,
+    pub padding: [u32; 2],
 }
 
 /// `Circles` in `shaders/circles.slang`.

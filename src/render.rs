@@ -7,6 +7,7 @@ use orng_gpu::{PresentMode, Texture, TextureHandle, VulkanCore};
 use orng_world::{ObjectId, World};
 use winit::raw_window_handle::{DisplayHandle, WindowHandle};
 
+mod bullseye;
 mod circles;
 mod gui;
 mod labels;
@@ -14,6 +15,7 @@ mod lines;
 mod map;
 mod markers;
 
+use bullseye::BullseyeGrid;
 use circles::{CircleInstance, Circles};
 pub use gui::GuiFrame;
 use gui::GuiRenderer;
@@ -26,7 +28,7 @@ use markers::Markers;
 
 use crate::bms_ini::MissionAnnotations;
 use crate::config::{Annotations, Layers, Radar, Vsync};
-use crate::tactical::{self, Category, NM_TO_METERS};
+use crate::tactical::{self, Category};
 use crate::view::Camera;
 
 /// Content to render in one frame.
@@ -182,11 +184,25 @@ impl Renderer {
         }
 
         if let Some((world, camera)) = &mut view.entities {
+            let bullseye_grid = if view.layers.bullseye {
+                tactical::find_bullseye(world).map(|center| {
+                    BullseyeGrid::build(
+                        center,
+                        camera,
+                        &view.layers,
+                        &view.radar,
+                        view.mag_var_deg,
+                        view.scale_factor,
+                    )
+                })
+            } else {
+                None
+            };
             build_tactical_overlays(
                 world,
+                bullseye_grid.as_ref(),
                 &view.layers,
                 &view.radar,
-                view.mag_var_deg,
                 view.scale_factor,
                 circle_buf,
                 line_buf,
@@ -194,9 +210,9 @@ impl Renderer {
             labels.prepare_world(
                 world,
                 camera,
+                bullseye_grid.as_ref(),
                 &view.layers,
                 &view.radar,
-                view.mag_var_deg,
                 view.scale_factor,
             );
         }
@@ -247,8 +263,9 @@ fn build_annotations(
     lines: &mut Vec<LineInstance>,
 ) {
     let mut color = style.color.to_linear();
-    color[3] = 0.80;
-    let width_px = (style.line_width * scale_factor) as f32;
+    color[3] = 0.88;
+    let line_width_px = (style.line_width * scale_factor) as f32;
+    let threat_width_px = (style.threat_stroke_width * scale_factor) as f32;
 
     for poly in &annotations.lines {
         for pair in poly.windows(2) {
@@ -256,7 +273,7 @@ fn build_annotations(
                 color,
                 a: pair[0],
                 b: pair[1],
-                width_px,
+                width_px: line_width_px,
                 flags: FLAG_HALO,
                 padding: [0; 2],
             });
@@ -264,71 +281,38 @@ fn build_annotations(
     }
 
     let mut ring_color = style.color.to_linear();
-    ring_color[3] = 0.72;
+    ring_color[3] = 0.94;
+    let fill_alpha = style.threat_fill_opacity as f32;
     for threat in &annotations.threats {
         if threat.radius_m > 0.0 {
             circles.push(CircleInstance {
                 color: ring_color,
                 center: threat.center,
                 radius_m: threat.radius_m,
-                width_px,
+                width_px: threat_width_px,
+                halo_alpha: 0.86,
+                fill_alpha,
+                padding: [0; 2],
             });
         }
     }
 }
 
-/// Populates bullseye range rings/crosshairs, radar lock lines, and airborne velocity vectors.
+/// Populates bullseye grid, radar lock lines, and airborne velocity vectors.
 fn build_tactical_overlays(
     world: &mut World,
+    bullseye_grid: Option<&BullseyeGrid>,
     layers: &Layers,
     radar: &Radar,
-    mag_var_deg: f64,
     scale_factor: f64,
     circles: &mut Vec<CircleInstance>,
     lines: &mut Vec<LineInstance>,
 ) {
     let px = scale_factor as f32;
 
-    // 1. Bullseye range rings and magnetic-rotated crosshairs.
-    if layers.bullseye
-        && let Some(center) = tactical::find_bullseye(world)
-    {
-        let step_m = (radar.bullseye_ring_nm * NM_TO_METERS) as f32;
-        for i in 1..=radar.bullseye_rings {
-            let alpha = if i % 2 == 0 { 0.34 } else { 0.20 };
-            circles.push(CircleInstance {
-                color: [0.85, 0.90, 0.96, alpha],
-                center,
-                radius_m: step_m * i as f32,
-                width_px: 1.15 * px,
-            });
-        }
-        let half_len = step_m * (radar.bullseye_rings + 1) as f32;
-        let rad = (mag_var_deg as f32).to_radians();
-        let (s, c) = rad.sin_cos();
-        // Magnetic North-South axis (rotated by mag_var_deg from true north).
-        let ns_dx = half_len * s;
-        let ns_dy = half_len * c;
-        // Perpendicular Magnetic East-West axis.
-        let ew_dx = half_len * c;
-        let ew_dy = -half_len * s;
-        let axis_color = [0.90, 0.94, 1.0, 0.36];
-        lines.push(LineInstance {
-            color: axis_color,
-            a: [center[0] - ns_dx, center[1] - ns_dy],
-            b: [center[0] + ns_dx, center[1] + ns_dy],
-            width_px: 1.2 * px,
-            flags: 0,
-            padding: [0; 2],
-        });
-        lines.push(LineInstance {
-            color: axis_color,
-            a: [center[0] - ew_dx, center[1] - ew_dy],
-            b: [center[0] + ew_dx, center[1] + ew_dy],
-            width_px: 1.2 * px,
-            flags: 0,
-            padding: [0; 2],
-        });
+    // 1. Dynamic bullseye range rings and magnetic radial spokes.
+    if let Some(grid) = bullseye_grid {
+        grid.emit_geometry(scale_factor, circles, lines);
     }
 
     // 2. Radar lock lines (animated pulse from locker to target).

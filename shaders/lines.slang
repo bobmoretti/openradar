@@ -27,6 +27,7 @@ struct Lines {
 static const uint FLAG_SCREEN_OFFSET = 1u << 0u;
 static const uint FLAG_PULSE         = 1u << 1u;
 static const uint FLAG_HALO          = 1u << 2u;
+static const uint FLAG_SOFT_HALO     = 1u << 3u;
 
 struct VertexOut {
     float4 position : SV_Position;
@@ -62,7 +63,7 @@ VertexOut vertexMain(uint id: SV_VulkanVertexID, uint index: SV_VulkanInstanceID
 
     float2 tangent = dir / segLen;
     float2 normal = float2(-tangent.y, tangent.x);
-    float halo = ((inst.flags & FLAG_HALO) != 0u) ? 1.15 : 0.0;
+    float halo = ((inst.flags & (FLAG_HALO | FLAG_SOFT_HALO)) != 0u) ? 1.55 : 0.0;
     float pad = out.halfWidth + halo + 1.0;
 
     float along = ((id & 1u) == 0u) ? -pad : (segLen + pad);
@@ -85,8 +86,12 @@ float4 fragmentMain(VertexOut in) : SV_Target {
 
     float4 outColor = float4(0.0);
     if ((in.flags & FLAG_HALO) != 0u) {
-        float haloAlpha = saturate(0.5 - (d - 1.15)) * 0.72 * in.color.a;
-        float3 haloRgb = float3(0.012, 0.016, 0.026);
+        float haloAlpha = saturate(0.5 - (d - 1.50)) * 0.86 * in.color.a;
+        float3 haloRgb = float3(0.008, 0.012, 0.020);
+        outColor = over(float4(haloRgb * haloAlpha, haloAlpha), outColor);
+    } else if ((in.flags & FLAG_SOFT_HALO) != 0u) {
+        float haloAlpha = saturate(0.5 - (d - 1.25)) * 0.55;
+        float3 haloRgb = float3(0.008, 0.012, 0.020);
         outColor = over(float4(haloRgb * haloAlpha, haloAlpha), outColor);
     }
 

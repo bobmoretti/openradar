@@ -193,6 +193,21 @@ pub enum NorthMode {
     True,
 }
 
+/// Directional indicator pointing toward the bullseye origin.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum BullseyePointer {
+    /// Disabled.
+    Off,
+    /// Subtle directional chevron beside the cursor pointing toward bullseye.
+    Cursor,
+    /// Arrow clamped along the window edge when bullseye is offscreen.
+    Edge,
+    /// Both the cursor pointer and the offscreen window-edge arrow.
+    #[default]
+    Both,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

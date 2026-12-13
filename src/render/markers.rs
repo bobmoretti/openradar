@@ -44,10 +44,10 @@ pub(crate) fn category_scale(category: Category) -> f32 {
     match category {
         Category::FixedWing | Category::RotaryWing => 1.0,
         Category::Bullseye => 1.05,
-        Category::Sea => 0.9,
-        Category::Missile => 0.85,
-        Category::Ground => 0.72,
-        Category::Other => 0.55,
+        Category::Sea => 0.95,
+        Category::Missile => 0.95,
+        Category::Ground => 0.82,
+        Category::Other => 0.65,
     }
 }
 

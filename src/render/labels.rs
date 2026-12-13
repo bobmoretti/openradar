@@ -5,10 +5,11 @@ use orng_gpu::{Pass, VulkanCore};
 use orng_text::{Style, Text};
 use orng_world::World;
 
+use super::bullseye::BullseyeGrid;
 use super::markers;
 use crate::bms_ini::MissionAnnotations;
 use crate::config::{Layers, Radar};
-use crate::tactical::{self, Category, NM_TO_METERS};
+use crate::tactical::{self, Category};
 use crate::view::Camera;
 
 /// Space between a marker and the box behind its label, in pixels.
@@ -97,47 +98,97 @@ impl Labels {
         }
     }
 
-    /// Lays out tactical datablocks and bullseye ring labels for this frame.
+    /// Lays out tactical datablocks and bullseye ring/radial labels for this frame.
     #[allow(clippy::too_many_arguments)]
     pub fn prepare_world(
         &mut self,
         world: &World,
         camera: &Camera,
+        bullseye_grid: Option<&BullseyeGrid>,
         layers: &Layers,
         radar: &Radar,
-        mag_var_deg: f64,
         scale_factor: f64,
     ) {
         let viewport = camera.viewport();
 
-        // 1. Subtle bullseye range-ring distance labels along the magnetic north radial.
-        if layers.bullseye
-            && let Some(center) = tactical::find_bullseye(world)
-        {
-            let step_m = radar.bullseye_ring_nm * NM_TO_METERS;
-            if step_m * camera.scale() >= 28.0 * scale_factor {
-                let rad = mag_var_deg.to_radians();
-                let (s, c) = rad.sin_cos();
-                let ring_style = Style {
-                    color: [0xd4, 0xde, 0xeb, 0xb8],
-                    background: Some([0x10, 0x14, 0x18, 0x70]),
-                };
-                for i in 1..=radar.bullseye_rings {
-                    let dist_m = step_m * i as f64;
-                    let world_pos = DVec2::new(
-                        center[0] as f64 + dist_m * s,
-                        center[1] as f64 + dist_m * c,
-                    );
-                    let screen = camera.world_to_screen(world_pos);
-                    if screen.x > -40.0
-                        && screen.x < viewport.x + 40.0
-                        && screen.y > -20.0
-                        && screen.y < viewport.y + 20.0
-                    {
-                        let nm = (radar.bullseye_ring_nm * i as f64).round() as i64;
-                        let label = format!("{nm}");
-                        self.text
-                            .add_centered(&label, [screen.x as f32, screen.y as f32], &ring_style);
+        // 1. Bullseye range-ring and radial-bearing labels.
+        if let Some(grid) = bullseye_grid {
+            let pad_x = 36.0 * scale_factor;
+            let pad_y = 32.0 * scale_factor;
+            let on_screen = |s: DVec2| {
+                s.x > pad_x
+                    && s.x < viewport.x - pad_x
+                    && s.y > pad_y
+                    && s.y < viewport.y - pad_y
+            };
+            let ring_style = Style {
+                color: [0xe0, 0xea, 0xf6, 0xd8],
+                background: Some([0x0c, 0x10, 0x16, 0xa8]),
+            };
+            let spoke_style = Style {
+                color: [0x9e, 0xc4, 0xe8, 0xd0],
+                background: Some([0x0c, 0x10, 0x16, 0x98]),
+            };
+
+            let cardinals: [DVec2; 4] = [0.0, 90.0, 180.0, 270.0].map(|deg| {
+                let (s, c) = (deg + grid.mag_var_deg).to_radians().sin_cos();
+                DVec2::new(s, c)
+            });
+            let view_center_w = camera.screen_to_world(viewport * 0.5);
+            let fallback_dir = (view_center_w - grid.center).normalize_or_zero();
+
+            let mut labeled_ring_m: Option<f64> = None;
+            for ring in &grid.rings {
+                if !ring.is_major {
+                    continue;
+                }
+                let label = format!("{:.0}", ring.radius_nm);
+                let mut placed = false;
+                for dir in cardinals {
+                    let screen = camera.world_to_screen(grid.center + dir * ring.radius_m);
+                    if on_screen(screen) {
+                        self.text.add_centered(
+                            &label,
+                            [screen.x as f32, screen.y as f32],
+                            &ring_style,
+                        );
+                        placed = true;
+                    }
+                }
+                // When zoomed into an off-axis quadrant, place one label where the ray from
+                // bullseye through the viewport center crosses this ring.
+                if !placed && fallback_dir.length_squared() > 0.5 {
+                    let screen = camera.world_to_screen(grid.center + fallback_dir * ring.radius_m);
+                    if on_screen(screen) {
+                        self.text.add_centered(
+                            &label,
+                            [screen.x as f32, screen.y as f32],
+                            &ring_style,
+                        );
+                    }
+                }
+                // Track a clean mid-to-outer ring on screen for 30-degree radial bearing tags.
+                let ring_px = ring.radius_m * camera.scale();
+                if ring_px >= 95.0 * scale_factor && ring_px <= viewport.min_element() * 0.48 {
+                    labeled_ring_m = Some(ring.radius_m);
+                }
+            }
+
+            if layers.bullseye_spokes
+                && let Some(tag_r_m) = labeled_ring_m
+            {
+                for spoke in &grid.spokes {
+                    if spoke.is_cardinal || !spoke.mag_deg.is_multiple_of(30) {
+                        continue;
+                    }
+                    let screen = camera.world_to_screen(grid.center + spoke.dir * tag_r_m);
+                    if on_screen(screen) {
+                        let tag = format!("{:03}\u{00b0}", spoke.mag_deg);
+                        self.text.add_centered(
+                            &tag,
+                            [screen.x as f32, screen.y as f32],
+                            &spoke_style,
+                        );
                     }
                 }
             }
