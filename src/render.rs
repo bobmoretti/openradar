@@ -338,7 +338,7 @@ fn build_tactical_overlays(
             {
                 continue;
             }
-            let (_, _, mut color) = tactical::resolve_visual(world, visuals[s], &radar.colors);
+            let (_, _, mut color) = tactical::resolve_visual(world, visuals[s], radar);
             color[3] = 0.88;
             lines.push(LineInstance {
                 color,
@@ -362,7 +362,7 @@ fn build_tactical_overlays(
             if kin.cas <= 5.0 || !tactical::is_visible(vis.kind, layers) {
                 continue;
             }
-            let (category, _, mut color) = tactical::resolve_visual(world, *vis, &radar.colors);
+            let (category, _, mut color) = tactical::resolve_visual(world, *vis, radar);
             if !matches!(category, Category::FixedWing | Category::RotaryWing) {
                 continue;
             }

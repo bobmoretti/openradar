@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use winit::keyboard::KeyCode;
 
 use super::types::{
-    BullseyeLabelMode, BullseyePointer, Color, KeyChord, MouseButton, NorthMode, Vsync,
+    BullseyeLabelMode, BullseyePointer, Color, ColorMode, KeyChord, MouseButton, NorthMode, Vsync,
 };
 
 /// OpenRadar NG settings.
@@ -216,6 +216,9 @@ pub struct Radar {
     /// Placement strategy for bullseye range labels: "sticky", "dynamic", or "north".
     #[garde(skip)]
     pub bullseye_labels: BullseyeLabelMode,
+    /// Contact color scheme: "affiliation" (MIL-STD-2525) or "tacview" (per-team ACMI colors).
+    #[garde(skip)]
+    pub color_mode: ColorMode,
     /// High-contrast tactical color palette mapped from Tacview contact colors.
     #[garde(dive)]
     pub colors: RadarColors,
@@ -232,6 +235,7 @@ impl Default for Radar {
             bullseye_ring_nm: 20.0,
             bullseye_pointer: BullseyePointer::Both,
             bullseye_labels: BullseyeLabelMode::Sticky,
+            color_mode: ColorMode::Affiliation,
             colors: RadarColors::default(),
         }
     }

@@ -728,7 +728,7 @@ impl ApplicationHandler<UserEvent> for App {
                             replay.session.world(),
                             id,
                             mag_var_deg,
-                            &self.config.radar.colors,
+                            &self.config.radar,
                         )
                     },
                 );

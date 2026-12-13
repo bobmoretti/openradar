@@ -18,6 +18,6 @@ pub use schema::{
     Text, TextScale,
 };
 pub use types::{
-    BullseyeLabelMode, BullseyePointer, Color, KeyChord, MouseButton, NorthMode, Vsync,
+    BullseyeLabelMode, BullseyePointer, Color, ColorMode, KeyChord, MouseButton, NorthMode, Vsync,
 };
 pub use watch::watch;

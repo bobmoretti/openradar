@@ -11,7 +11,7 @@ use orng_world::ObjectId;
 use winit::event::{ElementState, WindowEvent};
 use winit::window::Window;
 
-use crate::config::{BullseyeLabelMode, BullseyePointer, Config};
+use crate::config::{BullseyeLabelMode, BullseyePointer, ColorMode, Config};
 use crate::render::GuiFrame;
 use crate::tactical::TrackSnapshot;
 
@@ -277,6 +277,19 @@ fn menu_bar(
                 changed |= ui.checkbox(&mut layers.missiles, "Missiles").changed();
                 changed |= ui.checkbox(&mut layers.ground, "Ground").changed();
                 changed |= ui.checkbox(&mut layers.sea, "Sea").changed();
+                ui.menu_button("Color Mode", |ui| {
+                    for (mode, label) in [
+                        (ColorMode::Affiliation, "Affiliation (MIL-STD-2525)"),
+                        (ColorMode::Tacview, "Tacview Team Colors"),
+                    ] {
+                        if ui
+                            .selectable_value(&mut radar.color_mode, mode, label)
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                    }
+                });
                 ui.separator();
                 changed |= ui.checkbox(&mut layers.bullseye, "Bullseye").changed();
                 changed |= ui

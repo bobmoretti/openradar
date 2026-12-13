@@ -4,7 +4,7 @@
 use glam::DVec2;
 use orng_world::{Flight, Kind, Kinematics, Meta, ObjectId, Visual, World};
 
-use crate::config::{Color, Layers, NorthMode, RadarColors};
+use crate::config::{Color, ColorMode, Layers, NorthMode, Radar, RadarColors};
 use crate::view::Camera;
 
 pub const NM_TO_METERS: f64 = 1852.0;
@@ -78,68 +78,122 @@ pub fn is_air_defense(kind: Kind) -> bool {
 }
 
 /// Infers tactical affiliation from Tacview's `Coalition` string, falling back to `Color`.
+/// Handles Falcon BMS theater coalition names (such as `"U.S."`, `"ROK"`, `"Japan"`, `"DPRK"`)
+/// and BMS team color conventions (where Green is Team 2 / U.S. Friendly).
 pub fn classify_affiliation(coalition: &str, color: &str) -> Affiliation {
     if !coalition.is_empty() {
-        let lower = coalition.trim().to_ascii_lowercase();
+        let normalized: String = coalition
+            .trim()
+            .chars()
+            .filter(|&c| c != '.')
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
         if matches!(
-            lower.as_str(),
-            "blue" | "allies" | "allied" | "friendly" | "us" | "usa" | "nato" | "rok" | "israel"
+            normalized.as_str(),
+            "blue"
+                | "allies"
+                | "allied"
+                | "friendly"
+                | "us"
+                | "usa"
+                | "united states"
+                | "nato"
+                | "rok"
+                | "south korea"
+                | "korea"
+                | "japan"
+                | "israel"
+                | "idf"
+                | "greece"
+                | "hellas"
+                | "turkey"
+                | "uk"
+                | "coalition"
+                | "un"
+                | "eu"
         ) {
             return Affiliation::Friendly;
         }
         if matches!(
-            lower.as_str(),
-            "red" | "enemies" | "enemy" | "hostile" | "opfor" | "dprk" | "cis" | "russia" | "axis"
+            normalized.as_str(),
+            "red"
+                | "enemies"
+                | "enemy"
+                | "hostile"
+                | "opfor"
+                | "dprk"
+                | "north korea"
+                | "cis"
+                | "russia"
+                | "ussr"
+                | "china"
+                | "prc"
+                | "axis"
+                | "serbia"
+                | "yugoslavia"
+                | "syria"
+                | "iran"
+                | "iraq"
+                | "egypt"
+                | "libya"
+                | "terrorist"
+                | "rebel"
         ) {
             return Affiliation::Hostile;
         }
-        if matches!(lower.as_str(), "neutral" | "civilian" | "green") {
+        if matches!(normalized.as_str(), "neutral" | "civilian" | "civilians" | "none") {
             return Affiliation::Neutral;
         }
     }
     match color.trim().to_ascii_lowercase().as_str() {
-        "blue" | "cyan" => Affiliation::Friendly,
-        "red" | "orange" => Affiliation::Hostile,
-        "green" => Affiliation::Neutral,
+        "blue" | "cyan" | "green" => Affiliation::Friendly,
+        "red" | "orange" | "brown" => Affiliation::Hostile,
+        "white" => Affiliation::Neutral,
         _ => Affiliation::Unknown,
     }
 }
 
-/// Resolves the sRGB display color for a contact from its Tacview `Color` and `Affiliation`.
+/// Resolves the sRGB display color for a contact from its `Affiliation`, Tacview `Color`, and
+/// configured [`ColorMode`].
 pub fn contact_color(
     category: Category,
     affiliation: Affiliation,
     tacview_color: &str,
+    mode: ColorMode,
     palette: &RadarColors,
 ) -> Color {
     if category == Category::Bullseye {
         return palette.white;
     }
-    match tacview_color.trim().to_ascii_lowercase().as_str() {
-        "blue" | "cyan" => palette.blue,
-        "red" => palette.red,
-        "green" => palette.green,
-        "yellow" => palette.yellow,
-        "orange" => palette.orange,
-        "white" => palette.white,
-        "brown" => palette.brown,
-        "black" => palette.black,
-        _ => match affiliation {
-            Affiliation::Friendly => palette.blue,
-            Affiliation::Hostile => palette.red,
-            Affiliation::Neutral => palette.green,
-            Affiliation::Unknown => palette.yellow,
-        },
+    if mode == ColorMode::Tacview {
+        match tacview_color.trim().to_ascii_lowercase().as_str() {
+            "blue" | "cyan" => return palette.blue,
+            "red" => return palette.red,
+            "green" => return palette.green,
+            "yellow" => return palette.yellow,
+            "orange" => return palette.orange,
+            "white" => return palette.white,
+            "brown" => return palette.brown,
+            "black" => return palette.black,
+            _ => (),
+        }
+    }
+    match affiliation {
+        Affiliation::Friendly => palette.blue,
+        Affiliation::Hostile => palette.red,
+        Affiliation::Neutral => palette.green,
+        Affiliation::Unknown => palette.yellow,
     }
 }
 
 /// Convenience helper resolving category, affiliation, and linear RGBA color for a world entity.
-pub fn resolve_visual(world: &World, visual: Visual, palette: &RadarColors) -> (Category, Affiliation, [f32; 4]) {
+pub fn resolve_visual(world: &World, visual: Visual, radar: &Radar) -> (Category, Affiliation, [f32; 4]) {
     let category = classify_kind(visual.kind);
     let coalition = world.str(visual.coalition);
     let color_name = world.str(visual.color);
     let affiliation = classify_affiliation(coalition, color_name);
-    let color = contact_color(category, affiliation, color_name, palette).to_linear();
+    let color = contact_color(category, affiliation, color_name, radar.color_mode, &radar.colors)
+        .to_linear();
     (category, affiliation, color)
 }
 
@@ -310,7 +364,7 @@ pub fn snapshot_track(
     world: &World,
     id: ObjectId,
     mag_var_deg: f64,
-    palette: &RadarColors,
+    radar: &Radar,
 ) -> Option<TrackSnapshot> {
     let entities = world.entities();
     let row = entities.row_of(id)?;
@@ -323,7 +377,7 @@ pub fn snapshot_track(
     let coalition_str = world.str(vis.coalition);
     let color_str = world.str(vis.color);
     let affiliation = classify_affiliation(coalition_str, color_str);
-    let color = contact_color(category, affiliation, color_str, palette);
+    let color = contact_color(category, affiliation, color_str, radar.color_mode, &radar.colors);
 
     let heading_true = (kin.heading as f64).rem_euclid(360.0);
     let heading_mag = (mag_var_deg.abs() > 1e-3).then(|| apply_mag_var(heading_true, mag_var_deg));
@@ -436,13 +490,39 @@ mod tests {
     #[test]
     fn affiliation_prefers_coalition_and_falls_back_to_color() {
         assert_eq!(classify_affiliation("Allies", "Red"), Affiliation::Friendly);
+        assert_eq!(classify_affiliation("U.S.", "Green"), Affiliation::Friendly);
+        assert_eq!(classify_affiliation("Japan", "Cyan"), Affiliation::Friendly);
+        assert_eq!(classify_affiliation("DPRK", "Red"), Affiliation::Hostile);
         assert_eq!(classify_affiliation("OPFOR", "Blue"), Affiliation::Hostile);
         assert_eq!(classify_affiliation("Neutral", ""), Affiliation::Neutral);
         assert_eq!(classify_affiliation("", "Blue"), Affiliation::Friendly);
+        assert_eq!(classify_affiliation("", "Green"), Affiliation::Friendly);
         assert_eq!(classify_affiliation("", "Red"), Affiliation::Hostile);
         assert_eq!(classify_affiliation("", "Orange"), Affiliation::Hostile);
-        assert_eq!(classify_affiliation("", "Green"), Affiliation::Neutral);
+        assert_eq!(classify_affiliation("", "White"), Affiliation::Neutral);
         assert_eq!(classify_affiliation("", "Yellow"), Affiliation::Unknown);
+
+        let palette = RadarColors::default();
+        assert_eq!(
+            contact_color(
+                Category::FixedWing,
+                Affiliation::Friendly,
+                "Green",
+                ColorMode::Affiliation,
+                &palette,
+            ),
+            palette.blue
+        );
+        assert_eq!(
+            contact_color(
+                Category::FixedWing,
+                Affiliation::Friendly,
+                "Green",
+                ColorMode::Tacview,
+                &palette,
+            ),
+            palette.green
+        );
     }
 
     #[test]

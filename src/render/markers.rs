@@ -114,7 +114,7 @@ impl Markers {
                     continue;
                 }
                 let (category, affiliation, color) =
-                    tactical::resolve_visual(world, *vis, &radar.colors);
+                    tactical::resolve_visual(world, *vis, radar);
                 let is_foreground = matches!(
                     category,
                     Category::FixedWing | Category::RotaryWing | Category::Missile

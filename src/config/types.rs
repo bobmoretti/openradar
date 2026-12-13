@@ -208,6 +208,17 @@ pub enum BullseyePointer {
     Both,
 }
 
+/// How contact colors are chosen on the scope.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ColorMode {
+    /// MIL-STD-2525 affiliation colors (Friendly blue, Hostile red, Neutral green, Unknown yellow).
+    #[default]
+    Affiliation,
+    /// Raw per-team Tacview color strings (e.g. Green for U.S., Blue for ROK, Red for DPRK).
+    Tacview,
+}
+
 /// How the collinear line of bullseye range-ring labels chooses its radial angle.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
