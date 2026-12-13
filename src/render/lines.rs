@@ -10,8 +10,6 @@ use crate::view::Camera;
 
 pub(crate) const FLAG_SCREEN_OFFSET: u32 = 1 << 0;
 pub(crate) const FLAG_PULSE: u32 = 1 << 1;
-pub(crate) const FLAG_HALO: u32 = 1 << 2;
-pub(crate) const FLAG_SOFT_HALO: u32 = 1 << 3;
 
 /// `LineInstance` in `shaders/lines.slang`.
 #[repr(C)]
@@ -22,7 +20,8 @@ pub(crate) struct LineInstance {
     pub b: [f32; 2],
     pub width_px: f32,
     pub flags: u32,
-    pub padding: [u32; 2],
+    pub stroke_px: f32,
+    pub stroke_alpha: f32,
 }
 
 /// `Lines` in `shaders/lines.slang`.

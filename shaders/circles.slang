@@ -1,16 +1,17 @@
 // Draws anti-aliased SDF world-space rings (bullseye range rings and threat circles)
-// with screen-space pixel stroke thickness, optional dark contrast casing, and subtle interior fill.
+// with configurable ring line thickness, outer contrast border stroke width, and optional fill.
 
 import orng_gpu;
 
 struct CircleInstance {
-    float4 color;    // stroke linear RGBA (straight alpha)
+    float4 color;    // ring linear RGBA (straight alpha)
     float2 center;   // world meters
     float radiusM;   // world meters
-    float widthPx;   // stroke thickness in physical pixels
-    float haloAlpha; // dark contrast casing alpha (0 = off)
-    float fillAlpha; // translucent interior fill alpha (0 = outline only)
-    uint2 padding;
+    float widthPx;   // inner ring line thickness in physical pixels
+    float haloAlpha; // contrast border opacity (0 = off)
+    float fillAlpha; // translucent interior fill opacity (0 = outline only)
+    float strokePx;  // outer contrast border thickness in physical pixels (0 = none)
+    uint padding;
 };
 
 struct Circles {
@@ -33,6 +34,7 @@ struct VertexOut {
     nointerpolation float halfWidth : TEXCOORD2;
     nointerpolation float haloAlpha : TEXCOORD3;
     nointerpolation float fillAlpha : TEXCOORD4;
+    nointerpolation float strokePx : TEXCOORD5;
 };
 
 [shader("vertex")]
@@ -41,8 +43,8 @@ VertexOut vertexMain(uint id: SV_VulkanVertexID, uint index: SV_VulkanInstanceID
     float2 centerPx = (inst.center - circles.origin) * circles.worldToPx;
     float radiusPx = inst.radiusM * circles.scalePxPerM;
     float halfWidth = inst.widthPx * 0.5;
-    float haloPad = (inst.haloAlpha > 0.0) ? 1.45 : 0.0;
-    float extent = radiusPx + halfWidth + haloPad + 2.0;
+    float border = (inst.haloAlpha > 0.0) ? inst.strokePx : 0.0;
+    float extent = radiusPx + halfWidth + border + 2.0;
 
     // Clip bounding box to the viewport so huge zoomed-in rings stay fast to rasterize.
     float2 bMin = max(centerPx - extent, float2(-2.0));
@@ -54,6 +56,7 @@ VertexOut vertexMain(uint id: SV_VulkanVertexID, uint index: SV_VulkanInstanceID
     out.halfWidth = halfWidth;
     out.haloAlpha = inst.haloAlpha;
     out.fillAlpha = inst.fillAlpha;
+    out.strokePx = inst.strokePx;
 
     if (radiusPx < 0.5 || bMin.x >= bMax.x || bMin.y >= bMax.y) {
         out.position = float4(2.0, 2.0, 0.0, 1.0);
@@ -86,14 +89,14 @@ float4 fragmentMain(VertexOut in) : SV_Target {
         outColor = over(float4(in.color.rgb * fa, fa), outColor);
     }
 
-    // 2. Optional dark contrast casing around the ring stroke.
-    if (in.haloAlpha > 0.0) {
-        float ha = saturate(0.5 - (dRing - 1.35)) * in.haloAlpha;
+    // 2. Optional dark contrast border stroke around the ring line.
+    if (in.haloAlpha > 0.0 && in.strokePx > 0.001) {
+        float ha = saturate(0.5 - (dRing - in.strokePx)) * in.haloAlpha;
         float3 haloRgb = float3(0.008, 0.012, 0.020);
         outColor = over(float4(haloRgb * ha, ha), outColor);
     }
 
-    // 3. Crisp anti-aliased ring stroke.
+    // 3. Crisp anti-aliased ring line.
     float sa = saturate(0.5 - dRing) * in.color.a;
     outColor = over(float4(in.color.rgb * sa, sa), outColor);
 

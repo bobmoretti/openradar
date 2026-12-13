@@ -4,7 +4,7 @@
 use glam::DVec2;
 
 use super::circles::CircleInstance;
-use super::lines::{FLAG_SOFT_HALO, LineInstance};
+use super::lines::LineInstance;
 use crate::config::{Layers, Radar};
 use crate::tactical::NM_TO_METERS;
 use crate::view::Camera;
@@ -301,7 +301,8 @@ impl BullseyeGrid {
                 width_px,
                 halo_alpha,
                 fill_alpha: 0.0,
-                padding: [0; 2],
+                stroke_px: 1.25 * px,
+                padding: 0,
             });
         }
 
@@ -312,18 +313,19 @@ impl BullseyeGrid {
             let b = (self.center + spoke.dir * spoke.outer_m)
                 .as_vec2()
                 .to_array();
-            let (alpha, width_px) = if spoke.is_cardinal {
-                (0.40, 1.2 * px)
+            let (alpha, width_px, stroke_alpha) = if spoke.is_cardinal {
+                (0.40, 1.2 * px, 0.46)
             } else {
-                (0.24 * spoke.alpha_scale, 1.0 * px)
+                (0.24 * spoke.alpha_scale, 1.0 * px, 0.34 * spoke.alpha_scale)
             };
             lines.push(LineInstance {
                 color: [0.88, 0.94, 1.0, alpha],
                 a,
                 b,
                 width_px,
-                flags: FLAG_SOFT_HALO,
-                padding: [0; 2],
+                flags: 0,
+                stroke_px: 1.2 * px,
+                stroke_alpha,
             });
         }
     }

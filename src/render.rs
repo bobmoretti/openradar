@@ -21,7 +21,7 @@ pub use gui::GuiFrame;
 use gui::GuiRenderer;
 pub use labels::LabelStyle;
 use labels::Labels;
-use lines::{FLAG_HALO, FLAG_PULSE, FLAG_SCREEN_OFFSET, LineInstance, Lines};
+use lines::{FLAG_PULSE, FLAG_SCREEN_OFFSET, LineInstance, Lines};
 use map::MapPipeline;
 pub use map::Quad;
 use markers::Markers;
@@ -218,13 +218,15 @@ impl Renderer {
         }
 
         if let Some((start, end)) = view.braa_ruler {
+            let px = view.scale_factor as f32;
             line_buf.push(LineInstance {
                 color: [1.0, 0.36, 0.04, 0.95],
                 a: start,
                 b: end,
-                width_px: 2.0 * view.scale_factor as f32,
-                flags: FLAG_HALO,
-                padding: [0; 2],
+                width_px: 2.0 * px,
+                flags: 0,
+                stroke_px: 1.5 * px,
+                stroke_alpha: 0.85,
             });
         }
 
@@ -265,7 +267,8 @@ fn build_annotations(
     let mut color = style.color.to_linear();
     color[3] = 0.88;
     let line_width_px = (style.line_width * scale_factor) as f32;
-    let threat_width_px = (style.threat_stroke_width * scale_factor) as f32;
+    let line_stroke_px = (style.line_stroke_width * scale_factor) as f32;
+    let line_stroke_alpha = if style.line_stroke_width > 0.0 { 0.88 } else { 0.0 };
 
     for poly in &annotations.lines {
         for pair in poly.windows(2) {
@@ -274,14 +277,18 @@ fn build_annotations(
                 a: pair[0],
                 b: pair[1],
                 width_px: line_width_px,
-                flags: FLAG_HALO,
-                padding: [0; 2],
+                flags: 0,
+                stroke_px: line_stroke_px,
+                stroke_alpha: line_stroke_alpha,
             });
         }
     }
 
     let mut ring_color = style.color.to_linear();
     ring_color[3] = 0.94;
+    let threat_line_px = (style.threat_line_width * scale_factor) as f32;
+    let threat_stroke_px = (style.threat_stroke_width * scale_factor) as f32;
+    let threat_halo_alpha = if style.threat_stroke_width > 0.0 { 0.88 } else { 0.0 };
     let fill_alpha = style.threat_fill_opacity as f32;
     for threat in &annotations.threats {
         if threat.radius_m > 0.0 {
@@ -289,10 +296,11 @@ fn build_annotations(
                 color: ring_color,
                 center: threat.center,
                 radius_m: threat.radius_m,
-                width_px: threat_width_px,
-                halo_alpha: 0.86,
+                width_px: threat_line_px,
+                halo_alpha: threat_halo_alpha,
                 fill_alpha,
-                padding: [0; 2],
+                stroke_px: threat_stroke_px,
+                padding: 0,
             });
         }
     }
@@ -316,6 +324,8 @@ fn build_tactical_overlays(
     }
 
     // 2. Radar lock lines (animated pulse from locker to target).
+    let contact_stroke_px = (radar.stroke_width * scale_factor) as f32;
+    let contact_stroke_alpha = if radar.stroke_width > 0.0 { 0.86 } else { 0.0 };
     if layers.lock_lines {
         let edges: Vec<(u32, u32)> = world.lock_edges().to_vec();
         let entities = world.entities();
@@ -334,9 +344,10 @@ fn build_tactical_overlays(
                 color,
                 a: kinematics[s].pos,
                 b: kinematics[d].pos,
-                width_px: 2.0 * px,
-                flags: FLAG_PULSE | FLAG_HALO,
-                padding: [0; 2],
+                width_px: (radar.line_width as f32 * 0.95) * px,
+                flags: FLAG_PULSE,
+                stroke_px: contact_stroke_px,
+                stroke_alpha: contact_stroke_alpha,
             });
         }
     }
@@ -362,9 +373,10 @@ fn build_tactical_overlays(
                 color,
                 a: kin.pos,
                 b: [s * len_px, c * len_px],
-                width_px: (radar.stroke_width as f32 * 0.95) * px,
-                flags: FLAG_SCREEN_OFFSET | FLAG_HALO,
-                padding: [0; 2],
+                width_px: (radar.line_width as f32 * 0.95) * px,
+                flags: FLAG_SCREEN_OFFSET,
+                stroke_px: contact_stroke_px,
+                stroke_alpha: contact_stroke_alpha,
             });
         }
     }

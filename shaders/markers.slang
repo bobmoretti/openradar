@@ -18,7 +18,9 @@ struct Markers {
     float2 worldToNdc;  // meters to NDC (y negated so north is up)
     float2 pxToNdc;     // physical pixels to NDC
     float radiusPx;     // base icon half-size in physical pixels
-    float strokePx;     // stroke thickness in physical pixels
+    float linePx;       // frame line thickness in physical pixels
+    float strokePx;     // outer contrast border thickness in physical pixels (0 = none)
+    float padding;
 };
 
 [[vk::push_constant]] ConstantBuffer<Markers> markers;
@@ -53,8 +55,8 @@ struct VertexOut {
 VertexOut vertexMain(uint id: SV_VulkanVertexID, uint index: SV_VulkanInstanceID) {
     MarkerInstance inst = markers.instances.data[index];
     float r = markers.radiusPx * inst.scale;
-    // Pad quad for bullseye ticks, selection brackets, halo, and AA fringe.
-    float quadHalf = r * 1.72 + markers.strokePx + 5.0;
+    // Pad quad for bullseye ticks, selection brackets, line thickness, border stroke, and AA.
+    float quadHalf = r * 1.72 + markers.linePx * 0.5 + markers.strokePx + 5.0;
     float2 corner = float2(id & 1, id >> 1) * 2.0 - 1.0;
     float2 screenOffset = corner * quadHalf;
     float2 centerNdc = (inst.pos - markers.origin) * markers.worldToNdc - 1.0;
@@ -187,8 +189,8 @@ float4 fragmentMain(VertexOut in) : SV_Target {
     float2 p = in.localPx;
     float2 q = float2(abs(p.x), p.y);
     float r = in.radiusPx;
-    float halfStroke = markers.strokePx * 0.5;
-    float haloPad = 1.75;
+    float halfLine = markers.linePx * 0.5;
+    float borderPx = markers.strokePx;
 
     uint cat = in.shape & 0xfu;
     uint aff = (in.shape >> 4u) & 0x3u;
@@ -207,7 +209,7 @@ float4 fragmentMain(VertexOut in) : SV_Target {
         float2 frame = airFrame(p, r, aff);
         dStroke = frame.x;
         dFill = frame.y;
-        dPip = length(p) - max(1.85, halfStroke * 1.45);
+        dPip = length(p) - max(1.85, halfLine * 1.45);
         if (cat == CAT_ROTARY_WING) {
             // Miniature rotor bowtie inside the upper frame.
             float blade = sdSegment(q, float2(0.0, 0.34 * r), float2(0.48 * r, 0.34 * r));
@@ -238,7 +240,7 @@ float4 fragmentMain(VertexOut in) : SV_Target {
             // Crisp inverted-V SAM / radar peak inside ground frame.
             dAccent = sdSegment(q, float2(0.0, 0.38 * r), float2(0.44 * r, -0.24 * r));
         } else {
-            dPip = length(p) - max(1.35, halfStroke * 1.05);
+            dPip = length(p) - max(1.35, halfLine * 1.05);
         }
     } else if (cat == CAT_SEA) {
         if (aff == AFF_FRIENDLY) {
@@ -261,7 +263,7 @@ float4 fragmentMain(VertexOut in) : SV_Target {
         float tickH = sdSegment(aq, float2(0.74 * r, 0.0), float2(1.28 * r, 0.0));
         float tickV = sdSegment(aq, float2(0.0, 0.74 * r), float2(0.0, 1.28 * r));
         dStroke = min(min(outerRing, innerRing), min(tickH, tickV));
-        dPip = length(p) - max(1.8, halfStroke * 1.4);
+        dPip = length(p) - max(1.8, halfLine * 1.4);
         backingStrength = 0.0;
     } else {
         // Other (chaff, flares, scenery): subtle small diamond.
@@ -274,8 +276,8 @@ float4 fragmentMain(VertexOut in) : SV_Target {
     float3 rgb = in.color.rgb;
     float3 haloRgb = float3(0.008, 0.012, 0.020); // deep high-contrast slate-black in linear space
 
-    // Combined distance to primary ink (stroke, accent, pip) for crisp dark contrast halo.
-    float dInk = min(dStroke - halfStroke, min(dAccent - halfStroke * 0.82, dPip));
+    // Combined distance to primary ink (line, accent, pip) for contrast border stroke.
+    float dInk = min(dStroke - halfLine, min(dAccent - halfLine * 0.82, dPip));
     float dHalo = (cat == CAT_MISSILE) ? min(dFill, dInk) : dInk;
 
     float4 outColor = float4(0.0);
@@ -286,17 +288,19 @@ float4 fragmentMain(VertexOut in) : SV_Target {
         outColor = over(float4(haloRgb * backAlpha, backAlpha), outColor);
     }
 
-    // 2. Crisp dark outer contrast halo around frame lines, accents, and pips.
-    float haloAlpha = saturate(0.5 - (dHalo - haloPad)) * 0.92;
-    outColor = over(float4(haloRgb * haloAlpha, haloAlpha), outColor);
+    // 2. Crisp dark outer contrast border stroke around frame lines, accents, and pips.
+    if (borderPx > 0.001) {
+        float haloAlpha = saturate(0.5 - (dHalo - borderPx)) * 0.92;
+        outColor = over(float4(haloRgb * haloAlpha, haloAlpha), outColor);
+    }
 
     // 3. Translucent inner tint fill (or bright solid core for missiles).
     float fillAlpha = saturate(0.5 - dFill) * fillStrength;
     outColor = over(float4(rgb * fillAlpha, fillAlpha), outColor);
 
-    // 4. Vivid primary stroke & secondary accent with subtle luminance lift for legibility.
-    float strokeAlpha = saturate(0.5 - (dStroke - halfStroke));
-    float accentAlpha = saturate(0.5 - (dAccent - halfStroke * 0.84));
+    // 4. Vivid primary line & secondary accent with subtle luminance lift for legibility.
+    float strokeAlpha = saturate(0.5 - (dStroke - halfLine));
+    float accentAlpha = saturate(0.5 - (dAccent - halfLine * 0.84));
     float frameAlpha = max(strokeAlpha, accentAlpha * 0.95);
     float lift = (cat == CAT_MISSILE) ? 0.30 : 0.14;
     float3 strokeRgb = lerp(rgb, float3(1.0), lift);
@@ -310,9 +314,11 @@ float4 fragmentMain(VertexOut in) : SV_Target {
     // 6. Hover / selection corner brackets.
     if (hovered || selected) {
         float dBrk = sdSelectionBrackets(p, r);
-        float brkHalf = halfStroke * (selected ? 1.05 : 0.85);
-        float brkHalo = saturate(0.5 - (dBrk - brkHalf - 1.4)) * 0.85;
-        outColor = over(float4(haloRgb * brkHalo, brkHalo), outColor);
+        float brkHalf = halfLine * (selected ? 1.05 : 0.85);
+        if (borderPx > 0.001) {
+            float brkHalo = saturate(0.5 - (dBrk - brkHalf - borderPx)) * 0.85;
+            outColor = over(float4(haloRgb * brkHalo, brkHalo), outColor);
+        }
         float brkAlpha = saturate(0.5 - (dBrk - brkHalf)) * (selected ? 0.98 : 0.72);
         float3 brkRgb = selected ? float3(1.0) : lerp(rgb, float3(1.0), 0.70);
         outColor = over(float4(brkRgb * brkAlpha, brkAlpha), outColor);

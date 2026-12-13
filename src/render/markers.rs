@@ -35,7 +35,9 @@ struct PushConstants {
     world_to_ndc: [f32; 2],
     px_to_ndc: [f32; 2],
     radius_px: f32,
+    line_px: f32,
     stroke_px: f32,
+    padding: f32,
 }
 
 /// Relative symbol scale per tactical category so air tracks and missiles lead visually while
@@ -94,9 +96,10 @@ impl Markers {
             return;
         }
         let radius_px = base_radius_px(radar, scale_factor);
+        let line_px = (radar.line_width * scale_factor) as f32;
         let stroke_px = (radar.stroke_width * scale_factor) as f32;
         let viewport = camera.viewport();
-        let cull_margin = (radius_px as f64) * 2.0 + 16.0;
+        let cull_margin = (radius_px as f64) * 2.0 + (line_px + stroke_px) as f64 + 16.0;
 
         self.instances.clear();
         // Draw lower-priority layers (ground/other/sea/bullseye) first so air tracks and missiles
@@ -165,7 +168,9 @@ impl Markers {
             world_to_ndc: world_to_ndc.as_vec2().to_array(),
             px_to_ndc: px_to_ndc.as_vec2().to_array(),
             radius_px,
+            line_px,
             stroke_px,
+            padding: 0.0,
         };
         pass.bind(self.pipeline, &constants);
         pass.draw(4, self.instances.len() as u32);

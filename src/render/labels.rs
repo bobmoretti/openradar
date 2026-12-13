@@ -133,7 +133,8 @@ impl Labels {
         // 2. Entity tactical datablocks.
         let entities = world.entities();
         let radius_px = markers::base_radius_px(radar, scale_factor);
-        let offset = radius_px + GAP_PX + BOX_PADDING_EMS * self.text.size();
+        let extra_border = ((radar.line_width * 0.5 + radar.stroke_width) * scale_factor) as f32;
+        let offset = radius_px + extra_border + GAP_PX + BOX_PADDING_EMS * self.text.size();
         // Labels extend right from their marker, so one whose marker is left of the frame may
         // still be visible.
         let margin = DVec2::new(

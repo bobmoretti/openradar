@@ -28,12 +28,13 @@ annotations = true
 other = false
 
 [radar]
-# Contact symbol size and stroke width, in pixels before display scaling.
+# Contact symbol size, line width, and contrast border stroke width, in pixels before display scaling.
 icon_size = 20.0
-stroke_width = 2.2
+line_width = 2.2
+stroke_width = 1.8
 # Dynamically refine bullseye ring spacing and radial spokes as you zoom.
 bullseye_dynamic_grid = true
-# Fixed bullseye ring count (1 to 20) and spacing in NM (5 to 100) when dynamic grid is off.
+# Fixed bullseye ring count (1 to 100) and spacing in NM (1 to 500) when dynamic grid is off.
 bullseye_rings = 6
 bullseye_ring_nm = 20.0
 # Directional pointer toward bullseye: "off", "cursor", "edge", or "both".
@@ -51,10 +52,12 @@ brown = "#c48f65"
 black = "#8a93a6"
 
 [annotations]
-# Color, line width, and PPT threat ring stroke/fill for BMS .ini mission annotations.
+# Color, line widths, border stroke widths, and threat fill opacity for BMS .ini mission annotations.
 color = "#f59e0b"
 line_width = 2.2
-threat_stroke_width = 2.5
+line_stroke_width = 1.5
+threat_line_width = 2.5
+threat_stroke_width = 1.5
 threat_fill_opacity = 0.06
 
 [navigation]
@@ -62,7 +65,7 @@ threat_fill_opacity = 0.06
 north = "auto"
 
 [text]
-# Size of labels on the map, in pixels before display scaling (8 to 32).
+# Size of labels on the map, in pixels before display scaling (6 to 96).
 size = 13.0
 # Text color, and the color and opacity (0 to 1) of the box behind the text.
 color = "#f2f2f2"

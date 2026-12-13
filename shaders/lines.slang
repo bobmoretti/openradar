@@ -1,16 +1,16 @@
-// Draws anti-aliased SDF line segments in screen-space pixel width.
-// Supports world-to-world segments (bullseye crosshairs, lock lines, BRAA, INI lines)
-// and world-origin + screen-offset segments (velocity vectors), with optional halo and lock pulse.
+// Draws anti-aliased SDF line segments with configurable line thickness and contrast border
+// stroke width, supporting world-to-world segments, screen-offset vectors, and lock pulses.
 
 import orng_gpu;
 
 struct LineInstance {
-    float4 color;   // linear RGBA (straight alpha)
-    float2 a;       // world meters
-    float2 b;       // world meters, or screen-pixel offset (+x east, +y north) if FLAG_SCREEN_OFFSET
-    float widthPx;  // stroke thickness in physical pixels
+    float4 color;       // linear RGBA (straight alpha)
+    float2 a;           // world meters
+    float2 b;           // world meters, or screen-pixel offset (+x east, +y north) if FLAG_SCREEN_OFFSET
+    float widthPx;      // inner line thickness in physical pixels
     uint flags;
-    uint2 padding;
+    float strokePx;     // outer contrast border thickness in physical pixels (0 = none)
+    float strokeAlpha;  // opacity of the contrast border
 };
 
 struct Lines {
@@ -26,8 +26,6 @@ struct Lines {
 
 static const uint FLAG_SCREEN_OFFSET = 1u << 0u;
 static const uint FLAG_PULSE         = 1u << 1u;
-static const uint FLAG_HALO          = 1u << 2u;
-static const uint FLAG_SOFT_HALO     = 1u << 3u;
 
 struct VertexOut {
     float4 position : SV_Position;
@@ -35,7 +33,9 @@ struct VertexOut {
     nointerpolation float4 color : COLOR0;
     nointerpolation float segLen : TEXCOORD1;
     nointerpolation float halfWidth : TEXCOORD2;
-    nointerpolation uint flags : TEXCOORD3;
+    nointerpolation float strokePx : TEXCOORD3;
+    nointerpolation float strokeAlpha : TEXCOORD4;
+    nointerpolation uint flags : TEXCOORD5;
 };
 
 [shader("vertex")]
@@ -53,6 +53,8 @@ VertexOut vertexMain(uint id: SV_VulkanVertexID, uint index: SV_VulkanInstanceID
     out.color = inst.color;
     out.segLen = segLen;
     out.halfWidth = inst.widthPx * 0.5;
+    out.strokePx = inst.strokePx;
+    out.strokeAlpha = inst.strokeAlpha;
     out.flags = inst.flags;
 
     if (segLen < 0.25) {
@@ -63,8 +65,8 @@ VertexOut vertexMain(uint id: SV_VulkanVertexID, uint index: SV_VulkanInstanceID
 
     float2 tangent = dir / segLen;
     float2 normal = float2(-tangent.y, tangent.x);
-    float halo = ((inst.flags & (FLAG_HALO | FLAG_SOFT_HALO)) != 0u) ? 1.55 : 0.0;
-    float pad = out.halfWidth + halo + 1.0;
+    float border = (inst.strokeAlpha > 0.0) ? inst.strokePx : 0.0;
+    float pad = out.halfWidth + border + 1.5;
 
     float along = ((id & 1u) == 0u) ? -pad : (segLen + pad);
     float across = ((id >> 1u) == 0u) ? -pad : pad;
@@ -85,19 +87,15 @@ float4 fragmentMain(VertexOut in) : SV_Target {
     float d = length(in.local - float2(cx, 0.0)) - in.halfWidth;
 
     float4 outColor = float4(0.0);
-    if ((in.flags & FLAG_HALO) != 0u) {
-        float haloAlpha = saturate(0.5 - (d - 1.50)) * 0.86 * in.color.a;
-        float3 haloRgb = float3(0.008, 0.012, 0.020);
-        outColor = over(float4(haloRgb * haloAlpha, haloAlpha), outColor);
-    } else if ((in.flags & FLAG_SOFT_HALO) != 0u) {
-        float haloAlpha = saturate(0.5 - (d - 1.25)) * 0.55;
+    if (in.strokeAlpha > 0.0 && in.strokePx > 0.001) {
+        float haloAlpha = saturate(0.5 - (d - in.strokePx)) * in.strokeAlpha;
         float3 haloRgb = float3(0.008, 0.012, 0.020);
         outColor = over(float4(haloRgb * haloAlpha, haloAlpha), outColor);
     }
 
-    float strokeAlpha = saturate(0.5 - d);
+    float lineAlpha = saturate(0.5 - d);
     float3 rgb = in.color.rgb;
-    float a = strokeAlpha * in.color.a;
+    float a = lineAlpha * in.color.a;
 
     if ((in.flags & FLAG_PULSE) != 0u) {
         // Traveling wave moving from locker (0) toward target (segLen).

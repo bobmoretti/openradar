@@ -190,19 +190,23 @@ impl Default for Layers {
 #[schemars(deny_unknown_fields)]
 pub struct Radar {
     /// Contact symbol size, in pixels before display scaling.
-    #[garde(range(min = 8.0, max = 40.0))]
+    #[garde(range(min = 4.0, max = 128.0))]
     pub icon_size: f64,
-    /// Line thickness of contact symbols, in pixels before display scaling.
-    #[garde(range(min = 1.0, max = 5.0))]
+    /// Line thickness of contact symbols and vectors, in pixels before display scaling.
+    #[garde(range(min = 0.5, max = 32.0))]
+    pub line_width: f64,
+    /// Contrast border thickness around contact symbols and vectors, in pixels before display
+    /// scaling (0 disables the border).
+    #[garde(range(min = 0.0, max = 24.0))]
     pub stroke_width: f64,
     /// Dynamically refine bullseye ring spacing and radial spokes as you zoom.
     #[garde(skip)]
     pub bullseye_dynamic_grid: bool,
     /// Number of concentric range rings around bullseye (used when dynamic grid is off).
-    #[garde(range(min = 1, max = 20))]
+    #[garde(range(min = 1, max = 100))]
     pub bullseye_rings: u32,
     /// Spacing between concentric bullseye rings, in nautical miles (used when dynamic grid is off).
-    #[garde(range(min = 5.0, max = 100.0))]
+    #[garde(range(min = 1.0, max = 500.0))]
     pub bullseye_ring_nm: f64,
     /// Directional pointer toward bullseye: "off", "cursor", "edge", or "both".
     #[garde(skip)]
@@ -216,7 +220,8 @@ impl Default for Radar {
     fn default() -> Self {
         Self {
             icon_size: 20.0,
-            stroke_width: 2.2,
+            line_width: 2.2,
+            stroke_width: 1.8,
             bullseye_dynamic_grid: true,
             bullseye_rings: 6,
             bullseye_ring_nm: 20.0,
@@ -235,13 +240,19 @@ pub struct Annotations {
     #[garde(skip)]
     pub color: Color,
     /// Steerpoint line thickness, in pixels before display scaling.
-    #[garde(range(min = 1.0, max = 8.0))]
+    #[garde(range(min = 0.5, max = 32.0))]
     pub line_width: f64,
-    /// PPT threat circle stroke thickness, in pixels before display scaling.
-    #[garde(range(min = 1.0, max = 8.0))]
+    /// Contrast border thickness around steerpoint lines, in pixels before display scaling (0 disables).
+    #[garde(range(min = 0.0, max = 24.0))]
+    pub line_stroke_width: f64,
+    /// PPT threat circle line thickness, in pixels before display scaling.
+    #[garde(range(min = 0.5, max = 32.0))]
+    pub threat_line_width: f64,
+    /// Contrast border thickness around PPT threat circles, in pixels before display scaling (0 disables).
+    #[garde(range(min = 0.0, max = 24.0))]
     pub threat_stroke_width: f64,
-    /// Subtle translucent fill opacity inside PPT threat circles, from 0 (outline only) to 0.4.
-    #[garde(range(min = 0.0, max = 0.4))]
+    /// Subtle translucent fill opacity inside PPT threat circles, from 0 (outline only) to 1.
+    #[garde(range(min = 0.0, max = 1.0))]
     pub threat_fill_opacity: f64,
 }
 
@@ -250,7 +261,9 @@ impl Default for Annotations {
         Self {
             color: Color([0xf5, 0x9e, 0x0b]),
             line_width: 2.2,
-            threat_stroke_width: 2.5,
+            line_stroke_width: 1.5,
+            threat_line_width: 2.5,
+            threat_stroke_width: 1.5,
             threat_fill_opacity: 0.06,
         }
     }
@@ -310,7 +323,7 @@ impl Default for RadarColors {
 #[schemars(deny_unknown_fields)]
 pub struct Text {
     /// Text size, in pixels before display scaling.
-    #[garde(range(min = 8.0, max = 32.0))]
+    #[garde(range(min = 6.0, max = 96.0))]
     pub size: f64,
     /// Text color.
     #[garde(skip)]
