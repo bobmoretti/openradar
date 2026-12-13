@@ -156,28 +156,41 @@ impl Labels {
     ) {
         let viewport = camera.viewport();
 
-        // 1. Single collinear line of bullseye range-ring labels along the chosen radial.
-        if let Some(grid) = bullseye_grid
-            && let Some((dir, t_enter, t_exit)) = grid.resolve_label_ray(
+        // 1. Single collinear line of bullseye range-ring labels + outer-edge radial bearing tags.
+        if let Some(grid) = bullseye_grid {
+            let text = &mut self.texts[Bucket::Bullseye as usize];
+            let mut ring_label_positions = Vec::new();
+            if let Some((dir, t_enter, t_exit)) = grid.resolve_label_ray(
                 camera,
                 layers,
                 radar.bullseye_labels,
                 scale_factor,
                 &mut self.sticky_be_deg,
-            )
-        {
-            let text = &mut self.texts[Bucket::Bullseye as usize];
-            let ring_style = Style {
-                color: [0xe0, 0xea, 0xf6, 0xd8],
-                background: Some([0x0c, 0x10, 0x16, 0x98]),
-            };
-            for ring in &grid.rings {
-                if !ring.is_major || ring.radius_m < t_enter || ring.radius_m > t_exit {
-                    continue;
+            ) {
+                let ring_style = Style {
+                    color: [0xe0, 0xea, 0xf6, 0xd8],
+                    background: Some([0x0c, 0x10, 0x16, 0x98]),
+                };
+                for ring in &grid.rings {
+                    if !ring.is_major || ring.radius_m < t_enter || ring.radius_m > t_exit {
+                        continue;
+                    }
+                    let label = format!("{:.0}", ring.radius_nm);
+                    let screen = camera.world_to_screen(grid.center + dir * ring.radius_m);
+                    ring_label_positions.push(screen);
+                    text.add_centered(&label, [screen.x as f32, screen.y as f32], &ring_style);
                 }
-                let label = format!("{:.0}", ring.radius_nm);
-                let screen = camera.world_to_screen(grid.center + dir * ring.radius_m);
-                text.add_centered(&label, [screen.x as f32, screen.y as f32], &ring_style);
+            }
+
+            let spoke_style = Style {
+                color: [0xa8, 0xcf, 0xf2, 0xd4],
+                background: Some([0x0c, 0x10, 0x16, 0x96]),
+            };
+            for (mag_deg, screen) in
+                grid.spoke_labels(camera, scale_factor, &ring_label_positions)
+            {
+                let label = format!("{mag_deg:03}\u{00b0}");
+                text.add_centered(&label, [screen.x as f32, screen.y as f32], &spoke_style);
             }
         }
 

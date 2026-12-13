@@ -28,6 +28,8 @@ pub(super) struct RingSpec {
 /// One magnetic radial spoke radiating outward from bullseye.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct SpokeSpec {
+    /// Magnetic bearing in degrees `[0, 360)`.
+    pub mag_deg: u32,
     /// Unit direction vector in world space `(east, north)`.
     pub dir: DVec2,
     pub inner_m: f64,
@@ -176,6 +178,7 @@ impl BullseyeGrid {
                 let true_rad = (mag_deg as f64 + mag_var_deg).to_radians();
                 let (s, c) = true_rad.sin_cos();
                 spokes.push(SpokeSpec {
+                    mag_deg,
                     dir: DVec2::new(s, c),
                     inner_m,
                     outer_m: grid_outer_m,
@@ -364,6 +367,82 @@ impl BullseyeGrid {
                 }
             }
         }
+    }
+
+    /// Computes one clean bearing label placement per visible spoke, anchored at the outer
+    /// visible end of each spoke inside the inset viewport (keeping the map interior uncluttered
+    /// while remaining visible when zoomed in). Returns `(mag_deg, screen_px)`.
+    pub fn spoke_labels(
+        &self,
+        camera: &Camera,
+        scale_factor: f64,
+        avoid_screen: &[DVec2],
+    ) -> Vec<(u32, DVec2)> {
+        let viewport = camera.viewport();
+        let pad_left = (40.0 * scale_factor).min(viewport.x * 0.25);
+        let pad_right = pad_left;
+        let pad_top = (42.0 * scale_factor).min(viewport.y * 0.25);
+        let pad_bottom = (46.0 * scale_factor).min(viewport.y * 0.25);
+        let top_left = camera.screen_to_world(DVec2::new(pad_left, pad_top));
+        let bottom_right =
+            camera.screen_to_world(DVec2::new(viewport.x - pad_right, viewport.y - pad_bottom));
+        let min_w = DVec2::new(top_left.x.min(bottom_right.x), top_left.y.min(bottom_right.y));
+        let max_w = DVec2::new(top_left.x.max(bottom_right.x), top_left.y.max(bottom_right.y));
+
+        let scale = camera.scale().max(1e-9);
+        let logical_scale = scale / scale_factor.max(1e-3);
+        let min_seg_px = 42.0;
+        let min_sep_px = 44.0 * scale_factor;
+        let avoid_sep_px = 38.0 * scale_factor;
+        let nudge_m = 30.0 * scale_factor / scale;
+
+        // Place higher-priority spokes first (cardinals -> 30° -> 10°) so major bearings win if
+        // two spokes converge near a corner.
+        let mut order: Vec<usize> = (0..self.spokes.len()).collect();
+        order.sort_by_key(|&i| {
+            let s = &self.spokes[i];
+            if s.is_cardinal {
+                (0u8, s.mag_deg)
+            } else if s.mag_deg.is_multiple_of(30) {
+                (1u8, s.mag_deg)
+            } else {
+                (2u8, s.mag_deg)
+            }
+        });
+
+        let mut placed: Vec<(u32, DVec2)> = Vec::new();
+        for idx in order {
+            let spoke = &self.spokes[idx];
+            if spoke.alpha_scale < 0.14 {
+                continue;
+            }
+            let Some((t_enter, t_exit)) = ray_aabb_interval(self.center, spoke.dir, min_w, max_w)
+            else {
+                continue;
+            };
+            let lo = t_enter.max(spoke.inner_m);
+            let hi = t_exit.min(spoke.outer_m);
+            if hi <= lo || (hi - lo) * logical_scale < min_seg_px {
+                continue;
+            }
+
+            let mut t = hi;
+            let mut screen = camera.world_to_screen(self.center + spoke.dir * t);
+            if avoid_screen
+                .iter()
+                .any(|p| p.distance(screen) < avoid_sep_px)
+                && t - nudge_m >= lo
+            {
+                t -= nudge_m;
+                screen = camera.world_to_screen(self.center + spoke.dir * t);
+            }
+
+            if placed.iter().any(|(_, p)| p.distance(screen) < min_sep_px) {
+                continue;
+            }
+            placed.push((spoke.mag_deg, screen));
+        }
+        placed
     }
 
     /// Emits GPU circle and line instances with balanced dark casing so the grid stays legible
@@ -595,5 +674,38 @@ mod tests {
             .unwrap();
         let expected = DVec2::new((-7.5_f64).to_radians().sin(), (-7.5_f64).to_radians().cos());
         assert!(dir.distance(expected) < 1e-6);
+    }
+
+    #[test]
+    fn spoke_labels_cover_visible_bearings_including_zoomed_in_views() {
+        let mut cam = Camera::new(DVec2::new(1600.0, 900.0));
+        cam.fit(
+            crate::view::Rect::new(DVec2::ZERO, DVec2::splat(1_024_000.0)),
+            0.02,
+        );
+        let layers = Layers::default();
+        let radar = Radar::default();
+        let be = [512_000.0, 512_000.0];
+
+        // Full theater view: 12 30° spokes -> up to 12 unique bearing labels along the perimeter.
+        let grid = BullseyeGrid::build(be, &cam, &layers, &radar, 0.0, 1.0);
+        let labels = grid.spoke_labels(&cam, 1.0, &[]);
+        assert_eq!(labels.len(), 12);
+
+        // Zoom in 16x on a sector ~61 NM northeast of bullseye -> 10° spokes appear and get labeled.
+        let sector = DVec2::new(512_000.0 + 80_000.0, 512_000.0 + 80_000.0);
+        cam.set_center(sector);
+        cam.zoom_about(DVec2::new(800.0, 450.0), cam.log_zoom() + (16.0_f64).ln());
+        let zoomed_grid = BullseyeGrid::build(be, &cam, &layers, &radar, 0.0, 1.0);
+        let zoomed_labels = zoomed_grid.spoke_labels(&cam, 1.0, &[]);
+        assert!(
+            zoomed_labels.iter().any(|&(deg, _)| deg == 40)
+                && zoomed_labels.iter().any(|&(deg, _)| deg == 50),
+            "zoomed-in off-BE view should label visible 040° and 050° lines of bearing: {zoomed_labels:?}"
+        );
+        // Check all returned labels stay inside the viewport.
+        for (_, pos) in &zoomed_labels {
+            assert!(pos.x >= 39.0 && pos.x <= 1561.0 && pos.y >= 41.0 && pos.y <= 855.0);
+        }
     }
 }
