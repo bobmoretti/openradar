@@ -218,6 +218,9 @@ fn menu_bar(
                     .checkbox(&mut layers.velocity_vectors, "Velocity Vectors")
                     .changed();
                 changed |= ui.checkbox(&mut layers.lock_lines, "Lock Lines").changed();
+                changed |= ui
+                    .checkbox(&mut layers.surface_labels, "Ground / Sea Labels")
+                    .changed();
                 ui.separator();
                 changed |= ui
                     .checkbox(&mut layers.other, "Other (Chaff / Scenery)")

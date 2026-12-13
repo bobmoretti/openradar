@@ -22,6 +22,7 @@ sea = true
 bullseye = true
 velocity_vectors = true
 lock_lines = true
+surface_labels = false
 other = false
 
 [radar]

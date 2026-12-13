@@ -1,4 +1,4 @@
-//! Draws each entity's callsign beside its marker.
+//! Draws tactical datablocks beside visible entities and range labels along bullseye rings.
 
 use glam::DVec2;
 use orng_gpu::{Pass, VulkanCore};
@@ -7,11 +7,11 @@ use orng_world::World;
 
 use super::markers;
 use crate::config::{Layers, Radar};
-use crate::tactical;
+use crate::tactical::{self, Category, NM_TO_METERS};
 use crate::view::Camera;
 
 /// Space between a marker and the box behind its label, in pixels.
-const GAP_PX: f32 = 4.0;
+const GAP_PX: f32 = 5.0;
 
 /// Padding of the box to the left of the text, in ems. Matches `orng_text`.
 const BOX_PADDING_EMS: f32 = 0.4;
@@ -62,8 +62,13 @@ impl Labels {
         self.text.rebuild();
     }
 
-    /// Lays out the labels of the visible entities in `world` as `camera` sees them. Call once per
-    /// frame, before the frame is recorded.
+    /// Exposes the underlying text renderer for centered annotation labels (e.g. PPT threats).
+    #[allow(dead_code)]
+    pub fn add_centered(&mut self, text: &str, center: [f32; 2], style: &Style) {
+        self.text.add_centered(text, center, style);
+    }
+
+    /// Lays out tactical datablocks and bullseye ring labels for this frame.
     pub fn prepare(
         &mut self,
         core: &mut VulkanCore,
@@ -71,41 +76,113 @@ impl Labels {
         camera: &Camera,
         layers: &Layers,
         radar: &Radar,
+        mag_var_deg: f64,
         scale_factor: f64,
     ) {
         self.text.update(core);
-        let entities = world.entities();
         let viewport = camera.viewport();
+
+        // 1. Subtle bullseye range-ring distance labels along the magnetic north radial.
+        if layers.bullseye
+            && let Some(center) = tactical::find_bullseye(world)
+        {
+            let step_m = radar.bullseye_ring_nm * NM_TO_METERS;
+            if step_m * camera.scale() >= 28.0 * scale_factor {
+                let rad = mag_var_deg.to_radians();
+                let (s, c) = rad.sin_cos();
+                let ring_style = Style {
+                    color: [0xd4, 0xde, 0xeb, 0xb8],
+                    background: Some([0x10, 0x14, 0x18, 0x70]),
+                };
+                for i in 1..=radar.bullseye_rings {
+                    let dist_m = step_m * i as f64;
+                    let world_pos = DVec2::new(
+                        center[0] as f64 + dist_m * s,
+                        center[1] as f64 + dist_m * c,
+                    );
+                    let screen = camera.world_to_screen(world_pos);
+                    if screen.x > -40.0
+                        && screen.x < viewport.x + 40.0
+                        && screen.y > -20.0
+                        && screen.y < viewport.y + 20.0
+                    {
+                        let nm = (radar.bullseye_ring_nm * i as f64).round() as i64;
+                        let label = format!("{nm}");
+                        self.text
+                            .add_centered(&label, [screen.x as f32, screen.y as f32], &ring_style);
+                    }
+                }
+            }
+        }
+
+        // 2. Entity tactical datablocks.
+        let entities = world.entities();
         let radius_px = markers::base_radius_px(radar, scale_factor);
         let offset = radius_px + GAP_PX + BOX_PADDING_EMS * self.text.size();
         // Labels extend right from their marker, so one whose marker is left of the frame may
         // still be visible.
         let margin = DVec2::new(
             40.0 * self.text.size() as f64,
-            2.0 * self.text.size() as f64,
+            4.0 * self.text.size() as f64,
         );
+        let primary_color = self.style.color;
+        let secondary_color = [
+            (primary_color[0] as f32 * 0.80) as u8,
+            (primary_color[1] as f32 * 0.85) as u8,
+            (primary_color[2] as f32 * 0.90) as u8,
+            primary_color[3],
+        ];
+
         let kinematics = entities.kinematics();
         let visuals = entities.visual();
+        let flights = entities.flight();
         let metas = entities.meta();
-        for ((kinematics, visual), meta) in kinematics.iter().zip(visuals).zip(metas) {
-            if !tactical::is_visible(visual.kind, layers) {
+
+        for (((kin, vis), flight), meta) in kinematics
+            .iter()
+            .zip(visuals)
+            .zip(flights)
+            .zip(metas)
+        {
+            if !tactical::is_visible(vis.kind, layers) {
                 continue;
             }
-            let name = match world.str(meta.callsign) {
-                "" => world.str(meta.name),
-                callsign => callsign,
-            };
-            if name.is_empty() {
-                continue;
+            let category = tactical::classify_kind(vis.kind);
+            match category {
+                Category::FixedWing | Category::RotaryWing | Category::Missile => (),
+                Category::Bullseye => continue,
+                Category::Ground | Category::Sea | Category::Other => {
+                    if !layers.surface_labels {
+                        continue;
+                    }
+                }
             }
-            let marker = camera.world_to_screen(DVec2::from(kinematics.pos.map(f64::from)));
+
+            let marker = camera.world_to_screen(DVec2::from(kin.pos.map(f64::from)));
             let visible = marker.x > -margin.x
                 && marker.x < viewport.x
                 && marker.y > -margin.y
                 && marker.y < viewport.y + margin.y;
-            if visible {
-                let anchor = [marker.x as f32 + offset, marker.y as f32];
-                self.text.add(name, anchor, &self.style);
+            if !visible {
+                continue;
+            }
+
+            let line1 = tactical::display_name(world, meta);
+            if line1.is_empty() {
+                continue;
+            }
+            let anchor = [marker.x as f32 + offset, marker.y as f32];
+
+            if matches!(category, Category::FixedWing | Category::RotaryWing)
+                && let Some(line2) = tactical::air_telemetry_line(kin, flight)
+            {
+                self.text.add_block(
+                    &[(&line1, primary_color), (&line2, secondary_color)],
+                    anchor,
+                    self.style.background,
+                );
+            } else {
+                self.text.add(&line1, anchor, &self.style);
             }
         }
     }

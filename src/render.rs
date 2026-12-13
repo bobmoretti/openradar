@@ -172,6 +172,7 @@ impl Renderer {
                 camera,
                 &view.layers,
                 &view.radar,
+                view.mag_var_deg,
                 view.scale_factor,
             );
         }

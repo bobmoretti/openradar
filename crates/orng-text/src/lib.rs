@@ -452,6 +452,99 @@ impl Text {
         }
     }
 
+    /// Adds a horizontally centered single-line string at `center`.
+    pub fn add_centered(&mut self, text: &str, center: [f32; 2], style: &Style) {
+        let Some(_) = self.current.line else {
+            return;
+        };
+        let scale = self.size / self.current.px;
+        let mut width = 0.0f32;
+        for ch in text.chars().filter(|ch| !ch.is_control()) {
+            let Some(glyph) = self.current.table.entry(ch) else {
+                self.current.want(ch);
+                if let Some(next) = &mut self.next {
+                    next.want(ch);
+                }
+                return;
+            };
+            width += self.current.table.advance(glyph) * scale;
+        }
+        self.add(text, [center[0] - width * 0.5, center[1]], style);
+    }
+
+    /// Adds a multi-line block wrapped in one cohesive background pill.
+    /// `anchor` is the left edge and vertical midpoint of the first line, in pixels.
+    pub fn add_block(
+        &mut self,
+        lines: &[(&str, [u8; 4])],
+        anchor: [f32; 2],
+        background: Option<[u8; 4]>,
+    ) {
+        if lines.is_empty() {
+            return;
+        }
+        let Some(line_metrics) = self.current.line else {
+            return;
+        };
+        let mut ready = true;
+        for (text, _) in lines {
+            for ch in text.chars().filter(|ch| !ch.is_control()) {
+                if self.current.table.entry(ch).is_none() {
+                    ready = false;
+                    self.current.want(ch);
+                }
+                if let Some(next) = &mut self.next {
+                    next.want(ch);
+                }
+            }
+        }
+        if !ready {
+            return;
+        }
+
+        let scale = self.size / self.current.px;
+        let line_height = (line_metrics.ascent + line_metrics.descent) * scale;
+        let line_step = (line_height * 1.18).round();
+        let left = anchor[0].round();
+        let first_baseline =
+            (anchor[1] + (line_metrics.ascent - line_metrics.descent) * scale / 2.0).round();
+
+        let mut max_right = left;
+        for (i, (text, rgba)) in lines.iter().enumerate() {
+            let baseline = first_baseline + i as f32 * line_step;
+            let color = u32::from_le_bytes(*rgba);
+            let mut pen = left;
+            for ch in text.chars().filter(|ch| !ch.is_control()) {
+                let Some(glyph) = self.current.table.entry(ch) else {
+                    continue;
+                };
+                if self.current.table.is_visible(glyph) {
+                    self.glyphs.push(GlyphInstance {
+                        pen: [pen, baseline],
+                        glyph,
+                        color,
+                    });
+                }
+                pen += self.current.table.advance(glyph) * scale;
+            }
+            max_right = max_right.max(pen);
+        }
+
+        if let Some(bg) = background {
+            let [pad_x, pad_y] = PILL_PADDING.map(|ems| (ems * self.size).round());
+            let top = first_baseline - line_metrics.ascent * scale - pad_y;
+            let last_baseline = first_baseline + (lines.len() - 1) as f32 * line_step;
+            let bottom = last_baseline + line_metrics.descent * scale + pad_y;
+            let radius = ((line_height + 2.0 * pad_y) / 4.0).min((bottom - top) / 2.0);
+            self.pills.push(PillInstance {
+                rect: [left - pad_x, top, max_right + pad_x, bottom],
+                color: u32::from_le_bytes(bg),
+                radius,
+                padding: [0.0; 2],
+            });
+        }
+    }
+
     /// Draws the strings added this frame, backgrounds first, and forgets them.
     pub fn draw(&mut self, pass: &mut Pass) {
         let extent = pass.extent();

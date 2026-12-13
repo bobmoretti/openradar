@@ -149,6 +149,9 @@ pub struct Layers {
     /// Radar lock lines between locking units and their targets.
     #[garde(skip)]
     pub lock_lines: bool,
+    /// Show text labels on ground and naval units (air and missile labels stay on).
+    #[garde(skip)]
+    pub surface_labels: bool,
     /// Chaff, flares, bombs, buildings, and other non-tactical objects.
     #[garde(skip)]
     pub other: bool,
@@ -165,6 +168,7 @@ impl Default for Layers {
             bullseye: true,
             velocity_vectors: true,
             lock_lines: true,
+            surface_labels: false,
             other: false,
         }
     }

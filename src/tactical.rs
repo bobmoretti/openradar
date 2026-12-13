@@ -2,14 +2,12 @@
 //! inspection, and future live GCI overrides.
 
 use glam::DVec2;
-use orng_world::{Kind, ObjectId, Visual, World};
+use orng_world::{Flight, Kind, Kinematics, Meta, ObjectId, Visual, World};
 
 use crate::config::{Color, Layers, NorthMode, RadarColors};
 
 pub const NM_TO_METERS: f64 = 1852.0;
-#[allow(dead_code)]
 pub const METERS_TO_FT: f64 = 3.28084;
-#[allow(dead_code)]
 pub const MPS_TO_KNOTS: f64 = 1.94384;
 
 /// Falcon BMS writes the theater bullseye under this canonical Tacview object ID.
@@ -193,6 +191,39 @@ pub fn world_bearing_deg(from: DVec2, to: DVec2, mag_var_deg: f64) -> f64 {
     (true_deg - mag_var_deg).rem_euclid(360.0)
 }
 
+/// Human-readable contact display name matching Falcon BMS / OpenRadar conventions.
+pub fn display_name(world: &World, meta: &Meta) -> String {
+    let callsign = world.str(meta.callsign);
+    let pilot = world.str(meta.pilot);
+    let name = world.str(meta.name);
+    if !callsign.is_empty() && !pilot.is_empty() && callsign != pilot {
+        format!("{callsign} ({pilot})")
+    } else if !callsign.is_empty() {
+        callsign.to_owned()
+    } else if !pilot.is_empty() {
+        pilot.to_owned()
+    } else if !name.is_empty() {
+        name.to_owned()
+    } else {
+        world.str(meta.type_tags).to_owned()
+    }
+}
+
+/// Second datablock line for airborne contacts: altitude (nearest 100 ft) + Mach or CAS knots.
+pub fn air_telemetry_line(kin: &Kinematics, flight: &Flight) -> Option<String> {
+    let alt_ft = ((kin.alt as f64 * METERS_TO_FT) / 100.0).round() as i64 * 100;
+    if flight.mach > 0.05 {
+        Some(format!("{alt_ft}ft M{:.2}", flight.mach))
+    } else if kin.cas > 5.0 {
+        let kt = (kin.cas as f64 * MPS_TO_KNOTS).round() as i64;
+        Some(format!("{alt_ft}ft {kt}kt"))
+    } else if alt_ft > 0 {
+        Some(format!("{alt_ft}ft"))
+    } else {
+        None
+    }
+}
+
 /// Converts a true heading (degrees) to magnetic heading given `mag_var_deg`.
 #[allow(dead_code)]
 pub fn apply_mag_var(true_deg: f64, mag_var_deg: f64) -> f64 {
@@ -282,6 +313,34 @@ mod tests {
         assert_eq!(
             effective_mag_var_deg(NorthMode::True, -7.5, "Falcon BMS 4.38.0"),
             0.0
+        );
+    }
+
+    #[test]
+    fn air_telemetry_line_formats_alt_mach_and_knots() {
+        let kin = Kinematics {
+            pos: [0.0, 0.0],
+            alt: 7620.0, // ~25,000 ft
+            heading: 90.0,
+            cas: 220.0,
+        };
+        let flight = Flight {
+            mach: 0.85,
+            ..Default::default()
+        };
+        assert_eq!(
+            air_telemetry_line(&kin, &flight).as_deref(),
+            Some("25000ft M0.85")
+        );
+        let helo_flight = Flight::default();
+        let helo_kin = Kinematics {
+            alt: 305.0, // ~1,000 ft
+            cas: 60.0,  // ~117 kt
+            ..kin
+        };
+        assert_eq!(
+            air_telemetry_line(&helo_kin, &helo_flight).as_deref(),
+            Some("1000ft 117kt")
         );
     }
 }
