@@ -19,6 +19,7 @@ struct PushConstants {
     ndc: [f32; 4],
     uv: [f32; 4],
     texture: u32,
+    opacity: f32,
 }
 
 pub(super) struct MapPipeline(PipelineHandle<PushConstants>);
@@ -29,12 +30,15 @@ impl MapPipeline {
             name: "map",
             spirv: shader!("map"),
             topology: vk::PrimitiveTopology::TRIANGLE_STRIP,
-            blend: Blend::Opaque,
+            blend: Blend::Alpha,
         }))
     }
 
-    /// Draws `texture` over `quad`, or nothing while the texture is still loading.
-    pub fn draw(&self, pass: &mut Pass, quad: Quad, texture: TextureHandle) {
+    /// Draws `texture` over `quad` at `opacity`, or nothing while the texture is still loading.
+    pub fn draw(&self, pass: &mut Pass, quad: Quad, texture: TextureHandle, opacity: f32) {
+        if opacity <= 0.0 {
+            return;
+        }
         let Some(texture) = pass.texture(texture) else {
             return;
         };
@@ -42,6 +46,7 @@ impl MapPipeline {
             ndc: quad.ndc,
             uv: quad.uv,
             texture: texture.slot,
+            opacity: opacity.clamp(0.0, 1.0),
         };
         pass.bind(self.0, &constants);
         pass.draw(4, 1);

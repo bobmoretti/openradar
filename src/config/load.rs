@@ -171,9 +171,10 @@ mod tests {
 
     #[test]
     fn unknown_keys_are_reported_not_fatal() {
-        let (config, unknown) = parse("[camera]\nwheel_stepp = 2.0\n[radar]\nsize = 1").unwrap();
+        let (config, unknown) =
+            parse("[camera]\nwheel_stepp = 2.0\n[unknown_section]\nsize = 1").unwrap();
         assert_eq!(config, Config::default());
-        assert_eq!(unknown, ["camera.wheel_stepp", "radar"]);
+        assert_eq!(unknown, ["camera.wheel_stepp", "unknown_section"]);
     }
 
     #[test]

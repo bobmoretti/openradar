@@ -17,6 +17,10 @@ pub struct Config {
     #[garde(dive)]
     pub map: Map,
     #[garde(dive)]
+    pub layers: Layers,
+    #[garde(dive)]
+    pub radar: Radar,
+    #[garde(dive)]
     pub text: Text,
     #[garde(dive)]
     pub graphics: Graphics,
@@ -99,6 +103,9 @@ pub struct Map {
     /// Color behind and around the map.
     #[garde(skip)]
     pub background: Color,
+    /// Opacity of the map image over the background, from 0 (hidden) to 1 (full brightness).
+    #[garde(range(min = 0.0, max = 1.0))]
+    pub opacity: f64,
 }
 
 impl Default for Map {
@@ -106,6 +113,117 @@ impl Default for Map {
         Self {
             current: "maps/Korea_Blue_AWACS_Map_8k.png".into(),
             background: Color([0x3f, 0x3f, 0x50]),
+            opacity: 1.0,
+        }
+    }
+}
+
+/// Which entity categories and tactical overlays are visible on the scope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Validate)]
+#[serde(default)]
+#[schemars(deny_unknown_fields)]
+pub struct Layers {
+    /// Fixed-wing aircraft.
+    #[garde(skip)]
+    pub fixed_wing: bool,
+    /// Helicopters and other rotorcraft.
+    #[garde(skip)]
+    pub rotary_wing: bool,
+    /// Missiles in flight.
+    #[garde(skip)]
+    pub missiles: bool,
+    /// Ground vehicles, armor, and air-defense units.
+    #[garde(skip)]
+    pub ground: bool,
+    /// Ships and naval units.
+    #[garde(skip)]
+    pub sea: bool,
+    /// Bullseye marker and range rings.
+    #[garde(skip)]
+    pub bullseye: bool,
+    /// Radar lock lines between locking units and their targets.
+    #[garde(skip)]
+    pub lock_lines: bool,
+    /// Chaff, flares, bombs, buildings, and other non-tactical objects.
+    #[garde(skip)]
+    pub other: bool,
+}
+
+impl Default for Layers {
+    fn default() -> Self {
+        Self {
+            fixed_wing: true,
+            rotary_wing: true,
+            missiles: true,
+            ground: true,
+            sea: true,
+            bullseye: true,
+            lock_lines: true,
+            other: false,
+        }
+    }
+}
+
+/// Appearance of tactical contacts on the radar scope.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Validate)]
+#[serde(default)]
+#[schemars(deny_unknown_fields)]
+pub struct Radar {
+    /// Contact symbol size, in pixels before display scaling.
+    #[garde(range(min = 8.0, max = 40.0))]
+    pub icon_size: f64,
+    /// Line thickness of contact symbols, in pixels before display scaling.
+    #[garde(range(min = 1.0, max = 4.0))]
+    pub stroke_width: f64,
+    /// High-contrast tactical color palette mapped from Tacview contact colors.
+    #[garde(dive)]
+    pub colors: RadarColors,
+}
+
+impl Default for Radar {
+    fn default() -> Self {
+        Self {
+            icon_size: 16.0,
+            stroke_width: 1.8,
+            colors: RadarColors::default(),
+        }
+    }
+}
+
+/// Display colors mapped from Tacview's color names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Validate)]
+#[serde(default)]
+#[schemars(deny_unknown_fields)]
+pub struct RadarColors {
+    #[garde(skip)]
+    pub blue: Color,
+    #[garde(skip)]
+    pub red: Color,
+    #[garde(skip)]
+    pub green: Color,
+    #[garde(skip)]
+    pub yellow: Color,
+    #[garde(skip)]
+    pub orange: Color,
+    #[garde(skip)]
+    pub white: Color,
+    #[garde(skip)]
+    pub brown: Color,
+    #[garde(skip)]
+    pub black: Color,
+}
+
+impl Default for RadarColors {
+    fn default() -> Self {
+        Self {
+            blue: Color([0x42, 0xb8, 0xff]),
+            red: Color([0xff, 0x4b, 0x55]),
+            green: Color([0x4b, 0xe0, 0x8a]),
+            yellow: Color([0xff, 0xc9, 0x47]),
+            orange: Color([0xff, 0x8c, 0x38]),
+            white: Color([0xe8, 0xee, 0xf5]),
+            brown: Color([0xc4, 0x8f, 0x65]),
+            black: Color([0x8a, 0x93, 0xa6]),
         }
     }
 }

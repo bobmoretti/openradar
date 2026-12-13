@@ -1,44 +1,67 @@
-//! Draws a diamond marker at each entity's map position.
+//! Draws anti-aliased SDF tactical symbols at each visible entity's map position.
 
 use bytemuck::{Pod, Zeroable};
 use glam::DVec2;
 use orng_gpu::ash::vk;
-use orng_gpu::{
-    Blend, BufferHandle, GpuSlice, Pass, PipelineDesc, PipelineHandle, VulkanCore, shader,
-};
-use orng_world::Kinematics;
+use orng_gpu::{Blend, GpuSlice, Pass, PipelineDesc, PipelineHandle, VulkanCore, shader};
+use orng_world::World;
 
+use crate::config::{Layers, Radar};
+use crate::tactical::{self, Category};
 use crate::view::Camera;
 
-/// Distance from marker center to corner, in pixels.
-pub(super) const HALF_SIZE_PX: f64 = 5.0;
+const FLAG_AIR_DEFENSE: u32 = 1 << 6;
+#[allow(dead_code)]
+pub(crate) const FLAG_HOVERED: u32 = 1 << 7;
+#[allow(dead_code)]
+pub(crate) const FLAG_SELECTED: u32 = 1 << 8;
 
-/// Linear RGBA.
-const COLOR: [f32; 4] = [1.0, 0.62, 0.05, 1.0];
-
-/// The diamond's corners in units of its half-size, and the two triangles that fill it.
-const CORNERS: [[f32; 2]; 4] = [[0.0, -1.0], [1.0, 0.0], [0.0, 1.0], [-1.0, 0.0]];
-const TRIANGLES: [u16; 6] = [0, 1, 2, 0, 2, 3];
+/// `MarkerInstance` in `shaders/markers.slang`.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct MarkerInstance {
+    color: [f32; 4],
+    pos: [f32; 2],
+    heading_rad: f32,
+    scale: f32,
+    shape: u32,
+    padding: [u32; 3],
+}
 
 /// `Markers` in `shaders/markers.slang`.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct PushConstants {
-    positions: GpuSlice<[f32; 2]>,
-    shape: GpuSlice<[f32; 2]>,
-    color: [f32; 4],
+    instances: GpuSlice<MarkerInstance>,
     origin: [f32; 2],
-    scale: [f32; 2],
-    size: [f32; 2],
-    padding: [f32; 2],
+    world_to_ndc: [f32; 2],
+    px_to_ndc: [f32; 2],
+    radius_px: f32,
+    stroke_px: f32,
+}
+
+/// Relative symbol scale per tactical category so air tracks and missiles lead visually while
+/// ground clutter stays compact.
+pub(crate) fn category_scale(category: Category) -> f32 {
+    match category {
+        Category::FixedWing | Category::RotaryWing => 1.0,
+        Category::Bullseye => 1.05,
+        Category::Sea => 0.9,
+        Category::Missile => 0.85,
+        Category::Ground => 0.72,
+        Category::Other => 0.55,
+    }
+}
+
+/// Base half-size in physical pixels for an icon at `radar.icon_size` and display `scale_factor`.
+pub(super) fn base_radius_px(radar: &Radar, scale_factor: f64) -> f32 {
+    (0.5 * radar.icon_size * scale_factor) as f32
 }
 
 pub(super) struct Markers {
     pipeline: PipelineHandle<PushConstants>,
-    corners: BufferHandle<[f32; 2]>,
-    triangles: BufferHandle<u16>,
-    /// Position buffer reused between frames.
-    positions: Vec<[f32; 2]>,
+    /// Instance buffer reused between frames.
+    instances: Vec<MarkerInstance>,
 }
 
 impl Markers {
@@ -46,46 +69,96 @@ impl Markers {
         let pipeline = core.create_pipeline(&PipelineDesc {
             name: "markers",
             spirv: shader!("markers"),
-            topology: vk::PrimitiveTopology::TRIANGLE_LIST,
-            blend: Blend::Opaque,
+            topology: vk::PrimitiveTopology::TRIANGLE_STRIP,
+            blend: Blend::Premultiplied,
         });
         Self {
             pipeline,
-            corners: core.create_buffer(&CORNERS, "marker corners"),
-            triangles: core.create_buffer(&TRIANGLES, "marker triangles"),
-            positions: Vec::new(),
+            instances: Vec::new(),
         }
     }
 
-    /// Draws entity markers projected through `camera`.
-    pub fn draw(&mut self, pass: &mut Pass, entities: &[Kinematics], camera: &Camera) {
+    /// Draws visible entity symbols projected through `camera`.
+    pub fn draw(
+        &mut self,
+        pass: &mut Pass,
+        world: &World,
+        camera: &Camera,
+        layers: &Layers,
+        radar: &Radar,
+        scale_factor: f64,
+    ) {
+        let entities = world.entities();
         if entities.is_empty() {
             return;
         }
-        self.positions.clear();
-        self.positions.extend(entities.iter().map(|k| k.pos));
-        let (Some(positions), Some(shape)) = (
-            pass.write_transient(&self.positions),
-            pass.buffer(self.corners),
-        ) else {
+        let radius_px = base_radius_px(radar, scale_factor);
+        let stroke_px = (radar.stroke_width * scale_factor) as f32;
+        let viewport = camera.viewport();
+        let cull_margin = (radius_px as f64) * 2.0 + 16.0;
+
+        self.instances.clear();
+        // Draw lower-priority layers (ground/other/sea/bullseye) first so air tracks and missiles
+        // always sit cleanly on top.
+        let kinematics = entities.kinematics();
+        let visuals = entities.visual();
+
+        for pass_order in 0..2 {
+            for (kin, vis) in kinematics.iter().zip(visuals) {
+                if !tactical::is_visible(vis.kind, layers) {
+                    continue;
+                }
+                let (category, affiliation, color) =
+                    tactical::resolve_visual(world, *vis, &radar.colors);
+                let is_foreground = matches!(
+                    category,
+                    Category::FixedWing | Category::RotaryWing | Category::Missile
+                );
+                if (pass_order == 1) != is_foreground {
+                    continue;
+                }
+                let screen = camera.world_to_screen(DVec2::from(kin.pos.map(f64::from)));
+                if screen.x < -cull_margin
+                    || screen.x > viewport.x + cull_margin
+                    || screen.y < -cull_margin
+                    || screen.y > viewport.y + cull_margin
+                {
+                    continue;
+                }
+                let mut shape = (category as u32) | ((affiliation as u32) << 4);
+                if category == Category::Ground && tactical::is_air_defense(vis.kind) {
+                    shape |= FLAG_AIR_DEFENSE;
+                }
+                self.instances.push(MarkerInstance {
+                    color,
+                    pos: kin.pos,
+                    heading_rad: kin.heading.to_radians(),
+                    scale: category_scale(category),
+                    shape,
+                    padding: [0; 3],
+                });
+            }
+        }
+
+        if self.instances.is_empty() {
+            return;
+        }
+        let Some(instances) = pass.write_transient(&self.instances) else {
             return;
         };
 
         let origin = camera.screen_to_world(DVec2::ZERO);
-        // The top of the viewport is at NDC Y = -1, so negate the Y scale to
-        // keep north up.
-        let to_ndc = DVec2::new(2.0, -2.0) * camera.scale() / camera.viewport();
-        let size = 2.0 * HALF_SIZE_PX / camera.viewport();
+        let world_to_ndc = DVec2::new(2.0, -2.0) * camera.scale() / viewport;
+        let px_to_ndc = DVec2::new(2.0, 2.0) / viewport;
         let constants = PushConstants {
-            positions,
-            shape,
-            color: COLOR,
+            instances,
             origin: origin.as_vec2().to_array(),
-            scale: to_ndc.as_vec2().to_array(),
-            size: size.as_vec2().to_array(),
-            padding: [0.0; 2],
+            world_to_ndc: world_to_ndc.as_vec2().to_array(),
+            px_to_ndc: px_to_ndc.as_vec2().to_array(),
+            radius_px,
+            stroke_px,
         };
         pass.bind(self.pipeline, &constants);
-        pass.draw_indexed(self.triangles, entities.len() as u32);
+        pass.draw(4, self.instances.len() as u32);
     }
 }

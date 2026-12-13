@@ -6,6 +6,7 @@ struct Quad {
     float4 ndc; // top-left xy, bottom-right zw
     float4 uv;
     uint texture;
+    float opacity;
 };
 
 [[vk::push_constant]] ConstantBuffer<Quad> quad;
@@ -26,5 +27,7 @@ VertexOut vertexMain(uint id: SV_VulkanVertexID) {
 
 [shader("fragment")]
 float4 fragmentMain(VertexOut in) : SV_Target {
-    return textures[quad.texture].Sample(linearSampler, in.uv);
+    float4 color = textures[quad.texture].Sample(linearSampler, in.uv);
+    color.a *= quad.opacity;
+    return color;
 }

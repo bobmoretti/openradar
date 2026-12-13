@@ -9,6 +9,35 @@
 current = "maps/Korea_Blue_AWACS_Map_8k.png"
 # Color behind and around the map.
 background = "#3f3f50"
+# Opacity of the map image over the background, from 0 (hidden) to 1 (full brightness).
+opacity = 1.0
+
+[layers]
+# Which entity categories and tactical overlays are visible on the scope.
+fixed_wing = true
+rotary_wing = true
+missiles = true
+ground = true
+sea = true
+bullseye = true
+lock_lines = true
+other = false
+
+[radar]
+# Contact symbol size and stroke width, in pixels before display scaling.
+icon_size = 16.0
+stroke_width = 1.8
+
+[radar.colors]
+# High-contrast tactical colors mapped from Tacview's color names.
+blue = "#42b8ff"
+red = "#ff4b55"
+green = "#4be08a"
+yellow = "#ffc947"
+orange = "#ff8c38"
+white = "#e8eef5"
+brown = "#c48f65"
+black = "#8a93a6"
 
 [text]
 # Size of labels on the map, in pixels before display scaling (8 to 32).

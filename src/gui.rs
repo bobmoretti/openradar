@@ -204,6 +204,27 @@ fn menu_bar(
                     settings.open = !settings.open;
                 }
             });
+            ui.menu_button("Layers", |ui| {
+                let mut layers = status.config.layers;
+                let mut changed = false;
+                changed |= ui.checkbox(&mut layers.fixed_wing, "Fixed Wing").changed();
+                changed |= ui.checkbox(&mut layers.rotary_wing, "Rotary Wing").changed();
+                changed |= ui.checkbox(&mut layers.missiles, "Missiles").changed();
+                changed |= ui.checkbox(&mut layers.ground, "Ground").changed();
+                changed |= ui.checkbox(&mut layers.sea, "Sea").changed();
+                ui.separator();
+                changed |= ui.checkbox(&mut layers.bullseye, "Bullseye").changed();
+                changed |= ui.checkbox(&mut layers.lock_lines, "Lock Lines").changed();
+                ui.separator();
+                changed |= ui
+                    .checkbox(&mut layers.other, "Other (Chaff / Scenery)")
+                    .changed();
+                if changed {
+                    let mut next = status.config.clone();
+                    next.layers = layers;
+                    commands.push(Command::SetConfig(Box::new(next)));
+                }
+            });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.weak(format!("{:.0} fps", status.fps));
             });

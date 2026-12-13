@@ -6,6 +6,8 @@ use orng_text::{Style, Text};
 use orng_world::World;
 
 use super::markers;
+use crate::config::{Layers, Radar};
+use crate::tactical;
 use crate::view::Camera;
 
 /// Space between a marker and the box behind its label, in pixels.
@@ -60,20 +62,35 @@ impl Labels {
         self.text.rebuild();
     }
 
-    /// Lays out the labels of the entities in `world` as `camera` sees them. Call once per
+    /// Lays out the labels of the visible entities in `world` as `camera` sees them. Call once per
     /// frame, before the frame is recorded.
-    pub fn prepare(&mut self, core: &mut VulkanCore, world: &World, camera: &Camera) {
+    pub fn prepare(
+        &mut self,
+        core: &mut VulkanCore,
+        world: &World,
+        camera: &Camera,
+        layers: &Layers,
+        radar: &Radar,
+        scale_factor: f64,
+    ) {
         self.text.update(core);
         let entities = world.entities();
         let viewport = camera.viewport();
-        let offset = markers::HALF_SIZE_PX as f32 + GAP_PX + BOX_PADDING_EMS * self.text.size();
+        let radius_px = markers::base_radius_px(radar, scale_factor);
+        let offset = radius_px + GAP_PX + BOX_PADDING_EMS * self.text.size();
         // Labels extend right from their marker, so one whose marker is left of the frame may
         // still be visible.
         let margin = DVec2::new(
             40.0 * self.text.size() as f64,
             2.0 * self.text.size() as f64,
         );
-        for (kinematics, meta) in entities.kinematics().iter().zip(entities.meta()) {
+        let kinematics = entities.kinematics();
+        let visuals = entities.visual();
+        let metas = entities.meta();
+        for ((kinematics, visual), meta) in kinematics.iter().zip(visuals).zip(metas) {
+            if !tactical::is_visible(visual.kind, layers) {
+                continue;
+            }
             let name = match world.str(meta.callsign) {
                 "" => world.str(meta.name),
                 callsign => callsign,

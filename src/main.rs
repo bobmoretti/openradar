@@ -3,6 +3,7 @@ mod config;
 mod gui;
 mod render;
 mod state;
+mod tactical;
 mod theater;
 mod view;
 
@@ -530,12 +531,16 @@ impl ApplicationHandler<UserEvent> for App {
                                 ndc: quad.ndc,
                                 uv: quad.uv,
                             },
+                            self.config.map.opacity as f32,
                         )
                     }),
                     entities: self
                         .replay
                         .as_ref()
                         .map(|replay| (replay.session.world(), *state.view.camera())),
+                    layers: self.config.layers,
+                    radar: self.config.radar,
+                    scale_factor: state.window.scale_factor(),
                     gui: Some(gui),
                 };
                 if let Err(err) = state.renderer.render_frame(&mut frame) {

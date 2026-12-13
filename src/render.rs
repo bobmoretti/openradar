@@ -20,16 +20,18 @@ use map::MapPipeline;
 pub use map::Quad;
 use markers::Markers;
 
-use crate::config::Vsync;
+use crate::config::{Layers, Radar, Vsync};
 use crate::view::Camera;
 
 /// Content to render in one frame.
-#[derive(Default)]
 pub struct FrameView<'a> {
-    /// Theater map texture and screen rectangle.
-    pub map: Option<(TextureHandle, Quad)>,
+    /// Theater map texture, screen rectangle, and opacity (`0..=1`).
+    pub map: Option<(TextureHandle, Quad, f32)>,
     /// World whose entities to mark and label, and the camera used to project them.
     pub entities: Option<(&'a World, Camera)>,
+    pub layers: Layers,
+    pub radar: Radar,
+    pub scale_factor: f64,
     /// Interface overlay.
     pub gui: Option<GuiFrame>,
 }
@@ -128,14 +130,28 @@ impl Renderer {
             gui.update_textures(core.device(), &mut frame.textures);
         }
         if let Some((world, camera)) = &view.entities {
-            labels.prepare(core, world, camera);
+            labels.prepare(
+                core,
+                world,
+                camera,
+                &view.layers,
+                &view.radar,
+                view.scale_factor,
+            );
         }
         core.render_frame(self.clear_color, |pass| {
-            if let Some((texture, quad)) = view.map {
-                map.draw(pass, quad, texture);
+            if let Some((texture, quad, opacity)) = view.map {
+                map.draw(pass, quad, texture, opacity);
             }
             if let Some((world, camera)) = &view.entities {
-                markers.draw(pass, world.entities().kinematics(), camera);
+                markers.draw(
+                    pass,
+                    world,
+                    camera,
+                    &view.layers,
+                    &view.radar,
+                    view.scale_factor,
+                );
                 labels.draw(pass);
             }
             if let Some(frame) = &view.gui {
