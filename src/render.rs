@@ -1,4 +1,4 @@
-//! Renders the theater map, entity markers, their labels and the interface overlay.
+//! Renders the theater map, tactical overlays, entity symbols, labels, and interface.
 
 use std::path::Path;
 
@@ -7,31 +7,40 @@ use orng_gpu::{PresentMode, Texture, TextureHandle, VulkanCore};
 use orng_world::World;
 use winit::raw_window_handle::{DisplayHandle, WindowHandle};
 
+mod circles;
 mod gui;
 mod labels;
+mod lines;
 mod map;
 mod markers;
 
+use circles::{CircleInstance, Circles};
 pub use gui::GuiFrame;
 use gui::GuiRenderer;
 pub use labels::LabelStyle;
 use labels::Labels;
+use lines::{FLAG_HALO, FLAG_PULSE, FLAG_SCREEN_OFFSET, LineInstance, Lines};
 use map::MapPipeline;
 pub use map::Quad;
 use markers::Markers;
 
 use crate::config::{Layers, Radar, Vsync};
+use crate::tactical::{self, Category, NM_TO_METERS};
 use crate::view::Camera;
 
 /// Content to render in one frame.
 pub struct FrameView<'a> {
     /// Theater map texture, screen rectangle, and opacity (`0..=1`).
     pub map: Option<(TextureHandle, Quad, f32)>,
-    /// World whose entities to mark and label, and the camera used to project them.
-    pub entities: Option<(&'a World, Camera)>,
+    /// World whose entities to render, and the camera used to project them.
+    pub entities: Option<(&'a mut World, Camera)>,
     pub layers: Layers,
     pub radar: Radar,
+    /// Effective magnetic variation in degrees (positive East, negative West; 0 for true north).
+    pub mag_var_deg: f64,
     pub scale_factor: f64,
+    /// Elapsed wall time in seconds, for radar lock pulse animation.
+    pub time_s: f32,
     /// Interface overlay.
     pub gui: Option<GuiFrame>,
 }
@@ -40,10 +49,15 @@ pub struct Renderer {
     // Drop before `core` while the Vulkan device is still valid.
     gui: GuiRenderer,
     map: MapPipeline,
+    circles: Circles,
+    lines: Lines,
     markers: Markers,
     labels: Labels,
     /// Linear RGBA the frame is cleared to before the map is drawn.
     clear_color: [f32; 4],
+    /// Reusable overlay geometry buffers.
+    circle_buf: Vec<CircleInstance>,
+    line_buf: Vec<LineInstance>,
     core: VulkanCore,
 }
 
@@ -60,15 +74,21 @@ impl Renderer {
     ) -> Self {
         let mut core = VulkanCore::new(window, display, width, height, present_mode(vsync));
         let map = MapPipeline::new(&mut core);
+        let circles = Circles::new(&mut core);
+        let lines = Lines::new(&mut core);
         let markers = Markers::new(&mut core);
         let labels = Labels::new(&mut core, label_font, label_style);
         let gui = GuiRenderer::new(&core);
         Self {
             gui,
             map,
+            circles,
+            lines,
             markers,
             labels,
             clear_color,
+            circle_buf: Vec::new(),
+            line_buf: Vec::new(),
             core,
         }
     }
@@ -117,8 +137,12 @@ impl Renderer {
         let Self {
             gui,
             map,
+            circles,
+            lines,
             markers,
             labels,
+            circle_buf,
+            line_buf,
             core,
             ..
         } = self;
@@ -129,7 +153,19 @@ impl Renderer {
         if let Some(frame) = &mut view.gui {
             gui.update_textures(core.device(), &mut frame.textures);
         }
-        if let Some((world, camera)) = &view.entities {
+
+        circle_buf.clear();
+        line_buf.clear();
+        if let Some((world, camera)) = &mut view.entities {
+            build_tactical_overlays(
+                world,
+                &view.layers,
+                &view.radar,
+                view.mag_var_deg,
+                view.scale_factor,
+                circle_buf,
+                line_buf,
+            );
             labels.prepare(
                 core,
                 world,
@@ -139,11 +175,14 @@ impl Renderer {
                 view.scale_factor,
             );
         }
+
         core.render_frame(self.clear_color, |pass| {
             if let Some((texture, quad, opacity)) = view.map {
                 map.draw(pass, quad, texture, opacity);
             }
             if let Some((world, camera)) = &view.entities {
+                circles.draw(pass, circle_buf, camera);
+                lines.draw(pass, line_buf, camera, view.time_s);
                 markers.draw(
                     pass,
                     world,
@@ -158,6 +197,115 @@ impl Renderer {
                 gui.draw(pass, frame);
             }
         })
+    }
+}
+
+/// Populates bullseye range rings/crosshairs, radar lock lines, and airborne velocity vectors.
+fn build_tactical_overlays(
+    world: &mut World,
+    layers: &Layers,
+    radar: &Radar,
+    mag_var_deg: f64,
+    scale_factor: f64,
+    circles: &mut Vec<CircleInstance>,
+    lines: &mut Vec<LineInstance>,
+) {
+    let px = scale_factor as f32;
+
+    // 1. Bullseye range rings and magnetic-rotated crosshairs.
+    if layers.bullseye
+        && let Some(center) = tactical::find_bullseye(world)
+    {
+        let step_m = (radar.bullseye_ring_nm * NM_TO_METERS) as f32;
+        for i in 1..=radar.bullseye_rings {
+            let alpha = if i % 2 == 0 { 0.34 } else { 0.20 };
+            circles.push(CircleInstance {
+                color: [0.85, 0.90, 0.96, alpha],
+                center,
+                radius_m: step_m * i as f32,
+                width_px: 1.15 * px,
+            });
+        }
+        let half_len = step_m * (radar.bullseye_rings + 1) as f32;
+        let rad = (mag_var_deg as f32).to_radians();
+        let (s, c) = rad.sin_cos();
+        // Magnetic North-South axis (rotated by mag_var_deg from true north).
+        let ns_dx = half_len * s;
+        let ns_dy = half_len * c;
+        // Perpendicular Magnetic East-West axis.
+        let ew_dx = half_len * c;
+        let ew_dy = -half_len * s;
+        let axis_color = [0.90, 0.94, 1.0, 0.36];
+        lines.push(LineInstance {
+            color: axis_color,
+            a: [center[0] - ns_dx, center[1] - ns_dy],
+            b: [center[0] + ns_dx, center[1] + ns_dy],
+            width_px: 1.2 * px,
+            flags: 0,
+            padding: [0; 2],
+        });
+        lines.push(LineInstance {
+            color: axis_color,
+            a: [center[0] - ew_dx, center[1] - ew_dy],
+            b: [center[0] + ew_dx, center[1] + ew_dy],
+            width_px: 1.2 * px,
+            flags: 0,
+            padding: [0; 2],
+        });
+    }
+
+    // 2. Radar lock lines (animated pulse from locker to target).
+    if layers.lock_lines {
+        let edges: Vec<(u32, u32)> = world.lock_edges().to_vec();
+        let entities = world.entities();
+        let kinematics = entities.kinematics();
+        let visuals = entities.visual();
+        for (src, dst) in edges {
+            let (s, d) = (src as usize, dst as usize);
+            if !tactical::is_visible(visuals[s].kind, layers)
+                || !tactical::is_visible(visuals[d].kind, layers)
+            {
+                continue;
+            }
+            let (_, _, mut color) = tactical::resolve_visual(world, visuals[s], &radar.colors);
+            color[3] = 0.88;
+            lines.push(LineInstance {
+                color,
+                a: kinematics[s].pos,
+                b: kinematics[d].pos,
+                width_px: 2.0 * px,
+                flags: FLAG_PULSE | FLAG_HALO,
+                padding: [0; 2],
+            });
+        }
+    }
+
+    // 3. Velocity / heading vectors for airborne tracks.
+    if layers.velocity_vectors {
+        let radius_px = markers::base_radius_px(radar, scale_factor);
+        let entities = world.entities();
+        let kinematics = entities.kinematics();
+        let visuals = entities.visual();
+        for (kin, vis) in kinematics.iter().zip(visuals) {
+            if kin.cas <= 5.0 || !tactical::is_visible(vis.kind, layers) {
+                continue;
+            }
+            let (category, _, mut color) = tactical::resolve_visual(world, *vis, &radar.colors);
+            if !matches!(category, Category::FixedWing | Category::RotaryWing) {
+                continue;
+            }
+            color[3] = 0.92;
+            let len_px = radius_px * 0.65 + (kin.cas / 500.0).clamp(0.15, 1.0) * 52.0 * px;
+            let (s, c) = kin.heading.to_radians().sin_cos();
+            lines.push(LineInstance {
+                color,
+                a: kin.pos,
+                b: [s * len_px, c * len_px],
+                width_px: (radar.stroke_width as f32 * 0.95) * px,
+                flags: FLAG_SCREEN_OFFSET | FLAG_HALO,
+                padding: [0; 2],
+            });
+        }
     }
 }
 

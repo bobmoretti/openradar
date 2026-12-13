@@ -15,33 +15,35 @@ pub const BMS_FT_PER_M: f64 = 3.27998;
 /// Default side length for theaters without size metadata.
 const DEFAULT_SIZE_KM: f64 = 1024.0;
 
-/// The maps that ship with the app: file name, theater, style, theater size in kilometers.
-const KNOWN_MAPS: &[(&str, &str, &str, f64)] = &[
-    ("balkans_4k_airbases.png", "Balkans", "Airbases", 1024.0),
+/// The maps that ship with the app: file name, theater, style, theater size in kilometers,
+/// and magnetic variation in degrees (positive East, negative West).
+const KNOWN_MAPS: &[(&str, &str, &str, f64, f64)] = &[
+    ("balkans_4k_airbases.png", "Balkans", "Airbases", 1024.0, 4.0),
     (
         "Balkans_4k_Skyvector_38.png",
         "Balkans",
         "Skyvector",
         1024.0,
+        4.0,
     ),
-    ("Balkans_2_color_38.png", "Balkans", "Two color", 1024.0),
-    ("BalticMap.jpg", "Baltic", "Standard", 1024.0),
-    ("BalticWhite.png", "Baltic", "White", 1024.0),
-    ("GeorgiaMap.png", "Georgia", "Standard", 1024.0),
-    ("GeorgiaWhite.png", "Georgia", "White", 1024.0),
-    ("Gibraltar.png", "Gibraltar", "Standard", 2048.0),
-    ("GibraltarMap.png", "Gibraltar", "Chart", 2048.0),
-    ("GibraltarWhite.png", "Gibraltar", "White", 2048.0),
-    ("Hellas_4k_Skyvector_38.png", "Hellas", "Skyvector", 1024.0),
-    ("Hellas_2_color_38.png", "Hellas", "Two color", 1024.0),
-    ("Israel.jpg", "Israel", "Standard", 1024.0),
-    ("ITO_4k_skyvector_38.png", "Israel", "Skyvector", 1024.0),
-    ("ITO_2_color_38.png", "Israel", "Two color", 1024.0),
-    ("Korea.jpg", "Korea", "Standard", 1024.0),
-    ("Korea_Blue_AWACS_Map_8k.png", "Korea", "Blue AWACS", 1024.0),
-    ("KTO_4k_Skyvector_38.png", "Korea", "Skyvector", 1024.0),
-    ("Korea_4k_2_color_38.png", "Korea", "Two color", 1024.0),
-    ("MidEast128Map.png", "Middle East", "Standard", 1024.0),
+    ("Balkans_2_color_38.png", "Balkans", "Two color", 1024.0, 4.0),
+    ("BalticMap.jpg", "Baltic", "Standard", 1024.0, 6.0),
+    ("BalticWhite.png", "Baltic", "White", 1024.0, 6.0),
+    ("GeorgiaMap.png", "Georgia", "Standard", 1024.0, 4.0),
+    ("GeorgiaWhite.png", "Georgia", "White", 1024.0, 4.0),
+    ("Gibraltar.png", "Gibraltar", "Standard", 2048.0, -1.5),
+    ("GibraltarMap.png", "Gibraltar", "Chart", 2048.0, -1.5),
+    ("GibraltarWhite.png", "Gibraltar", "White", 2048.0, -1.5),
+    ("Hellas_4k_Skyvector_38.png", "Hellas", "Skyvector", 1024.0, 4.0),
+    ("Hellas_2_color_38.png", "Hellas", "Two color", 1024.0, 4.0),
+    ("Israel.jpg", "Israel", "Standard", 1024.0, 4.0),
+    ("ITO_4k_skyvector_38.png", "Israel", "Skyvector", 1024.0, 4.0),
+    ("ITO_2_color_38.png", "Israel", "Two color", 1024.0, 4.0),
+    ("Korea.jpg", "Korea", "Standard", 1024.0, -7.5),
+    ("Korea_Blue_AWACS_Map_8k.png", "Korea", "Blue AWACS", 1024.0, -7.5),
+    ("KTO_4k_Skyvector_38.png", "Korea", "Skyvector", 1024.0, -7.5),
+    ("Korea_4k_2_color_38.png", "Korea", "Two color", 1024.0, -7.5),
+    ("MidEast128Map.png", "Middle East", "Standard", 1024.0, 3.0),
 ];
 
 /// Map image metadata.
@@ -52,6 +54,7 @@ pub struct MapEntry {
     /// Display name.
     pub name: String,
     pub size_km: f64,
+    pub magnetic_variation_deg: f64,
 }
 
 impl MapEntry {
@@ -63,25 +66,31 @@ impl MapEntry {
         let user = overrides.get(path);
         let name = user
             .and_then(|info| info.name.clone())
-            .or_else(|| known.map(|(_, theater, style, _)| format!("{theater} \u{2013} {style}")))
+            .or_else(|| known.map(|(_, theater, style, ..)| format!("{theater} \u{2013} {style}")))
             .unwrap_or_else(|| {
                 let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
                 stem.replace('_', " ")
             });
         let size_km = user
             .and_then(|info| info.size_km)
-            .or(known.map(|&(.., km)| km))
+            .or(known.map(|&(_, _, _, km, _)| km))
             .unwrap_or(DEFAULT_SIZE_KM);
+        let magnetic_variation_deg = user
+            .and_then(|info| info.magnetic_variation_deg)
+            .or(known.map(|&(.., mag)| mag))
+            .unwrap_or(0.0);
         Self {
             path: path.to_owned(),
             name,
             size_km,
+            magnetic_variation_deg,
         }
     }
 
     pub fn theater(&self) -> Theater {
         Theater {
             size_m: self.size_km * 1000.0,
+            magnetic_variation_deg: self.magnetic_variation_deg,
         }
     }
 }
@@ -106,6 +115,7 @@ pub fn catalog(
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Theater {
     pub size_m: f64,
+    pub magnetic_variation_deg: f64,
 }
 
 impl Theater {
@@ -148,6 +158,7 @@ mod tests {
                 MapInfo {
                     name: Some("KTO".into()),
                     size_km: None,
+                    magnetic_variation_deg: None,
                 },
             ),
             (
@@ -155,6 +166,7 @@ mod tests {
                 MapInfo {
                     name: None,
                     size_km: Some(512.0),
+                    magnetic_variation_deg: Some(11.5),
                 },
             ),
         ]);

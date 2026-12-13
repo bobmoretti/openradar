@@ -180,6 +180,19 @@ pub enum MouseButton {
     Forward,
 }
 
+/// Bearing reference for bullseye radials, cursor readouts, and track headings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum NorthMode {
+    /// Follow the recording's simulator version (magnetic for BMS 4.38+, true for BMS 4.37).
+    #[default]
+    Auto,
+    /// Apply theater magnetic variation.
+    Magnetic,
+    /// Always use true north.
+    True,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

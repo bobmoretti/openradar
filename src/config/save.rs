@@ -171,7 +171,7 @@ mod tests {
             "maps/N.png".into(),
             MapInfo {
                 name: Some("Nevada".into()),
-                size_km: None,
+                ..Default::default()
             },
         );
         let saved = merged(text, &config).unwrap();

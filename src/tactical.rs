@@ -1,9 +1,19 @@
 //! Tactical classification, affiliation, and color mapping shared across rendering, labels,
 //! inspection, and future live GCI overrides.
 
-use orng_world::{Kind, Visual, World};
+use glam::DVec2;
+use orng_world::{Kind, ObjectId, Visual, World};
 
-use crate::config::{Color, Layers, RadarColors};
+use crate::config::{Color, Layers, NorthMode, RadarColors};
+
+pub const NM_TO_METERS: f64 = 1852.0;
+#[allow(dead_code)]
+pub const METERS_TO_FT: f64 = 3.28084;
+#[allow(dead_code)]
+pub const MPS_TO_KNOTS: f64 = 1.94384;
+
+/// Falcon BMS writes the theater bullseye under this canonical Tacview object ID.
+const BMS_BULLSEYE_ID: ObjectId = ObjectId(0x7fff_ffff_ffff_ffff);
 
 /// High-level radar layer category for an entity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -134,6 +144,61 @@ pub fn resolve_visual(world: &World, visual: Visual, palette: &RadarColors) -> (
     (category, affiliation, color)
 }
 
+/// Finds the active bullseye world position, preferring Falcon BMS's canonical ID.
+pub fn find_bullseye(world: &World) -> Option<[f32; 2]> {
+    let entities = world.entities();
+    if let Some(row) = entities.row_of(BMS_BULLSEYE_ID)
+        && entities.visual()[row].kind.contains(Kind::BULLSEYE)
+    {
+        return Some(entities.kinematics()[row].pos);
+    }
+    entities
+        .visual()
+        .iter()
+        .enumerate()
+        .find(|(_, v)| v.kind.contains(Kind::BULLSEYE))
+        .map(|(row, _)| entities.kinematics()[row].pos)
+}
+
+/// Effective magnetic variation in degrees (positive East, negative West), or `0.0` when true north
+/// is active.
+pub fn effective_mag_var_deg(
+    mode: NorthMode,
+    theater_mag_var: f64,
+    data_recorder: &str,
+) -> f64 {
+    match mode {
+        NorthMode::True => 0.0,
+        NorthMode::Magnetic => theater_mag_var,
+        NorthMode::Auto => {
+            if data_recorder.starts_with("Falcon BMS 4.37") {
+                0.0
+            } else {
+                theater_mag_var
+            }
+        }
+    }
+}
+
+/// Distance between two world-space points (meters) in nautical miles.
+pub fn world_distance_nm(a: DVec2, b: DVec2) -> f64 {
+    a.distance(b) / NM_TO_METERS
+}
+
+/// Bearing from `from` to `to` in degrees `[0, 360)`, adjusted by `mag_var_deg` (positive East,
+/// negative West).
+pub fn world_bearing_deg(from: DVec2, to: DVec2, mag_var_deg: f64) -> f64 {
+    let delta = to - from;
+    let true_deg = delta.x.atan2(delta.y).to_degrees();
+    (true_deg - mag_var_deg).rem_euclid(360.0)
+}
+
+/// Converts a true heading (degrees) to magnetic heading given `mag_var_deg`.
+#[allow(dead_code)]
+pub fn apply_mag_var(true_deg: f64, mag_var_deg: f64) -> f64 {
+    (true_deg - mag_var_deg).rem_euclid(360.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,5 +257,31 @@ mod tests {
         assert_eq!(classify_affiliation("", "Orange"), Affiliation::Hostile);
         assert_eq!(classify_affiliation("", "Green"), Affiliation::Neutral);
         assert_eq!(classify_affiliation("", "Yellow"), Affiliation::Unknown);
+    }
+
+    #[test]
+    fn bearings_distances_and_mag_var() {
+        let origin = DVec2::ZERO;
+        let north = DVec2::new(0.0, NM_TO_METERS * 10.0);
+        let east = DVec2::new(NM_TO_METERS * 10.0, 0.0);
+        assert!((world_distance_nm(origin, north) - 10.0).abs() < 1e-6);
+        assert!((world_bearing_deg(origin, north, 0.0) - 0.0).abs() < 1e-6);
+        assert!((world_bearing_deg(origin, east, 0.0) - 90.0).abs() < 1e-6);
+        // West variation (-7.5 deg in KTO): true north is 007.5 deg magnetic ("West is best").
+        assert!((world_bearing_deg(origin, north, -7.5) - 7.5).abs() < 1e-6);
+        // East variation (+4.0 deg in Balkans): true north is 356 deg magnetic ("East is least").
+        assert!((world_bearing_deg(origin, north, 4.0) - 356.0).abs() < 1e-6);
+        assert_eq!(
+            effective_mag_var_deg(NorthMode::Auto, -7.5, "Falcon BMS 4.37.4"),
+            0.0
+        );
+        assert_eq!(
+            effective_mag_var_deg(NorthMode::Auto, -7.5, "Falcon BMS 4.38.0"),
+            -7.5
+        );
+        assert_eq!(
+            effective_mag_var_deg(NorthMode::True, -7.5, "Falcon BMS 4.38.0"),
+            0.0
+        );
     }
 }

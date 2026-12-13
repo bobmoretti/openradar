@@ -16,5 +16,5 @@ pub use save::save;
 pub use schema::{
     Action, Camera, Config, FlyTo, Keys, Layers, MapInfo, Mouse, Radar, RadarColors, Text,
 };
-pub use types::{Color, KeyChord, MouseButton, Vsync};
+pub use types::{Color, KeyChord, MouseButton, NorthMode, Vsync};
 pub use watch::watch;

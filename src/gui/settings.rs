@@ -361,7 +361,7 @@ mod tests {
             "maps/N.png".into(),
             crate::config::MapInfo {
                 name: Some("Nevada".into()),
-                size_km: None,
+                ..Default::default()
             },
         );
         config.camera.wheel_step = 1.3;

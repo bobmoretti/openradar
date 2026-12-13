@@ -14,6 +14,7 @@ mod world;
 pub use entities::{Dirty, Entities, Flight, Handle, Kinematics, LockTargets, Meta, Visual};
 pub use interner::{Interner, Sym};
 pub use kind::Kind;
+pub use orng_acmi::ObjectId;
 pub use projection::Projection;
 pub use session::{Playback, Session, Status, TickStats};
 pub use world::{EventLog, Globals, Stats, World};

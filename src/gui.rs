@@ -214,6 +214,9 @@ fn menu_bar(
                 changed |= ui.checkbox(&mut layers.sea, "Sea").changed();
                 ui.separator();
                 changed |= ui.checkbox(&mut layers.bullseye, "Bullseye").changed();
+                changed |= ui
+                    .checkbox(&mut layers.velocity_vectors, "Velocity Vectors")
+                    .changed();
                 changed |= ui.checkbox(&mut layers.lock_lines, "Lock Lines").changed();
                 ui.separator();
                 changed |= ui

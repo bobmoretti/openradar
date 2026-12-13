@@ -20,6 +20,7 @@ missiles = true
 ground = true
 sea = true
 bullseye = true
+velocity_vectors = true
 lock_lines = true
 other = false
 
@@ -27,6 +28,9 @@ other = false
 # Contact symbol size and stroke width, in pixels before display scaling.
 icon_size = 16.0
 stroke_width = 1.8
+# Bullseye range ring count (1 to 20) and spacing in nautical miles (5 to 100).
+bullseye_rings = 6
+bullseye_ring_nm = 20.0
 
 [radar.colors]
 # High-contrast tactical colors mapped from Tacview's color names.
@@ -38,6 +42,10 @@ orange = "#ff8c38"
 white = "#e8eef5"
 brown = "#c48f65"
 black = "#8a93a6"
+
+[navigation]
+# North reference for bearings and bullseye radials: "auto", "magnetic", or "true".
+north = "auto"
 
 [text]
 # Size of labels on the map, in pixels before display scaling (8 to 32).

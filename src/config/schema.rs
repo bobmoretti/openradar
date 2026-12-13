@@ -7,7 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use winit::keyboard::KeyCode;
 
-use super::types::{Color, KeyChord, MouseButton, Vsync};
+use super::types::{Color, KeyChord, MouseButton, NorthMode, Vsync};
 
 /// OpenRadar NG settings.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, Validate)]
@@ -20,6 +20,8 @@ pub struct Config {
     pub layers: Layers,
     #[garde(dive)]
     pub radar: Radar,
+    #[garde(dive)]
+    pub navigation: Navigation,
     #[garde(dive)]
     pub text: Text,
     #[garde(dive)]
@@ -141,6 +143,9 @@ pub struct Layers {
     /// Bullseye marker and range rings.
     #[garde(skip)]
     pub bullseye: bool,
+    /// Heading and speed vectors for airborne contacts.
+    #[garde(skip)]
+    pub velocity_vectors: bool,
     /// Radar lock lines between locking units and their targets.
     #[garde(skip)]
     pub lock_lines: bool,
@@ -158,6 +163,7 @@ impl Default for Layers {
             ground: true,
             sea: true,
             bullseye: true,
+            velocity_vectors: true,
             lock_lines: true,
             other: false,
         }
@@ -175,6 +181,12 @@ pub struct Radar {
     /// Line thickness of contact symbols, in pixels before display scaling.
     #[garde(range(min = 1.0, max = 4.0))]
     pub stroke_width: f64,
+    /// Number of concentric range rings around bullseye.
+    #[garde(range(min = 1, max = 20))]
+    pub bullseye_rings: u32,
+    /// Spacing between concentric bullseye rings, in nautical miles.
+    #[garde(range(min = 5.0, max = 100.0))]
+    pub bullseye_ring_nm: f64,
     /// High-contrast tactical color palette mapped from Tacview contact colors.
     #[garde(dive)]
     pub colors: RadarColors,
@@ -185,9 +197,21 @@ impl Default for Radar {
         Self {
             icon_size: 16.0,
             stroke_width: 1.8,
+            bullseye_rings: 6,
+            bullseye_ring_nm: 20.0,
             colors: RadarColors::default(),
         }
     }
+}
+
+/// Bearing reference and magnetic variation settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Validate)]
+#[serde(default)]
+#[schemars(deny_unknown_fields)]
+pub struct Navigation {
+    /// North reference: "auto" (BMS 4.38 magnetic / 4.37 true), "magnetic", or "true".
+    #[garde(skip)]
+    pub north: NorthMode,
 }
 
 /// Display colors mapped from Tacview's color names.
@@ -504,4 +528,8 @@ pub struct MapInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[garde(skip)]
     pub size_km: Option<f64>,
+    /// Magnetic variation in degrees (positive East, negative West).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[garde(skip)]
+    pub magnetic_variation_deg: Option<f64>,
 }

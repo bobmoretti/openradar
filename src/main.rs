@@ -334,6 +334,7 @@ struct Running {
     view: view::Controller,
     input: view::Input,
     gui: gui::Gui,
+    started_at: Instant,
     last_frame: Instant,
     /// Smoothed for display.
     fps: f64,
@@ -412,6 +413,7 @@ impl ApplicationHandler<UserEvent> for App {
         let bindings = view::Bindings::new(&config.keys, &config.mouse);
         let input = view::Input::new(&window, bindings);
         let gui = gui::Gui::new(&window);
+        let now = Instant::now();
         let state = self.state.insert(Running {
             renderer,
             window,
@@ -419,7 +421,8 @@ impl ApplicationHandler<UserEvent> for App {
             view,
             input,
             gui,
-            last_frame: Instant::now(),
+            started_at: now,
+            last_frame: now,
             fps: 0.0,
             labels_resized: None,
         });
@@ -523,6 +526,17 @@ impl ApplicationHandler<UserEvent> for App {
                     replay: replay_status,
                 };
                 let (gui, commands) = state.gui.frame(&state.window, &status);
+                let theater = theater::Theater::for_map(&self.config.map.current, &self.config.maps);
+                let data_recorder = self
+                    .replay
+                    .as_ref()
+                    .map(|r| r.session.world().str(r.session.world().globals().data_recorder))
+                    .unwrap_or("");
+                let mag_var_deg = tactical::effective_mag_var_deg(
+                    self.config.navigation.north,
+                    theater.magnetic_variation_deg,
+                    data_recorder,
+                );
                 let mut frame = render::FrameView {
                     map: state.map.zip(state.view.theater_quad()).map(|(map, quad)| {
                         (
@@ -536,11 +550,13 @@ impl ApplicationHandler<UserEvent> for App {
                     }),
                     entities: self
                         .replay
-                        .as_ref()
-                        .map(|replay| (replay.session.world(), *state.view.camera())),
+                        .as_mut()
+                        .map(|replay| (replay.session.world_mut(), *state.view.camera())),
                     layers: self.config.layers,
                     radar: self.config.radar,
+                    mag_var_deg,
                     scale_factor: state.window.scale_factor(),
+                    time_s: state.started_at.elapsed().as_secs_f32(),
                     gui: Some(gui),
                 };
                 if let Err(err) = state.renderer.render_frame(&mut frame) {
