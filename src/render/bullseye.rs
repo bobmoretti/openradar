@@ -1,5 +1,5 @@
 //! Dynamic bullseye polar grid planner: computes visible concentric rings, magnetic radial
-//! spokes, and non-cluttered range/bearing label placements for the current camera view.
+//! spokes, and world-anchored range/bearing label placements for the current camera view.
 
 use glam::DVec2;
 
@@ -10,7 +10,7 @@ use crate::tactical::NM_TO_METERS;
 use crate::view::Camera;
 
 /// Aviation-standard major ring spacings, in nautical miles.
-const MAJOR_STEPS_NM: &[f64] = &[1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0];
+const MAJOR_STEPS_NM: &[f64] = &[1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0];
 
 /// Maximum dynamic grid radius from bullseye (covers a 2048 km theater corner-to-corner).
 const MAX_DYNAMIC_NM: f64 = 1200.0;
@@ -38,10 +38,12 @@ pub(super) struct SpokeSpec {
     pub alpha_scale: f32,
 }
 
-/// Planned bullseye grid geometry and label anchors for one frame.
+/// Planned bullseye grid geometry and metadata for one frame.
 pub(super) struct BullseyeGrid {
     pub center: DVec2,
     pub mag_var_deg: f64,
+    pub major_step_m: f64,
+    pub grid_outer_m: f64,
     pub rings: Vec<RingSpec>,
     pub spokes: Vec<SpokeSpec>,
 }
@@ -82,16 +84,23 @@ impl BullseyeGrid {
         let mut rings = Vec::new();
         let (major_nm, grid_outer_m) = if radar.bullseye_dynamic_grid {
             let major_nm = pick_major_step_nm(logical_px_per_nm);
+            // Only subdivide halfway on even aviation steps, and only once the minor spacing
+            // is wide enough (~85+ logical px) to keep the scope clean and airy.
             let minor_nm = minor_step_for(major_nm);
-            let minor_px = minor_nm * logical_px_per_nm;
-            let minor_fade = ((minor_px - 24.0) / 28.0).clamp(0.0, 1.0) as f32;
+            let minor_fade = minor_nm.map_or(0.0_f32, |m| {
+                let minor_px = m * logical_px_per_nm;
+                ((minor_px - 85.0) / 45.0).clamp(0.0, 1.0) as f32
+            });
 
             let max_nm = (max_dist_m / NM_TO_METERS).ceil().min(MAX_DYNAMIC_NM);
             let min_nm = (min_dist_m / NM_TO_METERS).floor().max(0.0);
 
-            let step_nm = if minor_fade > 0.02 { minor_nm } else { major_nm };
+            let step_nm = match minor_nm {
+                Some(m) if minor_fade > 0.02 => m,
+                _ => major_nm,
+            };
             let start_idx = ((min_nm / step_nm).floor() as u64).max(1);
-            let end_idx = ((max_nm / step_nm).ceil() as u64).min(start_idx + 128);
+            let end_idx = ((max_nm / step_nm).ceil() as u64).min(start_idx + 96);
 
             for idx in start_idx..=end_idx {
                 let r_nm = idx as f64 * step_nm;
@@ -129,16 +138,19 @@ impl BullseyeGrid {
             (step_nm, outer_m)
         };
 
-        // Keep bullseye reticle clean in the center by starting spokes just outside the reticle.
-        let reticle_clear_m = 16.0 / logical_px_per_m.max(1e-9);
-        let spoke_30_inner_m = (major_nm * NM_TO_METERS).max(46.0 / logical_px_per_m.max(1e-9));
-        let spoke_10_inner_m = (major_nm * 2.0 * NM_TO_METERS).max(125.0 / logical_px_per_m.max(1e-9));
+        let major_step_m = major_nm * NM_TO_METERS;
+        // Keep the bullseye center clean: cardinals clear the reticle, 30-degree spokes begin at
+        // the first major ring (or >= 95 logical px), and 10-degree spokes appear only far out
+        // when zoomed in closely.
+        let reticle_clear_m = 18.0 / logical_px_per_m.max(1e-9);
+        let spoke_30_inner_m = major_step_m.max(95.0 / logical_px_per_m.max(1e-9));
+        let spoke_10_inner_m = (major_step_m * 2.0).max(240.0 / logical_px_per_m.max(1e-9));
 
-        // Smoothly fade 10-degree intermediate spokes in once the outer arc spacing is wide enough.
-        let ref_r_px = (max_dist_m.min(grid_outer_m) * logical_px_per_m).max(120.0);
-        let arc_10_px = ref_r_px * (10.0_f64).to_radians();
-        let minor_spoke_fade = if radar.bullseye_dynamic_grid {
-            ((arc_10_px - 38.0) / 36.0).clamp(0.0, 1.0) as f32
+        // Only introduce subtle 10-degree intermediate spokes when zoomed well into a tactical
+        // area (major ring step <= 10 NM), so theater-wide and medium views stay clean with 12
+        // 30-degree radials.
+        let minor_spoke_fade = if radar.bullseye_dynamic_grid && major_nm <= 10.0 {
+            ((logical_px_per_nm - 16.0) / 14.0).clamp(0.0, 1.0) as f32
         } else {
             0.0
         };
@@ -159,14 +171,12 @@ impl BullseyeGrid {
             let (inner_m, alpha_scale) = if is_cardinal {
                 (reticle_clear_m, 1.0)
             } else if is_major_30 {
-                (spoke_30_inner_m, 0.72)
+                (spoke_30_inner_m, 0.62)
             } else {
-                (spoke_10_inner_m, 0.48 * minor_spoke_fade)
+                (spoke_10_inner_m, 0.36 * minor_spoke_fade)
             };
 
             if alpha_scale > 0.02 && inner_m < grid_outer_m {
-                // Convert magnetic radial bearing to true world angle:
-                // true_deg = mag_deg + mag_var_deg (so mag 000 points along mag_var_deg).
                 let true_rad = (mag_deg as f64 + mag_var_deg).to_radians();
                 let (s, c) = true_rad.sin_cos();
                 spokes.push(SpokeSpec {
@@ -184,13 +194,15 @@ impl BullseyeGrid {
         Self {
             center,
             mag_var_deg,
+            major_step_m,
+            grid_outer_m,
             rings,
             spokes,
         }
     }
 
-    /// Emits GPU circle and line instances with balanced high-contrast dark casing so the grid
-    /// stays legible on both bright charts and dark AWACS maps without overpowering contacts.
+    /// Emits GPU circle and line instances with balanced dark casing so the grid stays legible
+    /// on both bright charts and dark AWACS maps without visually cluttering contacts.
     pub fn emit_geometry(
         &self,
         scale_factor: f64,
@@ -202,9 +214,9 @@ impl BullseyeGrid {
 
         for ring in &self.rings {
             let (alpha, width_px, halo_alpha) = if ring.is_major {
-                (0.46, 1.25 * px, 0.56)
+                (0.36, 1.2 * px, 0.44)
             } else {
-                (0.24 * ring.alpha_scale, 1.0 * px, 0.34 * ring.alpha_scale)
+                (0.18 * ring.alpha_scale, 1.0 * px, 0.24 * ring.alpha_scale)
             };
             circles.push(CircleInstance {
                 color: [0.88, 0.94, 1.0, alpha],
@@ -225,9 +237,9 @@ impl BullseyeGrid {
                 .as_vec2()
                 .to_array();
             let (alpha, width_px) = if spoke.is_cardinal {
-                (0.48, 1.25 * px)
+                (0.40, 1.2 * px)
             } else {
-                (0.30 * spoke.alpha_scale, 1.0 * px)
+                (0.24 * spoke.alpha_scale, 1.0 * px)
             };
             lines.push(LineInstance {
                 color: [0.88, 0.94, 1.0, alpha],
@@ -241,30 +253,33 @@ impl BullseyeGrid {
     }
 }
 
-/// Picks the smallest aviation NM step whose logical spacing is at least ~85 px.
+/// Picks the smallest aviation NM step whose logical spacing is at least ~180 px.
 pub(crate) fn pick_major_step_nm(logical_px_per_nm: f64) -> f64 {
     if !logical_px_per_nm.is_finite() || logical_px_per_nm <= 0.0 {
-        return 20.0;
+        return 50.0;
     }
     for &step in MAJOR_STEPS_NM {
-        if step * logical_px_per_nm >= 85.0 {
+        if step * logical_px_per_nm >= 180.0 {
             return step;
         }
     }
     *MAJOR_STEPS_NM.last().unwrap()
 }
 
-fn minor_step_for(major_nm: f64) -> f64 {
-    if major_nm >= 100.0 {
-        50.0
-    } else if major_nm >= 20.0 {
-        10.0
-    } else if major_nm >= 10.0 {
-        5.0
-    } else if major_nm >= 2.0 {
-        1.0
+/// Clean halfway minor ring step for even major steps (keeps every ring a round aviation number).
+fn minor_step_for(major_nm: f64) -> Option<f64> {
+    if major_nm >= 200.0 {
+        Some(100.0)
+    } else if major_nm >= 100.0 {
+        Some(50.0)
+    } else if major_nm >= 20.0 && major_nm < 50.0 {
+        Some(10.0)
+    } else if major_nm >= 10.0 && major_nm < 20.0 {
+        Some(5.0)
+    } else if major_nm >= 2.0 && major_nm < 5.0 {
+        Some(1.0)
     } else {
-        0.5
+        None
     }
 }
 
@@ -274,13 +289,14 @@ mod tests {
 
     #[test]
     fn dynamic_grid_refines_cleanly_across_zooms() {
-        assert_eq!(pick_major_step_nm(1.0), 100.0);
-        assert_eq!(pick_major_step_nm(2.0), 50.0);
-        assert_eq!(pick_major_step_nm(5.0), 20.0);
-        assert_eq!(pick_major_step_nm(10.0), 10.0);
-        assert_eq!(pick_major_step_nm(20.0), 5.0);
-        assert_eq!(pick_major_step_nm(50.0), 2.0);
-        assert_eq!(pick_major_step_nm(100.0), 1.0);
+        assert_eq!(pick_major_step_nm(1.0), 200.0);
+        assert_eq!(pick_major_step_nm(2.0), 100.0);
+        assert_eq!(pick_major_step_nm(4.0), 50.0);
+        assert_eq!(pick_major_step_nm(10.0), 20.0);
+        assert_eq!(pick_major_step_nm(20.0), 10.0);
+        assert_eq!(pick_major_step_nm(40.0), 5.0);
+        assert_eq!(pick_major_step_nm(100.0), 2.0);
+        assert_eq!(pick_major_step_nm(200.0), 1.0);
     }
 
     #[test]
@@ -294,11 +310,13 @@ mod tests {
         let radar = Radar::default();
 
         layers.bullseye_spokes = false;
-        let cardinals_only = BullseyeGrid::build([512_000.0, 512_000.0], &cam, &layers, &radar, -7.5, 1.0);
+        let cardinals_only =
+            BullseyeGrid::build([512_000.0, 512_000.0], &cam, &layers, &radar, -7.5, 1.0);
         assert_eq!(cardinals_only.spokes.len(), 4);
 
         layers.bullseye_spokes = true;
-        let with_spokes = BullseyeGrid::build([512_000.0, 512_000.0], &cam, &layers, &radar, -7.5, 1.0);
-        assert!(with_spokes.spokes.len() >= 12);
+        let with_spokes =
+            BullseyeGrid::build([512_000.0, 512_000.0], &cam, &layers, &radar, -7.5, 1.0);
+        assert_eq!(with_spokes.spokes.len(), 12);
     }
 }

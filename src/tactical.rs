@@ -210,16 +210,17 @@ pub fn display_name(world: &World, meta: &Meta) -> String {
     }
 }
 
-/// Second datablock line for airborne contacts: altitude (nearest 100 ft) + Mach or CAS knots.
+/// Second datablock line for airborne contacts: flight-level equivalent (altitude in hundreds of
+/// feet, 3 digits, no unit suffix) + Mach or CAS knots.
 pub fn air_telemetry_line(kin: &Kinematics, flight: &Flight) -> Option<String> {
-    let alt_ft = ((kin.alt as f64 * METERS_TO_FT) / 100.0).round() as i64 * 100;
+    let alt_hundreds = ((kin.alt as f64 * METERS_TO_FT) / 100.0).round().max(0.0) as u64;
     if flight.mach > 0.05 {
-        Some(format!("{alt_ft}ft M{:.2}", flight.mach))
+        Some(format!("{alt_hundreds:03} M{:.2}", flight.mach))
     } else if kin.cas > 5.0 {
         let kt = (kin.cas as f64 * MPS_TO_KNOTS).round() as i64;
-        Some(format!("{alt_ft}ft {kt}kt"))
-    } else if alt_ft > 0 {
-        Some(format!("{alt_ft}ft"))
+        Some(format!("{alt_hundreds:03} {kt}kt"))
+    } else if alt_hundreds > 0 {
+        Some(format!("{alt_hundreds:03}"))
     } else {
         None
     }
@@ -484,7 +485,7 @@ mod tests {
         };
         assert_eq!(
             air_telemetry_line(&kin, &flight).as_deref(),
-            Some("25000ft M0.85")
+            Some("250 M0.85")
         );
         let helo_flight = Flight::default();
         let helo_kin = Kinematics {
@@ -494,7 +495,7 @@ mod tests {
         };
         assert_eq!(
             air_telemetry_line(&helo_kin, &helo_flight).as_deref(),
-            Some("1000ft 117kt")
+            Some("010 117kt")
         );
     }
 }
