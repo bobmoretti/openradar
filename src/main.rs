@@ -48,6 +48,7 @@ fn label_style(config: &config::Text, scale_factor: f64) -> render::LabelStyle {
     };
     render::LabelStyle {
         size: (config.size * scale_factor) as f32,
+        scale: config.scale,
         color: with_alpha(config.color, 1.0),
         background: with_alpha(config.background, config.background_opacity),
     }
@@ -140,7 +141,8 @@ impl App {
             state.renderer.set_vsync(new.graphics.vsync);
         }
         if new.text != old.text {
-            state.restyle_labels(&new.text, new.text.size != old.text.size);
+            let resized = new.text.size != old.text.size || new.text.scale != old.text.scale;
+            state.restyle_labels(&new.text, resized);
         }
         if new.map.current != old.map.current {
             state.unload_map();

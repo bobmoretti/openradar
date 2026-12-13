@@ -2,8 +2,7 @@
 //! pointers (cursor chevron and offscreen window-edge arrow), and dynamic NM scale bar.
 
 use egui::{
-    Align2, Color32, CornerRadius, FontId, LayerId, Order, Painter, Pos2, Rect, Shape, Stroke, Ui,
-    Vec2,
+    Color32, CornerRadius, FontId, LayerId, Order, Painter, Pos2, Rect, Shape, Stroke, Ui, Vec2,
 };
 
 use super::Status;
@@ -16,6 +15,7 @@ pub fn show(ui: &mut Ui, status: &Status) {
     let ctx = ui.ctx();
     let painter = ctx.layer_painter(LayerId::new(Order::Foreground, egui::Id::new("scope hud")));
     let screen = ctx.content_rect();
+    let hud_scale = status.config.text.scale.hud as f32;
 
     // 1. Directional bullseye pointer(s): cursor chevron and/or offscreen window-edge arrow.
     let pointer_mode = status.config.radar.bullseye_pointer;
@@ -34,7 +34,7 @@ pub fn show(ui: &mut Ui, status: &Status) {
         }
 
         if matches!(pointer_mode, BullseyePointer::Edge | BullseyePointer::Both) {
-            draw_edge_be_pointer(&painter, screen, be_pos, be.dist_from_center_nm);
+            draw_edge_be_pointer(&painter, screen, be_pos, be.dist_from_center_nm, hud_scale);
         }
     }
 
@@ -54,9 +54,9 @@ pub fn show(ui: &mut Ui, status: &Status) {
             },
         };
         if !text.is_empty() {
-            let font = FontId::monospace(12.5);
+            let font = FontId::monospace((12.5 * hud_scale).clamp(6.0, 96.0));
             let galley = painter.layout_no_wrap(text, font, accent);
-            let pad = Vec2::new(7.0, 3.5);
+            let pad = Vec2::new(7.0, 3.5) * hud_scale.clamp(0.7, 2.0);
             let cursor = Pos2::new(readout.cursor_logical[0], readout.cursor_logical[1]);
             let mut pos = cursor + Vec2::new(18.0, -galley.size().y - 14.0);
             if pos.x + galley.size().x + pad.x * 2.0 > screen.right() - 8.0 {
@@ -85,9 +85,15 @@ pub fn show(ui: &mut Ui, status: &Status) {
     if status.pixels_per_meter > 0.0
         && let Some((nm, bar_px)) = pick_scale_bar(status.pixels_per_meter)
     {
+        let label_font = FontId::monospace((11.5 * hud_scale).clamp(6.0, 96.0));
+        let label_galley = painter.layout_no_wrap(
+            format!("{nm:.0} NM"),
+            label_font,
+            Color32::from_rgb(0xe2, 0xec, 0xf8),
+        );
         let pad = Vec2::new(10.0, 6.0);
-        let box_w = bar_px + pad.x * 2.0;
-        let box_h = 30.0;
+        let box_w = bar_px.max(label_galley.size().x) + pad.x * 2.0;
+        let box_h = label_galley.size().y + 16.0;
         let min = Pos2::new(screen.left() + 12.0, screen.bottom() - box_h - 38.0);
         let bg_rect = Rect::from_min_size(min, Vec2::new(box_w, box_h));
         painter.rect_filled(
@@ -102,9 +108,9 @@ pub fn show(ui: &mut Ui, status: &Status) {
             egui::StrokeKind::Inside,
         );
 
-        let left_x = min.x + pad.x;
-        let right_x = left_x + bar_px;
-        let mid_x = (left_x + right_x) * 0.5;
+        let mid_x = bg_rect.center().x;
+        let left_x = mid_x - bar_px * 0.5;
+        let right_x = mid_x + bar_px * 0.5;
         let y = bg_rect.bottom() - 7.0;
         let stroke = Stroke::new(1.5, Color32::from_rgb(0xd8, 0xe4, 0xf2));
         painter.line_segment([Pos2::new(left_x, y), Pos2::new(right_x, y)], stroke);
@@ -115,11 +121,9 @@ pub fn show(ui: &mut Ui, status: &Status) {
             Stroke::new(1.0, Color32::from_rgba_unmultiplied(216, 228, 242, 160)),
         );
 
-        painter.text(
-            Pos2::new(mid_x, bg_rect.top() + 9.0),
-            Align2::CENTER_CENTER,
-            format!("{nm:.0} NM"),
-            FontId::monospace(11.5),
+        painter.galley(
+            Pos2::new(mid_x - label_galley.size().x * 0.5, bg_rect.top() + 4.0),
+            label_galley,
             Color32::from_rgb(0xe2, 0xec, 0xf8),
         );
     }
@@ -147,7 +151,13 @@ fn draw_cursor_be_pointer(painter: &Painter, cursor: Pos2, be_pos: Pos2) {
 }
 
 /// Draws a directional arrow and distance badge along the window boundary when bullseye is offscreen.
-fn draw_edge_be_pointer(painter: &Painter, screen: Rect, be_pos: Pos2, dist_nm: f64) {
+fn draw_edge_be_pointer(
+    painter: &Painter,
+    screen: Rect,
+    be_pos: Pos2,
+    dist_nm: f64,
+    hud_scale: f32,
+) {
     let safe = Rect::from_min_max(
         Pos2::new(screen.left() + 14.0, screen.top() + 34.0),
         Pos2::new(screen.right() - 14.0, screen.bottom() - 36.0),
@@ -169,9 +179,9 @@ fn draw_edge_be_pointer(painter: &Painter, screen: Rect, be_pos: Pos2, dist_nm: 
 
     // Compact BE badge tucked inward behind the edge arrow, clamped inside safe rect.
     let text = format!("BE {:.0}", dist_nm);
-    let font = FontId::monospace(11.5);
+    let font = FontId::monospace((11.5 * hud_scale).clamp(6.0, 96.0));
     let galley = painter.layout_no_wrap(text, font, fill);
-    let pad = Vec2::new(5.5, 2.5);
+    let pad = Vec2::new(5.5, 2.5) * hud_scale.clamp(0.7, 2.0);
     let size = galley.size() + pad * 2.0;
     let desired_center = tip - dir * (16.0 + size.x.max(size.y) * 0.45);
     let clamped_min = Pos2::new(

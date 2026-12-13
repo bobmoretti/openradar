@@ -15,7 +15,7 @@ pub use load::{locate, open};
 pub use save::save;
 pub use schema::{
     Action, Annotations, Camera, Config, FlyTo, Keys, Layers, MapInfo, Mouse, Radar, RadarColors,
-    Text,
+    Text, TextScale,
 };
 pub use types::{BullseyePointer, Color, KeyChord, MouseButton, NorthMode, Vsync};
 pub use watch::watch;

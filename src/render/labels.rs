@@ -1,4 +1,5 @@
-//! Draws tactical datablocks beside visible entities and range labels along bullseye rings.
+//! Draws tactical datablocks beside visible entities, bullseye range labels, and BMS `.ini`
+//! threat labels with independent per-category scaling and crisp per-size glyph rasterization.
 
 use glam::DVec2;
 use orng_gpu::{Pass, VulkanCore};
@@ -8,7 +9,7 @@ use orng_world::World;
 use super::bullseye::BullseyeGrid;
 use super::markers;
 use crate::bms_ini::MissionAnnotations;
-use crate::config::{Layers, Radar};
+use crate::config::{Layers, Radar, TextScale};
 use crate::tactical::{self, Category};
 use crate::view::Camera;
 
@@ -21,8 +22,10 @@ const BOX_PADDING_EMS: f32 = 0.4;
 /// Appearance of map labels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LabelStyle {
-    /// Text size, in physical pixels.
+    /// Base text size, in physical pixels.
     pub size: f32,
+    /// Per-label-type size multipliers.
+    pub scale: TextScale,
     /// sRGB with straight alpha.
     pub color: [u8; 4],
     /// Color of the box behind the text: sRGB with straight alpha.
@@ -36,38 +39,75 @@ impl LabelStyle {
             background: (self.background[3] > 0).then_some(self.background),
         }
     }
+
+    fn size_for(&self, bucket: Bucket) -> f32 {
+        let factor = match bucket {
+            Bucket::Bullseye => self.scale.bullseye,
+            Bucket::Annotations => self.scale.annotations,
+            Bucket::Surface => self.scale.surface,
+            Bucket::Missiles => self.scale.missiles,
+            Bucket::Aircraft => self.scale.aircraft,
+        };
+        (self.size * factor as f32).clamp(4.0, 256.0)
+    }
 }
 
+/// Label buckets ordered back-to-front so aircraft datablocks draw cleanly above background labels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(usize)]
+enum Bucket {
+    Bullseye = 0,
+    Annotations = 1,
+    Surface = 2,
+    Missiles = 3,
+    Aircraft = 4,
+}
+
+const BUCKETS: [Bucket; 5] = [
+    Bucket::Bullseye,
+    Bucket::Annotations,
+    Bucket::Surface,
+    Bucket::Missiles,
+    Bucket::Aircraft,
+];
+
 pub(super) struct Labels {
-    text: Text,
+    texts: [Text; 5],
     style: Style,
 }
 
 impl Labels {
     /// `font` is the contents of the label font's file.
     pub fn new(core: &mut VulkanCore, font: Vec<u8>, style: LabelStyle) -> Self {
+        let texts = BUCKETS.map(|bucket| Text::new(core, font.clone(), style.size_for(bucket)));
         Self {
-            text: Text::new(core, font, style.size),
+            texts,
             style: style.text(),
         }
     }
 
-    /// Applies `style` from the next frame. A new size stretches the existing glyphs until
-    /// [`Labels::sharpen`] is called.
+    /// Applies `style` from the next frame. Any size or scale change stretches existing glyphs
+    /// immediately until [`Labels::sharpen`] re-rasterizes them.
     pub fn set_style(&mut self, style: LabelStyle) {
-        self.text.set_size(style.size);
+        for bucket in BUCKETS {
+            self.texts[bucket as usize].set_size(style.size_for(bucket));
+        }
         self.style = style.text();
     }
 
-    /// Starts rasterizing glyphs at the current size; see [`Text::rebuild`].
+    /// Starts rasterizing glyphs at the current sizes in the background; see [`Text::rebuild`].
     pub fn sharpen(&mut self) {
-        self.text.rebuild();
+        for text in &mut self.texts {
+            text.rebuild();
+        }
     }
 
     /// Resets per-frame text state and applies finished glyph pages. Call once per frame
     /// before preparing annotation or entity labels.
     pub fn begin_frame(&mut self, core: &mut VulkanCore) {
-        self.text.update(core);
+        for text in &mut self.texts {
+            text.update(core);
+        }
     }
 
     /// Lays out centered labels for BMS `.ini` PPT threat rings.
@@ -77,7 +117,10 @@ impl Labels {
         camera: &Camera,
         color_rgb: [u8; 3],
     ) {
+        let text = &mut self.texts[Bucket::Annotations as usize];
         let viewport = camera.viewport();
+        let margin_x = (12.0 * text.size()).max(60.0) as f64;
+        let margin_y = (3.0 * text.size()).max(30.0) as f64;
         let style = Style {
             color: [color_rgb[0], color_rgb[1], color_rgb[2], 0xf0],
             background: Some([0x10, 0x14, 0x18, 0xa8]),
@@ -87,18 +130,17 @@ impl Labels {
                 continue;
             }
             let screen = camera.world_to_screen(DVec2::from(threat.center.map(f64::from)));
-            if screen.x > -60.0
-                && screen.x < viewport.x + 60.0
-                && screen.y > -30.0
-                && screen.y < viewport.y + 30.0
+            if screen.x > -margin_x
+                && screen.x < viewport.x + margin_x
+                && screen.y > -margin_y
+                && screen.y < viewport.y + margin_y
             {
-                self.text
-                    .add_centered(&threat.name, [screen.x as f32, screen.y as f32], &style);
+                text.add_centered(&threat.name, [screen.x as f32, screen.y as f32], &style);
             }
         }
     }
 
-    /// Lays out tactical datablocks and bullseye ring/radial labels for this frame.
+    /// Lays out tactical datablocks and bullseye range labels for this frame.
     #[allow(clippy::too_many_arguments)]
     pub fn prepare_world(
         &mut self,
@@ -115,6 +157,7 @@ impl Labels {
         if let Some(grid) = bullseye_grid
             && let Some((dir, t_enter, t_exit)) = grid.label_ray(camera, layers, scale_factor)
         {
+            let text = &mut self.texts[Bucket::Bullseye as usize];
             let ring_style = Style {
                 color: [0xe0, 0xea, 0xf6, 0xd8],
                 background: Some([0x0c, 0x10, 0x16, 0x98]),
@@ -125,8 +168,7 @@ impl Labels {
                 }
                 let label = format!("{:.0}", ring.radius_nm);
                 let screen = camera.world_to_screen(grid.center + dir * ring.radius_m);
-                self.text
-                    .add_centered(&label, [screen.x as f32, screen.y as f32], &ring_style);
+                text.add_centered(&label, [screen.x as f32, screen.y as f32], &ring_style);
             }
         }
 
@@ -134,13 +176,8 @@ impl Labels {
         let entities = world.entities();
         let radius_px = markers::base_radius_px(radar, scale_factor);
         let extra_border = ((radar.line_width * 0.5 + radar.stroke_width) * scale_factor) as f32;
-        let offset = radius_px + extra_border + GAP_PX + BOX_PADDING_EMS * self.text.size();
-        // Labels extend right from their marker, so one whose marker is left of the frame may
-        // still be visible.
-        let margin = DVec2::new(
-            40.0 * self.text.size() as f64,
-            4.0 * self.text.size() as f64,
-        );
+        let base_offset = radius_px + extra_border + GAP_PX;
+
         let primary_color = self.style.color;
         let secondary_color = [
             (primary_color[0] as f32 * 0.80) as u8,
@@ -164,16 +201,21 @@ impl Labels {
                 continue;
             }
             let category = tactical::classify_kind(vis.kind);
-            match category {
-                Category::FixedWing | Category::RotaryWing | Category::Missile => (),
+            let bucket = match category {
+                Category::FixedWing | Category::RotaryWing => Bucket::Aircraft,
+                Category::Missile => Bucket::Missiles,
                 Category::Bullseye => continue,
                 Category::Ground | Category::Sea | Category::Other => {
                     if !layers.surface_labels {
                         continue;
                     }
+                    Bucket::Surface
                 }
-            }
+            };
 
+            let text = &mut self.texts[bucket as usize];
+            let size = text.size();
+            let margin = DVec2::new(40.0 * size as f64, 4.0 * size as f64);
             let marker = camera.world_to_screen(DVec2::from(kin.pos.map(f64::from)));
             let visible = marker.x > -margin.x
                 && marker.x < viewport.x
@@ -187,24 +229,27 @@ impl Labels {
             if line1.is_empty() {
                 continue;
             }
+            let offset = base_offset + BOX_PADDING_EMS * size;
             let anchor = [marker.x as f32 + offset, marker.y as f32];
 
-            if matches!(category, Category::FixedWing | Category::RotaryWing)
+            if bucket == Bucket::Aircraft
                 && let Some(line2) = tactical::air_telemetry_line(kin, flight)
             {
-                self.text.add_block(
+                text.add_block(
                     &[(&line1, primary_color), (&line2, secondary_color)],
                     anchor,
                     self.style.background,
                 );
             } else {
-                self.text.add(&line1, anchor, &self.style);
+                text.add(&line1, anchor, &self.style);
             }
         }
     }
 
-    /// Draws the labels laid out by [`Labels::prepare`].
+    /// Draws all label buckets back-to-front.
     pub fn draw(&mut self, pass: &mut Pass) {
-        self.text.draw(pass);
+        for text in &mut self.texts {
+            text.draw(pass);
+        }
     }
 }

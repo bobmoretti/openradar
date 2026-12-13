@@ -65,12 +65,21 @@ threat_fill_opacity = 0.06
 north = "auto"
 
 [text]
-# Size of labels on the map, in pixels before display scaling (6 to 96).
+# Base size of labels on the map, in pixels before display scaling (6 to 96).
 size = 13.0
 # Text color, and the color and opacity (0 to 1) of the box behind the text.
 color = "#f2f2f2"
 background = "#101418"
 background_opacity = 0.6
+
+[text.scale]
+# Independent size multipliers for each label type (0.25 to 6.0).
+aircraft = 1.0
+missiles = 0.9
+surface = 0.85
+bullseye = 0.9
+annotations = 1.15
+hud = 1.0
 
 [graphics]
 # Display synchronization mode:

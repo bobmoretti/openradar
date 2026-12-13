@@ -322,7 +322,7 @@ impl Default for RadarColors {
 #[serde(default)]
 #[schemars(deny_unknown_fields)]
 pub struct Text {
-    /// Text size, in pixels before display scaling.
+    /// Base text size, in pixels before display scaling.
     #[garde(range(min = 6.0, max = 96.0))]
     pub size: f64,
     /// Text color.
@@ -334,6 +334,9 @@ pub struct Text {
     /// Opacity of the box behind the text, from 0 (hidden) to 1 (solid).
     #[garde(range(min = 0.0, max = 1.0))]
     pub background_opacity: f64,
+    /// Independent size multipliers for each label type.
+    #[garde(dive)]
+    pub scale: TextScale,
 }
 
 impl Default for Text {
@@ -343,6 +346,45 @@ impl Default for Text {
             color: Color([0xf2, 0xf2, 0xf2]),
             background: Color([0x10, 0x14, 0x18]),
             background_opacity: 0.6,
+            scale: TextScale::default(),
+        }
+    }
+}
+
+/// Independent size multipliers applied to `text.size` per label type.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Validate)]
+#[serde(default)]
+#[schemars(deny_unknown_fields)]
+pub struct TextScale {
+    /// Fixed-wing and rotary-wing tactical datablocks.
+    #[garde(range(min = 0.25, max = 6.0))]
+    pub aircraft: f64,
+    /// Missiles in flight.
+    #[garde(range(min = 0.25, max = 6.0))]
+    pub missiles: f64,
+    /// Ground, naval, and other entity labels.
+    #[garde(range(min = 0.25, max = 6.0))]
+    pub surface: f64,
+    /// Bullseye range-ring distance labels.
+    #[garde(range(min = 0.25, max = 6.0))]
+    pub bullseye: f64,
+    /// Falcon BMS `.ini` PPT threat ring names.
+    #[garde(range(min = 0.25, max = 6.0))]
+    pub annotations: f64,
+    /// Scope HUD overlays (cursor BE/BRAA readout, offscreen BE badge, and scale bar).
+    #[garde(range(min = 0.25, max = 6.0))]
+    pub hud: f64,
+}
+
+impl Default for TextScale {
+    fn default() -> Self {
+        Self {
+            aircraft: 1.0,
+            missiles: 0.9,
+            surface: 0.85,
+            bullseye: 0.9,
+            annotations: 1.15,
+            hud: 1.0,
         }
     }
 }
