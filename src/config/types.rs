@@ -208,6 +208,21 @@ pub enum BullseyePointer {
     Both,
 }
 
+/// How the collinear line of bullseye range-ring labels chooses its radial angle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum BullseyeLabelMode {
+    /// Lock onto a fixed radial and stay on it while panning until it leaves the screen or
+    /// another radial covers significantly more visible rings.
+    #[default]
+    Sticky,
+    /// Continuously pick whichever ray (including corners and viewport center) fits the most
+    /// visible rings collinearly.
+    Dynamic,
+    /// Always place labels along magnetic north (000°), omitting rings outside the viewport.
+    North,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

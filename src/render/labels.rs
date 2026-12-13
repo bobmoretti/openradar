@@ -74,6 +74,8 @@ const BUCKETS: [Bucket; 5] = [
 pub(super) struct Labels {
     texts: [Text; 5],
     style: Style,
+    /// Remembered magnetic radial (degrees `0..360`) for [`BullseyeLabelMode::Sticky`].
+    sticky_be_deg: Option<u32>,
 }
 
 impl Labels {
@@ -83,6 +85,7 @@ impl Labels {
         Self {
             texts,
             style: style.text(),
+            sticky_be_deg: None,
         }
     }
 
@@ -153,9 +156,15 @@ impl Labels {
     ) {
         let viewport = camera.viewport();
 
-        // 1. Single collinear line of bullseye range-ring labels along the best visible ray.
+        // 1. Single collinear line of bullseye range-ring labels along the chosen radial.
         if let Some(grid) = bullseye_grid
-            && let Some((dir, t_enter, t_exit)) = grid.label_ray(camera, layers, scale_factor)
+            && let Some((dir, t_enter, t_exit)) = grid.resolve_label_ray(
+                camera,
+                layers,
+                radar.bullseye_labels,
+                scale_factor,
+                &mut self.sticky_be_deg,
+            )
         {
             let text = &mut self.texts[Bucket::Bullseye as usize];
             let ring_style = Style {

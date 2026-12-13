@@ -17,5 +17,7 @@ pub use schema::{
     Action, Annotations, Camera, Config, FlyTo, Keys, Layers, MapInfo, Mouse, Radar, RadarColors,
     Text, TextScale,
 };
-pub use types::{BullseyePointer, Color, KeyChord, MouseButton, NorthMode, Vsync};
+pub use types::{
+    BullseyeLabelMode, BullseyePointer, Color, KeyChord, MouseButton, NorthMode, Vsync,
+};
 pub use watch::watch;

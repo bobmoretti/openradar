@@ -39,6 +39,8 @@ bullseye_rings = 6
 bullseye_ring_nm = 20.0
 # Directional pointer toward bullseye: "off", "cursor", "edge", or "both".
 bullseye_pointer = "both"
+# Bullseye range label radial selection: "sticky", "dynamic", or "north".
+bullseye_labels = "sticky"
 
 [radar.colors]
 # High-contrast tactical colors mapped from Tacview's color names.

@@ -11,7 +11,7 @@ use orng_world::ObjectId;
 use winit::event::{ElementState, WindowEvent};
 use winit::window::Window;
 
-use crate::config::{BullseyePointer, Config};
+use crate::config::{BullseyeLabelMode, BullseyePointer, Config};
 use crate::render::GuiFrame;
 use crate::tactical::TrackSnapshot;
 
@@ -294,6 +294,20 @@ fn menu_bar(
                     ] {
                         if ui
                             .selectable_value(&mut radar.bullseye_pointer, mode, label)
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                    }
+                });
+                ui.menu_button("Bullseye Labels", |ui| {
+                    for (mode, label) in [
+                        (BullseyeLabelMode::Sticky, "Sticky Radial"),
+                        (BullseyeLabelMode::Dynamic, "Dynamic Best Fit"),
+                        (BullseyeLabelMode::North, "Magnetic North Only"),
+                    ] {
+                        if ui
+                            .selectable_value(&mut radar.bullseye_labels, mode, label)
                             .changed()
                         {
                             changed = true;

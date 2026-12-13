@@ -7,7 +7,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use winit::keyboard::KeyCode;
 
-use super::types::{BullseyePointer, Color, KeyChord, MouseButton, NorthMode, Vsync};
+use super::types::{
+    BullseyeLabelMode, BullseyePointer, Color, KeyChord, MouseButton, NorthMode, Vsync,
+};
 
 /// OpenRadar NG settings.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, Validate)]
@@ -211,6 +213,9 @@ pub struct Radar {
     /// Directional pointer toward bullseye: "off", "cursor", "edge", or "both".
     #[garde(skip)]
     pub bullseye_pointer: BullseyePointer,
+    /// Placement strategy for bullseye range labels: "sticky", "dynamic", or "north".
+    #[garde(skip)]
+    pub bullseye_labels: BullseyeLabelMode,
     /// High-contrast tactical color palette mapped from Tacview contact colors.
     #[garde(dive)]
     pub colors: RadarColors,
@@ -226,6 +231,7 @@ impl Default for Radar {
             bullseye_rings: 6,
             bullseye_ring_nm: 20.0,
             bullseye_pointer: BullseyePointer::Both,
+            bullseye_labels: BullseyeLabelMode::Sticky,
             colors: RadarColors::default(),
         }
     }
