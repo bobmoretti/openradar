@@ -79,7 +79,7 @@ show_bullseye = false
 show_map_links = true
 alerts_enabled = true
 alert_threshold = 65
-max_alerts = 5
+max_alerts = 8
 
 [annotations]
 # Color, line widths, border stroke widths, and threat fill opacity for BMS .ini mission annotations.

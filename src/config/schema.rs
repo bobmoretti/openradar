@@ -332,7 +332,7 @@ pub struct Threats {
     #[garde(range(min = 20, max = 95))]
     pub alert_threshold: u32,
     /// Maximum number of simultaneous GCI alerts shown in the warning panel.
-    #[garde(range(min = 1, max = 12))]
+    #[garde(range(min = 1, max = 20))]
     pub max_alerts: u32,
 }
 
@@ -347,7 +347,7 @@ impl Default for Threats {
             show_map_links: true,
             alerts_enabled: true,
             alert_threshold: 65,
-            max_alerts: 5,
+            max_alerts: 8,
         }
     }
 }

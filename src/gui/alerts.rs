@@ -55,15 +55,13 @@ impl Alerts {
                     ui.set_max_width(340.0);
 
                     // Header row.
+                    let total = status.gci_alerts_total.max(status.gci_alerts.len());
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new(format!(
-                                "\u{26a0} THREAT ALERTS ({})",
-                                status.gci_alerts.len()
-                            ))
-                            .strong()
-                            .size(12.0)
-                            .color(accent),
+                            RichText::new(format!("\u{26a0} THREAT ALERTS ({total})"))
+                                .strong()
+                                .size(12.0)
+                                .color(accent),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let toggle = if self.collapsed { "+" } else { "\u{2212}" };
@@ -96,6 +94,17 @@ impl Alerts {
                                 ids: alert.friendly_ids.clone(),
                             });
                         }
+                    }
+
+                    let hidden = total.saturating_sub(status.gci_alerts.len());
+                    if hidden > 0 {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(format!("+{hidden} more active alerts"))
+                                .monospace()
+                                .size(10.5)
+                                .color(Color32::from_rgb(0xa4, 0xb6, 0xcc)),
+                        );
                     }
                 });
             });

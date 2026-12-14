@@ -149,6 +149,7 @@ pub struct Status<'a> {
     pub hover_card: Option<HoverCard>,
     pub threat_links: Option<ThreatLinks>,
     pub gci_alerts: Vec<GciAlert>,
+    pub gci_alerts_total: usize,
     pub alert_rings: Vec<AlertRing>,
     pub cursor_readout: Option<CursorReadout>,
     pub bullseye_hud: Option<BullseyeHud>,

@@ -851,7 +851,7 @@ impl ApplicationHandler<UserEvent> for App {
                     ));
                     p.x >= 0.0 && p.x <= viewport.x && p.y >= 0.0 && p.y <= viewport.y
                 };
-                let gci_alerts = match &self.replay {
+                let alert_summary = match &self.replay {
                     Some(replay)
                         if self.config.threats.alerts_enabled && !hostile_groups.is_empty() =>
                     {
@@ -864,8 +864,10 @@ impl ApplicationHandler<UserEvent> for App {
                             is_onscreen,
                         )
                     }
-                    _ => Vec::new(),
+                    _ => threats::GciAlertSummary::default(),
                 };
+                let gci_alerts = alert_summary.alerts;
+                let gci_alerts_total = alert_summary.total_count;
                 let alert_rings: Vec<gui::AlertRing> = gci_alerts
                     .iter()
                     .filter(|a| !a.offscreen)
@@ -929,6 +931,7 @@ impl ApplicationHandler<UserEvent> for App {
                     hover_card,
                     threat_links,
                     gci_alerts,
+                    gci_alerts_total,
                     alert_rings,
                     cursor_readout,
                     bullseye_hud,
@@ -1285,6 +1288,7 @@ fn build_hover_card(
                 let entities = world.entities();
                 let kinematics = entities.kinematics();
                 let visuals = entities.visual();
+                let flights = entities.flight();
                 let mut sum_pos = DVec2::ZERO;
                 let mut sum_vel = DVec2::ZERO;
                 let mut sum_alt = 0.0_f32;
@@ -1302,9 +1306,11 @@ fn build_hover_card(
                         continue;
                     }
                     let kin = kinematics[row];
+                    let fl = flights[row];
+                    let tas_kt = threats::estimate_tas_kt(kin.cas, kin.alt, fl.tas, fl.mach);
                     sum_pos += DVec2::new(kin.pos[0] as f64, kin.pos[1] as f64);
                     let (s, c) = (kin.heading as f64).to_radians().sin_cos();
-                    sum_vel += DVec2::new(s, c) * (kin.cas as f64 * tactical::MPS_TO_KNOTS);
+                    sum_vel += DVec2::new(s, c) * tas_kt;
                     sum_alt += kin.alt;
                     ref_ids.push(id);
                 }
@@ -1357,7 +1363,8 @@ fn build_hover_card(
             let meta = entities.meta()[row];
             let ref_pos = DVec2::new(kin.pos[0] as f64, kin.pos[1] as f64);
             let (s, c) = (kin.heading as f64).to_radians().sin_cos();
-            let ref_vel_kt = DVec2::new(s, c) * (kin.cas as f64 * tactical::MPS_TO_KNOTS);
+            let ref_tas_kt = threats::estimate_tas_kt(kin.cas, kin.alt, flight.tas, flight.mach);
+            let ref_vel_kt = DVec2::new(s, c) * ref_tas_kt;
 
             let callouts = threats::evaluate_threats(
                 ref_pos,

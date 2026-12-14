@@ -411,6 +411,7 @@ mod tests {
             hover_card: None,
             threat_links: None,
             gci_alerts: Vec::new(),
+            gci_alerts_total: 0,
             alert_rings: Vec::new(),
             cursor_readout: None,
             bullseye_hud: None,
