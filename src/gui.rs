@@ -11,7 +11,8 @@ use orng_world::ObjectId;
 use winit::event::{ElementState, WindowEvent};
 use winit::window::Window;
 
-use crate::config::{BullseyeLabelMode, BullseyePointer, ColorMode, Config};
+use crate::cluster::AffiliationCounts;
+use crate::config::{BullseyeLabelMode, BullseyePointer, Color, ColorMode, Config};
 use crate::render::GuiFrame;
 use crate::tactical::TrackSnapshot;
 
@@ -27,9 +28,52 @@ pub enum Command {
     TogglePause,
     SetPlaybackSpeed(f64),
     SelectTrack(Option<ObjectId>),
+    ZoomToPoint([f32; 2]),
     FitTheater,
     ToggleMap,
     Quit,
+}
+
+/// One member row shown in a cluster hover tooltip or Group Track Information window.
+pub struct GroupMemberRow {
+    pub id: ObjectId,
+    pub label: String,
+    pub telemetry: String,
+    pub color: Color,
+}
+
+/// Summary of a selected cluster for the Track Information panel.
+pub struct GroupSnapshot {
+    pub title: String,
+    pub center_world: [f32; 2],
+    pub bullseye: Option<(f64, f64)>,
+    pub is_furball: bool,
+    pub members: Vec<GroupMemberRow>,
+}
+
+/// Active selection displayed in the Track Information window.
+pub enum SelectedInspect {
+    Track(Box<TrackSnapshot>),
+    Group(GroupSnapshot),
+}
+
+/// Theater-wide summary badge or mixed-affiliation Furball Pill drawn on the scope.
+pub struct SummaryPill {
+    pub screen_logical: [f32; 2],
+    pub counts: AffiliationCounts,
+    pub is_furball: bool,
+    pub is_mixed: bool,
+    pub primary_color: Color,
+    pub hovered: bool,
+    pub selected: bool,
+}
+
+/// Compact member preview shown beside the cursor when hovering a cluster.
+pub struct GroupHover {
+    pub cursor_logical: [f32; 2],
+    pub title: String,
+    pub members: Vec<GroupMemberRow>,
+    pub overflow: usize,
 }
 
 /// Cursor polar readouts shown near the pointer while hovering the map.
@@ -71,7 +115,9 @@ pub struct Status<'a> {
     pub world_time: Option<WorldTime<'a>>,
     pub replay: Option<ReplayStatus<'a>>,
     pub has_annotations: bool,
-    pub selected_track: Option<TrackSnapshot>,
+    pub selected: Option<SelectedInspect>,
+    pub summary_pills: Vec<SummaryPill>,
+    pub group_hover: Option<GroupHover>,
     pub cursor_readout: Option<CursorReadout>,
     pub bullseye_hud: Option<BullseyeHud>,
     /// Logical pixels per world meter, for the scale bar.
@@ -337,6 +383,13 @@ fn menu_bar(
                     .changed();
                 changed |= ui
                     .checkbox(&mut layers.annotations, "Mission INI Annotations")
+                    .changed();
+                let cluster_label = match keys.toggle_clustering.first() {
+                    Some(chord) => format!("Cluster Air Contacts ({chord})"),
+                    None => "Cluster Air Contacts".into(),
+                };
+                changed |= ui
+                    .checkbox(&mut layers.clustering, cluster_label)
                     .changed();
                 ui.separator();
                 changed |= ui

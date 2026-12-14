@@ -23,6 +23,8 @@ pub struct Config {
     #[garde(dive)]
     pub radar: Radar,
     #[garde(dive)]
+    pub clustering: Clustering,
+    #[garde(dive)]
     pub annotations: Annotations,
     #[garde(dive)]
     pub navigation: Navigation,
@@ -81,6 +83,12 @@ impl Config {
             "camera.fly_to.max_seconds",
             camera.fly_to.min_seconds,
             camera.fly_to.max_seconds,
+        )?;
+        ordered(
+            "clustering.summary_below_px_per_nm",
+            "clustering.kinematic_below_px_per_nm",
+            self.clustering.summary_below_px_per_nm,
+            self.clustering.kinematic_below_px_per_nm,
         )?;
         for (path, info) in &self.maps {
             if info.size_km.is_some_and(|km| km.is_nan() || km < 1.0) {
@@ -162,6 +170,9 @@ pub struct Layers {
     /// Falcon BMS `.ini` mission lines and pre-planned threat rings.
     #[garde(skip)]
     pub annotations: bool,
+    /// Group nearby airborne contacts into formation or furball clusters when zoomed out.
+    #[garde(skip)]
+    pub clustering: bool,
     /// Chaff, flares, bombs, buildings, and other non-tactical objects.
     #[garde(skip)]
     pub other: bool,
@@ -181,6 +192,7 @@ impl Default for Layers {
             lock_lines: true,
             surface_labels: false,
             annotations: true,
+            clustering: true,
             other: false,
         }
     }
@@ -237,6 +249,53 @@ impl Default for Radar {
             bullseye_labels: BullseyeLabelMode::Sticky,
             color_mode: ColorMode::Affiliation,
             colors: RadarColors::default(),
+        }
+    }
+}
+
+/// Heuristic clustering of airborne contacts at medium and theater-wide zoom levels.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Validate)]
+#[serde(default)]
+#[schemars(deny_unknown_fields)]
+pub struct Clustering {
+    /// Zoom threshold (logical pixels per NM) below which same-heading/speed flights cluster.
+    #[garde(range(min = 1.0, max = 100.0))]
+    pub kinematic_below_px_per_nm: f64,
+    /// Zoom threshold (logical pixels per NM) below which nearby aircraft collapse into
+    /// affiliation count badges or mixed furball pills.
+    #[garde(range(min = 0.2, max = 30.0))]
+    pub summary_below_px_per_nm: f64,
+    /// Merge radius in logical pixels for kinematic formation clusters.
+    #[garde(range(min = 10.0, max = 150.0))]
+    pub radius_px: f64,
+    /// Merge radius in logical pixels for theater-wide summary / furball clusters.
+    #[garde(range(min = 12.0, max = 200.0))]
+    pub summary_radius_px: f64,
+    /// Maximum heading difference (degrees) to cluster contacts into one formation.
+    #[garde(range(min = 5.0, max = 180.0))]
+    pub max_heading_diff_deg: f64,
+    /// Maximum speed difference (CAS knots) to cluster contacts into one formation.
+    #[garde(range(min = 10.0, max = 500.0))]
+    pub max_speed_diff_kt: f64,
+    /// Keep high and low flights in separate clusters when their altitudes differ.
+    #[garde(skip)]
+    pub split_by_altitude: bool,
+    /// Maximum altitude difference (feet) when `split_by_altitude` is enabled.
+    #[garde(range(min = 500.0, max = 50000.0))]
+    pub max_altitude_diff_ft: f64,
+}
+
+impl Default for Clustering {
+    fn default() -> Self {
+        Self {
+            kinematic_below_px_per_nm: 14.0,
+            summary_below_px_per_nm: 2.5,
+            radius_px: 38.0,
+            summary_radius_px: 54.0,
+            max_heading_diff_deg: 25.0,
+            max_speed_diff_kt: 60.0,
+            split_by_altitude: true,
+            max_altitude_diff_ft: 5000.0,
         }
     }
 }
@@ -534,6 +593,7 @@ pub enum Action {
     ToggleMap,
     ToggleSettings,
     TogglePause,
+    ToggleClustering,
 }
 
 /// Keyboard bindings. Each action takes a list of keys, any of which triggers it; an empty
@@ -568,6 +628,9 @@ pub struct Keys {
     /// Pause or resume replay playback.
     #[garde(skip)]
     pub toggle_pause: Vec<KeyChord>,
+    /// Toggle air contact clustering on or off.
+    #[garde(skip)]
+    pub toggle_clustering: Vec<KeyChord>,
 }
 
 impl Keys {
@@ -583,6 +646,7 @@ impl Keys {
             (&self.toggle_map, Action::ToggleMap),
             (&self.toggle_settings, Action::ToggleSettings),
             (&self.toggle_pause, Action::TogglePause),
+            (&self.toggle_clustering, Action::ToggleClustering),
         ]
         .into_iter()
         .flat_map(|(chords, action)| chords.iter().map(move |&chord| (chord, action)))
@@ -611,6 +675,7 @@ impl Default for Keys {
             toggle_map: keys(&[KeyCode::KeyT]),
             toggle_settings: keys(&[KeyCode::F1]),
             toggle_pause: keys(&[KeyCode::Space]),
+            toggle_clustering: keys(&[KeyCode::KeyC]),
         }
     }
 }

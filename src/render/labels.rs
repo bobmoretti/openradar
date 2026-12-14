@@ -9,6 +9,7 @@ use orng_world::World;
 use super::bullseye::BullseyeGrid;
 use super::markers;
 use crate::bms_ini::MissionAnnotations;
+use crate::cluster::{DisplayPicture, GroupKind};
 use crate::config::{Layers, Radar, TextScale};
 use crate::tactical::{self, Category};
 use crate::view::Camera;
@@ -143,11 +144,12 @@ impl Labels {
         }
     }
 
-    /// Lays out tactical datablocks and bullseye range labels for this frame.
+    /// Lays out tactical datablocks (individual tracks and kinematic groups) and bullseye labels.
     #[allow(clippy::too_many_arguments)]
     pub fn prepare_world(
         &mut self,
         world: &World,
+        picture: &DisplayPicture,
         camera: &Camera,
         bullseye_grid: Option<&BullseyeGrid>,
         layers: &Layers,
@@ -213,15 +215,11 @@ impl Labels {
         let flights = entities.flight();
         let metas = entities.meta();
 
-        for (((kin, vis), flight), meta) in kinematics
-            .iter()
-            .zip(visuals)
-            .zip(flights)
-            .zip(metas)
-        {
-            if !tactical::is_visible(vis.kind, layers) {
-                continue;
-            }
+        for &row in &picture.single_rows {
+            let kin = kinematics[row];
+            let vis = visuals[row];
+            let flight = flights[row];
+            let meta = metas[row];
             let category = tactical::classify_kind(vis.kind);
             let bucket = match category {
                 Category::FixedWing | Category::RotaryWing => Bucket::Aircraft,
@@ -247,7 +245,7 @@ impl Labels {
                 continue;
             }
 
-            let line1 = tactical::display_name(world, meta);
+            let line1 = tactical::display_name(world, &meta);
             if line1.is_empty() {
                 continue;
             }
@@ -255,7 +253,7 @@ impl Labels {
             let anchor = [marker.x as f32 + offset, marker.y as f32];
 
             if bucket == Bucket::Aircraft
-                && let Some(line2) = tactical::air_telemetry_line(kin, flight)
+                && let Some(line2) = tactical::air_telemetry_line(&kin, &flight)
             {
                 text.add_block(
                     &[(&line1, primary_color), (&line2, secondary_color)],
@@ -264,6 +262,44 @@ impl Labels {
                 );
             } else {
                 text.add(&line1, anchor, &self.style);
+            }
+        }
+
+        // 3. Kinematic formation group counts (inside stacked icon) and 2-line datablocks.
+        let air_text = &mut self.texts[Bucket::Aircraft as usize];
+        let air_size = air_text.size();
+        let air_margin = DVec2::new(40.0 * air_size as f64, 4.0 * air_size as f64);
+        let group_offset = radius_px * 1.15 + extra_border + GAP_PX + BOX_PADDING_EMS * air_size;
+        let count_style = Style {
+            color: [0xff, 0xff, 0xff, 0xff],
+            background: None,
+        };
+
+        for group in &picture.groups {
+            let GroupKind::Kinematic(g) = &group.kind else {
+                continue;
+            };
+            let marker = group.screen_px;
+            let visible = marker.x > -air_margin.x
+                && marker.x < viewport.x + air_margin.x
+                && marker.y > -air_margin.y
+                && marker.y < viewport.y + air_margin.y;
+            if !visible {
+                continue;
+            }
+
+            let count_str = format!("{}", group.members.len());
+            air_text.add_centered(&count_str, [marker.x as f32, marker.y as f32], &count_style);
+
+            let anchor = [marker.x as f32 + group_offset, marker.y as f32];
+            if let Some(line2) = g.telemetry_line() {
+                air_text.add_block(
+                    &[(&g.title, primary_color), (&line2, secondary_color)],
+                    anchor,
+                    self.style.background,
+                );
+            } else {
+                air_text.add(&g.title, anchor, &self.style);
             }
         }
     }

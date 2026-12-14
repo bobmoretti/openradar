@@ -1,5 +1,6 @@
 mod assets;
 mod bms_ini;
+mod cluster;
 mod config;
 mod gui;
 mod render;
@@ -254,7 +255,8 @@ impl App {
         });
         if let Some(state) = &mut self.state {
             state.hovered = None;
-            state.selected = None;
+            state.selected.clear();
+            state.clusters.reset();
         }
     }
 
@@ -267,7 +269,8 @@ impl App {
         }
         if let Some(state) = &mut self.state {
             state.hovered = None;
-            state.selected = None;
+            state.selected.clear();
+            state.clusters.reset();
         }
     }
 
@@ -349,10 +352,23 @@ impl App {
             }
             gui::Command::SelectTrack(id) => {
                 if let Some(state) = &mut self.state {
-                    state.selected = id;
-                    if id.is_some() {
+                    state.selected.clear();
+                    if let Some(id) = id {
+                        state.selected.push(id);
                         state.gui.open_track_info();
                     }
+                }
+            }
+            gui::Command::ZoomToPoint(pos) => {
+                if let Some(state) = &mut self.state {
+                    let scale_factor = state.window.scale_factor();
+                    let target_px_per_nm = (self.config.clustering.kinematic_below_px_per_nm * 1.4)
+                        .max(18.0);
+                    let target_scale = target_px_per_nm * scale_factor / tactical::NM_TO_METERS;
+                    state.view.fly_to(
+                        DVec2::new(pos[0] as f64, pos[1] as f64),
+                        target_scale.ln(),
+                    );
                 }
             }
             gui::Command::FitTheater => {
@@ -412,10 +428,14 @@ struct Running {
     fps: f64,
     /// Last size change; cleared when rasterization is requested.
     labels_resized: Option<Instant>,
-    /// Contact currently under the cursor.
-    hovered: Option<ObjectId>,
-    /// Contact selected for the Track Information window.
-    selected: Option<ObjectId>,
+    /// Persistent air-contact clustering state (hysteresis across frames).
+    clusters: cluster::ClusterState,
+    /// Last frame's clustered display picture, used to resolve click selection.
+    last_picture: cluster::DisplayPicture,
+    /// Contact or cluster currently under the cursor.
+    hovered: Option<cluster::PickTarget>,
+    /// Selected track ID (len == 1) or group member IDs (len >= 2).
+    selected: Vec<ObjectId>,
     /// Left-button press origin `(screen_px, world_m)` for click-to-select vs drag BRAA ruler.
     left_press: Option<(DVec2, DVec2)>,
     /// True once left-button movement exceeds drag threshold (active BRAA ruler).
@@ -505,8 +525,10 @@ impl ApplicationHandler<UserEvent> for App {
             last_frame: now,
             fps: 0.0,
             labels_resized: None,
+            clusters: cluster::ClusterState::default(),
+            last_picture: cluster::DisplayPicture::default(),
             hovered: None,
-            selected: None,
+            selected: Vec::new(),
             left_press: None,
             ruler_active: false,
         });
@@ -559,6 +581,13 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 return;
             }
+            Some(config::Action::ToggleClustering) => {
+                let mut next = self.config.clone();
+                next.layers.clustering = !next.layers.clustering;
+                self.apply_config(next);
+                self.unsaved_since.get_or_insert_with(Instant::now);
+                return;
+            }
             _ => (),
         }
         // Left-button click selects a track; left-button drag operates the BRAA ruler (unless
@@ -597,9 +626,19 @@ impl ApplicationHandler<UserEvent> for App {
                     if state.left_press.take().is_some() {
                         let was_ruler = std::mem::take(&mut state.ruler_active);
                         if !was_ruler && !ui_consumed {
-                            state.selected = state.hovered;
-                            if state.selected.is_some() {
-                                state.gui.open_track_info();
+                            state.selected.clear();
+                            match state.hovered {
+                                Some(cluster::PickTarget::Track(id)) => {
+                                    state.selected.push(id);
+                                    state.gui.open_track_info();
+                                }
+                                Some(cluster::PickTarget::Group(idx)) => {
+                                    if let Some(group) = state.last_picture.groups.get(idx) {
+                                        state.selected.extend_from_slice(&group.members);
+                                        state.gui.open_track_info();
+                                    }
+                                }
+                                None => (),
                             }
                         }
                     }
@@ -662,16 +701,28 @@ impl ApplicationHandler<UserEvent> for App {
                     data_recorder,
                 );
 
+                // Build clustered display picture for this frame.
+                let picture = match &self.replay {
+                    Some(replay) => state.clusters.build(
+                        replay.session.world(),
+                        &camera,
+                        &self.config.layers,
+                        &self.config.radar,
+                        &self.config.clustering,
+                        scale_factor,
+                    ),
+                    None => cluster::DisplayPicture::default(),
+                };
+
                 // Hover picking and cursor bullseye / BRAA polar readout when pointer is on map.
                 let map_cursor = (!state.gui.wants_pointer())
                     .then(|| state.view.cursor())
                     .flatten();
                 state.hovered = match (&self.replay, map_cursor) {
-                    (Some(replay), Some(cursor)) => tactical::pick_nearest(
+                    (Some(replay), Some(cursor)) => picture.pick_nearest(
                         replay.session.world(),
                         &camera,
                         cursor,
-                        &self.config.layers,
                         40.0 * scale_factor,
                     ),
                     _ => None,
@@ -722,16 +773,60 @@ impl ApplicationHandler<UserEvent> for App {
                         braa,
                     }
                 });
-                let selected_track = self.replay.as_ref().zip(state.selected).and_then(
-                    |(replay, id)| {
-                        tactical::snapshot_track(
-                            replay.session.world(),
-                            id,
-                            mag_var_deg,
-                            &self.config.radar,
-                        )
-                    },
-                );
+
+                // Build theater summary / Furball Pills and hover preview for clusters.
+                let mut summary_pills = Vec::new();
+                for (idx, group) in picture.groups.iter().enumerate() {
+                    if let cluster::GroupKind::Summary(s) = &group.kind {
+                        let is_selected = !state.selected.is_empty()
+                            && group.members.iter().any(|m| state.selected.contains(m));
+                        summary_pills.push(gui::SummaryPill {
+                            screen_logical: [
+                                (group.screen_px.x / scale_factor) as f32,
+                                (group.screen_px.y / scale_factor) as f32,
+                            ],
+                            counts: s.counts,
+                            is_furball: s.is_furball,
+                            is_mixed: s.is_mixed,
+                            primary_color: s.primary_color,
+                            hovered: state.hovered == Some(cluster::PickTarget::Group(idx)),
+                            selected: is_selected,
+                        });
+                    }
+                }
+                let group_hover = match (&self.replay, state.hovered, map_cursor, braa_ruler) {
+                    (Some(replay), Some(cluster::PickTarget::Group(idx)), Some(cursor_px), None) => {
+                        picture.groups.get(idx).map(|group| {
+                            build_group_hover(
+                                replay.session.world(),
+                                group,
+                                &self.config.radar,
+                                [
+                                    (cursor_px.x / scale_factor) as f32,
+                                    (cursor_px.y / scale_factor) as f32,
+                                ],
+                            )
+                        })
+                    }
+                    _ => None,
+                };
+                let selected = match &self.replay {
+                    Some(replay) if state.selected.len() == 1 => tactical::snapshot_track(
+                        replay.session.world(),
+                        state.selected[0],
+                        mag_var_deg,
+                        &self.config.radar,
+                    )
+                    .map(|t| gui::SelectedInspect::Track(Box::new(t))),
+                    Some(replay) if state.selected.len() > 1 => build_group_snapshot(
+                        replay.session.world(),
+                        &state.selected,
+                        mag_var_deg,
+                        &self.config.radar,
+                    )
+                    .map(gui::SelectedInspect::Group),
+                    _ => None,
+                };
 
                 let world_time = self.replay.as_ref().map(|replay| {
                     let world = replay.session.world();
@@ -754,12 +849,15 @@ impl ApplicationHandler<UserEvent> for App {
                     world_time,
                     replay: replay_status,
                     has_annotations: self.annotations.is_some(),
-                    selected_track,
+                    selected,
+                    summary_pills,
+                    group_hover,
                     cursor_readout,
                     bullseye_hud,
                     pixels_per_meter: camera.scale() / scale_factor,
                 };
                 let (gui, commands) = state.gui.frame(&state.window, &status);
+                state.last_picture = picture;
                 let mut frame = render::FrameView {
                     map: state.map.zip(state.view.theater_quad()).map(|(map, quad)| {
                         (
@@ -774,7 +872,7 @@ impl ApplicationHandler<UserEvent> for App {
                     entities: self
                         .replay
                         .as_mut()
-                        .map(|replay| (replay.session.world_mut(), camera)),
+                        .map(|replay| (replay.session.world_mut(), &state.last_picture, camera)),
                     annotations: self.annotations.as_ref(),
                     annotation_style: self.config.annotations,
                     camera,
@@ -784,7 +882,7 @@ impl ApplicationHandler<UserEvent> for App {
                     scale_factor,
                     time_s: state.started_at.elapsed().as_secs_f32(),
                     hovered: state.hovered,
-                    selected: state.selected,
+                    selected_ids: &state.selected,
                     braa_ruler: braa_ruler
                         .map(|(a, b)| (a.as_vec2().to_array(), b.as_vec2().to_array())),
                     gui: Some(gui),
@@ -1006,6 +1104,130 @@ fn is_ini_path(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("ini"))
+}
+
+fn member_row(world: &orng_world::World, id: ObjectId, radar: &config::Radar) -> Option<gui::GroupMemberRow> {
+    let entities = world.entities();
+    let row = entities.row_of(id)?;
+    let kin = entities.kinematics()[row];
+    let vis = entities.visual()[row];
+    let flight = entities.flight()[row];
+    let meta = entities.meta()[row];
+
+    let category = tactical::classify_kind(vis.kind);
+    let affiliation = tactical::classify_affiliation(
+        world.str(vis.coalition),
+        world.str(vis.color),
+    );
+    let color = tactical::contact_color(
+        category,
+        affiliation,
+        world.str(vis.color),
+        radar.color_mode,
+        &radar.colors,
+    );
+    let name = tactical::display_name(world, &meta);
+    let label = if name.is_empty() {
+        format!("{id}")
+    } else {
+        name
+    };
+    let telemetry = tactical::air_telemetry_line(&kin, &flight).unwrap_or_default();
+    Some(gui::GroupMemberRow {
+        id,
+        label,
+        telemetry,
+        color,
+    })
+}
+
+fn build_group_hover(
+    world: &orng_world::World,
+    group: &cluster::AirGroup,
+    radar: &config::Radar,
+    cursor_logical: [f32; 2],
+) -> gui::GroupHover {
+    let title = match &group.kind {
+        cluster::GroupKind::Kinematic(g) => g.title.clone(),
+        cluster::GroupKind::Summary(s) if s.is_furball => {
+            format!(
+                "Furball ({}F / {}H)",
+                s.counts.friendly, s.counts.hostile
+            )
+        }
+        cluster::GroupKind::Summary(s) => format!("{} Aircraft", s.counts.total()),
+    };
+    const MAX_PREVIEW: usize = 8;
+    let mut members = Vec::new();
+    for &id in group.members.iter().take(MAX_PREVIEW) {
+        if let Some(row) = member_row(world, id, radar) {
+            members.push(row);
+        }
+    }
+    let overflow = group.members.len().saturating_sub(MAX_PREVIEW);
+    gui::GroupHover {
+        cursor_logical,
+        title,
+        members,
+        overflow,
+    }
+}
+
+fn build_group_snapshot(
+    world: &orng_world::World,
+    ids: &[ObjectId],
+    mag_var_deg: f64,
+    radar: &config::Radar,
+) -> Option<gui::GroupSnapshot> {
+    let entities = world.entities();
+    let mut members = Vec::new();
+    let mut sum_x = 0.0_f64;
+    let mut sum_y = 0.0_f64;
+    let mut has_friendly = false;
+    let mut has_hostile = false;
+
+    for &id in ids {
+        let Some(row) = entities.row_of(id) else {
+            continue;
+        };
+        let pos = entities.kinematics()[row].pos;
+        sum_x += pos[0] as f64;
+        sum_y += pos[1] as f64;
+        let vis = entities.visual()[row];
+        match tactical::classify_affiliation(world.str(vis.coalition), world.str(vis.color)) {
+            tactical::Affiliation::Friendly => has_friendly = true,
+            tactical::Affiliation::Hostile => has_hostile = true,
+            _ => (),
+        }
+        if let Some(m) = member_row(world, id, radar) {
+            members.push(m);
+        }
+    }
+    if members.is_empty() {
+        return None;
+    }
+    let n = members.len() as f64;
+    let center = DVec2::new(sum_x / n, sum_y / n);
+    let bullseye = tactical::find_bullseye(world).map(|be| {
+        let be_w = DVec2::from(be.map(f64::from));
+        (
+            tactical::world_bearing_deg(be_w, center, mag_var_deg),
+            tactical::world_distance_nm(be_w, center),
+        )
+    });
+    let is_furball = has_friendly && has_hostile;
+    let title = if is_furball {
+        format!("Furball ({} Aircraft)", members.len())
+    } else {
+        format!("Group ({} Aircraft)", members.len())
+    };
+    Some(gui::GroupSnapshot {
+        title,
+        center_world: center.as_vec2().to_array(),
+        bullseye,
+        is_furball,
+        members,
+    })
 }
 
 fn log_builder(level: Option<log::LevelFilter>) -> env_logger::Builder {

@@ -6,13 +6,15 @@ use orng_gpu::ash::vk;
 use orng_gpu::{Blend, GpuSlice, Pass, PipelineDesc, PipelineHandle, VulkanCore, shader};
 use orng_world::{ObjectId, World};
 
-use crate::config::{Layers, Radar};
+use crate::cluster::{DisplayPicture, GroupKind, PickTarget};
+use crate::config::Radar;
 use crate::tactical::{self, Category};
 use crate::view::Camera;
 
 const FLAG_AIR_DEFENSE: u32 = 1 << 6;
 const FLAG_HOVERED: u32 = 1 << 7;
 const FLAG_SELECTED: u32 = 1 << 8;
+const FLAG_STACKED: u32 = 1 << 9;
 
 /// `MarkerInstance` in `shaders/markers.slang`.
 #[repr(C)]
@@ -78,18 +80,18 @@ impl Markers {
         }
     }
 
-    /// Draws visible entity symbols projected through `camera`.
+    /// Draws visible individual entity symbols and stacked kinematic formation clusters.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
         pass: &mut Pass,
         world: &World,
+        picture: &DisplayPicture,
         camera: &Camera,
-        layers: &Layers,
         radar: &Radar,
         scale_factor: f64,
-        hovered: Option<ObjectId>,
-        selected: Option<ObjectId>,
+        hovered: Option<PickTarget>,
+        selected_ids: &[ObjectId],
     ) {
         let entities = world.entities();
         if entities.is_empty() {
@@ -99,27 +101,28 @@ impl Markers {
         let line_px = (radar.line_width * scale_factor) as f32;
         let stroke_px = (radar.stroke_width * scale_factor) as f32;
         let viewport = camera.viewport();
-        let cull_margin = (radius_px as f64) * 2.0 + (line_px + stroke_px) as f64 + 16.0;
+        let cull_margin = (radius_px as f64) * 2.2 + (line_px + stroke_px) as f64 + 20.0;
 
         self.instances.clear();
-        // Draw lower-priority layers (ground/other/sea/bullseye) first so air tracks and missiles
-        // always sit cleanly on top.
+        // Draw lower-priority layers (ground/other/sea/bullseye) first so air tracks, formations,
+        // and missiles always sit cleanly on top.
         let ids = entities.ids();
         let kinematics = entities.kinematics();
         let visuals = entities.visual();
 
         for pass_order in 0..2 {
-            for ((&id, kin), vis) in ids.iter().zip(kinematics).zip(visuals) {
-                if !tactical::is_visible(vis.kind, layers) {
-                    continue;
-                }
-                let (category, affiliation, color) =
-                    tactical::resolve_visual(world, *vis, radar);
+            for &row in &picture.single_rows {
+                let id = ids[row];
+                let kin = kinematics[row];
+                let vis = visuals[row];
+                let (category, affiliation, color) = tactical::resolve_visual(world, vis, radar);
+                let is_hovered = hovered == Some(PickTarget::Track(id));
+                let is_selected = selected_ids.len() == 1 && selected_ids[0] == id;
                 let is_foreground = matches!(
                     category,
                     Category::FixedWing | Category::RotaryWing | Category::Missile
-                ) || selected == Some(id)
-                    || hovered == Some(id);
+                ) || is_selected
+                    || is_hovered;
                 if (pass_order == 1) != is_foreground {
                     continue;
                 }
@@ -135,10 +138,10 @@ impl Markers {
                 if category == Category::Ground && tactical::is_air_defense(vis.kind) {
                     shape |= FLAG_AIR_DEFENSE;
                 }
-                if hovered == Some(id) {
+                if is_hovered {
                     shape |= FLAG_HOVERED;
                 }
-                if selected == Some(id) {
+                if is_selected {
                     shape |= FLAG_SELECTED;
                 }
                 self.instances.push(MarkerInstance {
@@ -149,6 +152,40 @@ impl Markers {
                     shape,
                     padding: [0; 3],
                 });
+            }
+
+            // Kinematic formation clusters draw in the foreground pass with stacked double frames.
+            if pass_order == 1 {
+                for (idx, group) in picture.groups.iter().enumerate() {
+                    let GroupKind::Kinematic(g) = &group.kind else {
+                        continue;
+                    };
+                    if group.screen_px.x < -cull_margin
+                        || group.screen_px.x > viewport.x + cull_margin
+                        || group.screen_px.y < -cull_margin
+                        || group.screen_px.y > viewport.y + cull_margin
+                    {
+                        continue;
+                    }
+                    let is_hovered = hovered == Some(PickTarget::Group(idx));
+                    let is_selected = !selected_ids.is_empty()
+                        && group.members.iter().any(|m| selected_ids.contains(m));
+                    let mut shape = (g.category as u32) | ((g.affiliation as u32) << 4) | FLAG_STACKED;
+                    if is_hovered {
+                        shape |= FLAG_HOVERED;
+                    }
+                    if is_selected {
+                        shape |= FLAG_SELECTED;
+                    }
+                    self.instances.push(MarkerInstance {
+                        color: g.color,
+                        pos: group.pos,
+                        heading_rad: g.heading_rad,
+                        scale: 1.15,
+                        shape,
+                        padding: [0; 3],
+                    });
+                }
             }
         }
 

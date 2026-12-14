@@ -95,7 +95,8 @@ impl Held {
             Action::FitTheater
             | Action::ToggleMap
             | Action::ToggleSettings
-            | Action::TogglePause => None,
+            | Action::TogglePause
+            | Action::ToggleClustering => None,
         }
     }
 }

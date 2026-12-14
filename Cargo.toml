@@ -42,6 +42,9 @@ winit = { version = "0.30.13", features = ["serde"] }
 [build-dependencies]
 orng-gpu-build = { version = "0.1.0", path = "crates/orng-gpu-build" }
 
+[dev-dependencies]
+orng-acmi = { path = "crates/orng-acmi" }
+
 # Release optimizations with debug assertions on, which enables Vulkan validation,
 # the debug messenger and object names. Use: cargo run --profile release-checked
 [profile.release-checked]

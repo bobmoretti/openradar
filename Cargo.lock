@@ -2916,6 +2916,7 @@ dependencies = [
  "glam",
  "log",
  "notify",
+ "orng-acmi",
  "orng-assets",
  "orng-gpu",
  "orng-gpu-build",

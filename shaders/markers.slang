@@ -41,6 +41,7 @@ static const uint AFF_UNKNOWN  = 3u;
 static const uint FLAG_AIR_DEFENSE = 1u << 6u;
 static const uint FLAG_HOVERED     = 1u << 7u;
 static const uint FLAG_SELECTED    = 1u << 8u;
+static const uint FLAG_STACKED     = 1u << 9u;
 
 struct VertexOut {
     float4 position : SV_Position;
@@ -55,8 +56,9 @@ struct VertexOut {
 VertexOut vertexMain(uint id: SV_VulkanVertexID, uint index: SV_VulkanInstanceID) {
     MarkerInstance inst = markers.instances.data[index];
     float r = markers.radiusPx * inst.scale;
-    // Pad quad for bullseye ticks, selection brackets, line thickness, border stroke, and AA.
-    float quadHalf = r * 1.72 + markers.linePx * 0.5 + markers.strokePx + 5.0;
+    // Pad quad for bullseye ticks, selection brackets, stacked echo, line thickness, border, and AA.
+    float stackPad = ((inst.shape & FLAG_STACKED) != 0u) ? 5.0 : 0.0;
+    float quadHalf = r * 1.72 + markers.linePx * 0.5 + markers.strokePx + stackPad + 5.0;
     float2 corner = float2(id & 1, id >> 1) * 2.0 - 1.0;
     float2 screenOffset = corner * quadHalf;
     float2 centerNdc = (inst.pos - markers.origin) * markers.worldToNdc - 1.0;
@@ -197,6 +199,7 @@ float4 fragmentMain(VertexOut in) : SV_Target {
     bool airDefense = (in.shape & FLAG_AIR_DEFENSE) != 0u;
     bool hovered = (in.shape & FLAG_HOVERED) != 0u;
     bool selected = (in.shape & FLAG_SELECTED) != 0u;
+    bool stacked = (in.shape & FLAG_STACKED) != 0u;
 
     float dStroke = 1e6;
     float dFill = 1e6;
@@ -209,8 +212,11 @@ float4 fragmentMain(VertexOut in) : SV_Target {
         float2 frame = airFrame(p, r, aff);
         dStroke = frame.x;
         dFill = frame.y;
-        dPip = length(p) - max(1.85, halfLine * 1.45);
-        if (cat == CAT_ROTARY_WING) {
+        // Omit center pip on stacked formation clusters so the count sits cleanly inside.
+        if (!stacked) {
+            dPip = length(p) - max(1.85, halfLine * 1.45);
+        }
+        if (cat == CAT_ROTARY_WING && !stacked) {
             // Miniature rotor bowtie inside the upper frame.
             float blade = sdSegment(q, float2(0.0, 0.34 * r), float2(0.48 * r, 0.34 * r));
             float mast = sdSegment(q, float2(0.0, 0.18 * r), float2(0.0, 0.50 * r));
@@ -281,6 +287,21 @@ float4 fragmentMain(VertexOut in) : SV_Target {
     float dHalo = (cat == CAT_MISSILE) ? min(dFill, dInk) : dInk;
 
     float4 outColor = float4(0.0);
+
+    // 0. Echoed secondary frame behind stacked multi-ship formation clusters.
+    if (stacked && (cat == CAT_FIXED_WING || cat == CAT_ROTARY_WING)) {
+        float2 echoP = p - float2(-3.4, 2.8);
+        float2 echoFrame = airFrame(echoP, r, aff);
+        float dEchoLine = echoFrame.x - halfLine * 0.88;
+        if (borderPx > 0.001) {
+            float eh = saturate(0.5 - (dEchoLine - borderPx * 0.85)) * 0.82;
+            outColor = over(float4(haloRgb * eh, eh), outColor);
+        }
+        float ef = saturate(0.5 - echoFrame.y) * 0.16;
+        outColor = over(float4(rgb * ef, ef), outColor);
+        float es = saturate(0.5 - dEchoLine) * 0.65;
+        outColor = over(float4(rgb * es, es), outColor);
+    }
 
     // 1. Subtle dark backing inside filled frames so translucent tints pop off bright charts.
     if (backingStrength > 0.0) {

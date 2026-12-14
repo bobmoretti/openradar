@@ -1,5 +1,6 @@
 //! Renders the theater map, tactical overlays, entity symbols, labels, and interface.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use orng_gpu::ash::vk;
@@ -27,6 +28,7 @@ pub use map::Quad;
 use markers::Markers;
 
 use crate::bms_ini::MissionAnnotations;
+use crate::cluster::{DisplayPicture, GroupKind, PickTarget};
 use crate::config::{Annotations, Layers, Radar, Vsync};
 use crate::tactical::{self, Category};
 use crate::view::Camera;
@@ -35,8 +37,8 @@ use crate::view::Camera;
 pub struct FrameView<'a> {
     /// Theater map texture, screen rectangle, and opacity (`0..=1`).
     pub map: Option<(TextureHandle, Quad, f32)>,
-    /// World whose entities to render, and the camera used to project them.
-    pub entities: Option<(&'a mut World, Camera)>,
+    /// World and clustered display picture to render, plus the camera used to project them.
+    pub entities: Option<(&'a mut World, &'a DisplayPicture, Camera)>,
     /// Optional Falcon BMS `.ini` mission annotations (steerpoint lines and PPT rings).
     pub annotations: Option<&'a MissionAnnotations>,
     pub annotation_style: Annotations,
@@ -49,8 +51,8 @@ pub struct FrameView<'a> {
     pub scale_factor: f64,
     /// Elapsed wall time in seconds, for radar lock pulse animation.
     pub time_s: f32,
-    pub hovered: Option<ObjectId>,
-    pub selected: Option<ObjectId>,
+    pub hovered: Option<PickTarget>,
+    pub selected_ids: &'a [ObjectId],
     /// Active BRAA ruler endpoints `(start_world_m, end_world_m)`.
     pub braa_ruler: Option<([f32; 2], [f32; 2])>,
     /// Interface overlay.
@@ -183,7 +185,7 @@ impl Renderer {
             labels.prepare_annotations(annotations, &view.camera, view.annotation_style.color.0);
         }
 
-        if let Some((world, camera)) = &mut view.entities {
+        if let Some((world, picture, camera)) = &mut view.entities {
             let bullseye_grid = if view.layers.bullseye {
                 tactical::find_bullseye(world).map(|center| {
                     BullseyeGrid::build(
@@ -200,6 +202,7 @@ impl Renderer {
             };
             build_tactical_overlays(
                 world,
+                picture,
                 bullseye_grid.as_ref(),
                 &view.layers,
                 &view.radar,
@@ -209,6 +212,7 @@ impl Renderer {
             );
             labels.prepare_world(
                 world,
+                picture,
                 camera,
                 bullseye_grid.as_ref(),
                 &view.layers,
@@ -236,16 +240,16 @@ impl Renderer {
             }
             circles.draw(pass, circle_buf, &view.camera);
             lines.draw(pass, line_buf, &view.camera, view.time_s);
-            if let Some((world, camera)) = &view.entities {
+            if let Some((world, picture, camera)) = &view.entities {
                 markers.draw(
                     pass,
                     world,
+                    picture,
                     camera,
-                    &view.layers,
                     &view.radar,
                     view.scale_factor,
                     view.hovered,
-                    view.selected,
+                    view.selected_ids,
                 );
             }
             labels.draw(pass);
@@ -307,8 +311,10 @@ fn build_annotations(
 }
 
 /// Populates bullseye grid, radar lock lines, and airborne velocity vectors.
+#[allow(clippy::too_many_arguments)]
 fn build_tactical_overlays(
     world: &mut World,
+    picture: &DisplayPicture,
     bullseye_grid: Option<&BullseyeGrid>,
     layers: &Layers,
     radar: &Radar,
@@ -323,14 +329,14 @@ fn build_tactical_overlays(
         grid.emit_geometry(scale_factor, circles, lines);
     }
 
-    // 2. Radar lock lines (animated pulse from locker to target).
+    // 2. Radar lock lines (animated pulse routed cleanly through displayed cluster positions).
     let contact_stroke_px = (radar.stroke_width * scale_factor) as f32;
     let contact_stroke_alpha = if radar.stroke_width > 0.0 { 0.86 } else { 0.0 };
     if layers.lock_lines {
         let edges: Vec<(u32, u32)> = world.lock_edges().to_vec();
         let entities = world.entities();
-        let kinematics = entities.kinematics();
         let visuals = entities.visual();
+        let mut seen_pairs: HashSet<([u32; 2], [u32; 2])> = HashSet::new();
         for (src, dst) in edges {
             let (s, d) = (src as usize, dst as usize);
             if !tactical::is_visible(visuals[s].kind, layers)
@@ -338,12 +344,21 @@ fn build_tactical_overlays(
             {
                 continue;
             }
+            let a = picture.display_pos(world, s);
+            let b = picture.display_pos(world, d);
+            if a == b {
+                continue;
+            }
+            let key = ([a[0].to_bits(), a[1].to_bits()], [b[0].to_bits(), b[1].to_bits()]);
+            if !seen_pairs.insert(key) {
+                continue;
+            }
             let (_, _, mut color) = tactical::resolve_visual(world, visuals[s], radar);
             color[3] = 0.88;
             lines.push(LineInstance {
                 color,
-                a: kinematics[s].pos,
-                b: kinematics[d].pos,
+                a,
+                b,
                 width_px: (radar.line_width as f32 * 0.95) * px,
                 flags: FLAG_PULSE,
                 stroke_px: contact_stroke_px,
@@ -352,17 +367,18 @@ fn build_tactical_overlays(
         }
     }
 
-    // 3. Velocity / heading vectors for airborne tracks.
+    // 3. Velocity / heading vectors for unclustered airborne tracks and kinematic formations.
     if layers.velocity_vectors {
         let radius_px = markers::base_radius_px(radar, scale_factor);
         let entities = world.entities();
         let kinematics = entities.kinematics();
         let visuals = entities.visual();
-        for (kin, vis) in kinematics.iter().zip(visuals) {
-            if kin.cas <= 5.0 || !tactical::is_visible(vis.kind, layers) {
+        for &row in &picture.single_rows {
+            let kin = kinematics[row];
+            if kin.cas <= 5.0 {
                 continue;
             }
-            let (category, _, mut color) = tactical::resolve_visual(world, *vis, radar);
+            let (category, _, mut color) = tactical::resolve_visual(world, visuals[row], radar);
             if !matches!(category, Category::FixedWing | Category::RotaryWing) {
                 continue;
             }
@@ -372,6 +388,28 @@ fn build_tactical_overlays(
             lines.push(LineInstance {
                 color,
                 a: kin.pos,
+                b: [s * len_px, c * len_px],
+                width_px: (radar.line_width as f32 * 0.95) * px,
+                flags: FLAG_SCREEN_OFFSET,
+                stroke_px: contact_stroke_px,
+                stroke_alpha: contact_stroke_alpha,
+            });
+        }
+
+        for group in &picture.groups {
+            let GroupKind::Kinematic(g) = &group.kind else {
+                continue;
+            };
+            if g.cas <= 5.0 {
+                continue;
+            }
+            let mut color = g.color;
+            color[3] = 0.92;
+            let len_px = radius_px * 0.80 + (g.cas / 500.0).clamp(0.15, 1.0) * 52.0 * px;
+            let (s, c) = g.heading_rad.sin_cos();
+            lines.push(LineInstance {
+                color,
+                a: group.pos,
                 b: [s * len_px, c * len_px],
                 width_px: (radar.line_width as f32 * 0.95) * px,
                 flags: FLAG_SCREEN_OFFSET,

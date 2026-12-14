@@ -5,17 +5,33 @@ use egui::{
     Color32, CornerRadius, FontId, LayerId, Order, Painter, Pos2, Rect, Shape, Stroke, Ui, Vec2,
 };
 
-use super::Status;
-use crate::config::BullseyePointer;
+use super::{GroupHover, Status, SummaryPill};
+use crate::config::{BullseyePointer, RadarColors};
 use crate::tactical::NM_TO_METERS;
 
 const SCALE_STEPS_NM: &[f64] = &[1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0];
 
 pub fn show(ui: &mut Ui, status: &Status) {
     let ctx = ui.ctx();
-    let painter = ctx.layer_painter(LayerId::new(Order::Foreground, egui::Id::new("scope hud")));
     let screen = ctx.content_rect();
     let hud_scale = status.config.text.scale.hud as f32;
+
+    // 0. Theater summary badges & Furball Pills drawn below floating windows/menus.
+    if !status.summary_pills.is_empty() {
+        let bg_painter =
+            ctx.layer_painter(LayerId::new(Order::Background, egui::Id::new("cluster pills")));
+        let pill_scale = status.config.text.scale.aircraft as f32;
+        for pill in &status.summary_pills {
+            draw_summary_pill(
+                &bg_painter,
+                pill,
+                &status.config.radar.colors,
+                pill_scale,
+            );
+        }
+    }
+
+    let painter = ctx.layer_painter(LayerId::new(Order::Foreground, egui::Id::new("scope hud")));
 
     // 1. Directional bullseye pointer(s): cursor chevron and/or offscreen window-edge arrow.
     let pointer_mode = status.config.radar.bullseye_pointer;
@@ -126,6 +142,204 @@ pub fn show(ui: &mut Ui, status: &Status) {
             label_galley,
             Color32::from_rgb(0xe2, 0xec, 0xf8),
         );
+    }
+
+    // 4. Compact member preview tooltip when hovering a kinematic or summary/furball cluster.
+    if let Some(hover) = &status.group_hover {
+        draw_group_hover(&painter, screen, hover, hud_scale);
+    }
+}
+
+/// Draws a theater-wide affiliation count badge or a multi-side Furball Pill.
+fn draw_summary_pill(
+    painter: &Painter,
+    pill: &SummaryPill,
+    palette: &RadarColors,
+    scale: f32,
+) {
+    let center = Pos2::new(pill.screen_logical[0], pill.screen_logical[1]);
+    let font = FontId::monospace((12.5 * scale).clamp(8.0, 48.0));
+    let to_c32 = |c: crate::config::Color| Color32::from_rgb(c.0[0], c.0[1], c.0[2]);
+
+    if !pill.is_mixed {
+        let accent = to_c32(pill.primary_color);
+        let text = format!("{}", pill.counts.total());
+        let galley = painter.layout_no_wrap(text, font, accent);
+        let pad = Vec2::new(8.0, 3.5) * scale.clamp(0.7, 2.0);
+        let size = Vec2::new(
+            (galley.size().x + pad.x * 2.0).max(galley.size().y + pad.y * 2.0),
+            galley.size().y + pad.y * 2.0,
+        );
+        let rect = Rect::from_center_size(center, size);
+        let radius = CornerRadius::same((size.y * 0.45).round().clamp(4.0, 24.0) as u8);
+        let bg = Color32::from_rgba_unmultiplied(10, 14, 22, 228);
+        let border_color = if pill.selected {
+            Color32::WHITE
+        } else if pill.hovered {
+            Color32::from_rgb(0xe8, 0xf2, 0xff)
+        } else {
+            accent
+        };
+        let border_w = if pill.selected || pill.hovered { 2.2 } else { 1.7 };
+        painter.rect_filled(rect, radius, bg);
+        painter.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(border_w, border_color),
+            egui::StrokeKind::Inside,
+        );
+        painter.galley(rect.center() - galley.size() * 0.5, galley, accent);
+        return;
+    }
+
+    // Mixed-affiliation / Furball Pill: segmented colored counts separated by subtle dividers.
+    let sides = [
+        (pill.counts.friendly, to_c32(palette.blue)),
+        (pill.counts.hostile, to_c32(palette.red)),
+        (pill.counts.neutral, to_c32(palette.green)),
+        (pill.counts.unknown, to_c32(palette.yellow)),
+    ];
+    let mut galleys = Vec::new();
+    for (count, color) in sides {
+        if count > 0 {
+            let g = painter.layout_no_wrap(format!("{count}"), font.clone(), color);
+            galleys.push((g, color));
+        }
+    }
+    if galleys.is_empty() {
+        return;
+    }
+
+    let s = scale.clamp(0.7, 2.0);
+    let pad = Vec2::new(8.0 * s, 4.0 * s);
+    let dot_r = 3.2 * s;
+    let dot_gap = 4.5 * s;
+    let seg_gap = 12.0 * s;
+
+    let mut content_w = 0.0_f32;
+    let mut max_h = 0.0_f32;
+    for (idx, (g, _)) in galleys.iter().enumerate() {
+        if idx > 0 {
+            content_w += seg_gap;
+        }
+        content_w += dot_r * 2.0 + dot_gap + g.size().x;
+        max_h = max_h.max(g.size().y);
+    }
+
+    let size = Vec2::new(content_w + pad.x * 2.0, max_h + pad.y * 2.0);
+    let rect = Rect::from_center_size(center, size);
+    let radius = CornerRadius::same((size.y * 0.5).round().clamp(6.0, 28.0) as u8);
+
+    // Outer dark halo + glass body + amber furball border (bright white when hovered/selected).
+    painter.rect_filled(
+        rect.expand(1.5),
+        radius,
+        Color32::from_rgba_unmultiplied(6, 9, 14, 210),
+    );
+    painter.rect_filled(rect, radius, Color32::from_rgba_unmultiplied(12, 16, 24, 236));
+    let border_color = if pill.selected {
+        Color32::WHITE
+    } else if pill.hovered {
+        Color32::from_rgb(0xff, 0xd4, 0x80)
+    } else if pill.is_furball {
+        Color32::from_rgb(0xff, 0x9c, 0x3b)
+    } else {
+        Color32::from_rgb(0x9a, 0xb0, 0xc8)
+    };
+    let border_w = if pill.selected || pill.hovered { 2.3 } else { 1.8 };
+    painter.rect_stroke(
+        rect,
+        radius,
+        Stroke::new(border_w, border_color),
+        egui::StrokeKind::Inside,
+    );
+
+    let mut x = rect.left() + pad.x;
+    let cy = rect.center().y;
+    for (idx, (g, color)) in galleys.into_iter().enumerate() {
+        if idx > 0 {
+            let div_x = x + seg_gap * 0.5;
+            painter.line_segment(
+                [Pos2::new(div_x, rect.top() + 4.0), Pos2::new(div_x, rect.bottom() - 4.0)],
+                Stroke::new(1.0, Color32::from_rgba_unmultiplied(140, 160, 185, 95)),
+            );
+            x += seg_gap;
+        }
+        painter.circle_filled(Pos2::new(x + dot_r, cy), dot_r, color);
+        x += dot_r * 2.0 + dot_gap;
+        let w = g.size().x;
+        let h = g.size().y;
+        painter.galley(Pos2::new(x, cy - h * 0.5), g, color);
+        x += w;
+    }
+}
+
+fn draw_group_hover(painter: &Painter, screen: Rect, hover: &GroupHover, hud_scale: f32) {
+    let title_font = FontId::proportional((12.5 * hud_scale).clamp(8.0, 48.0));
+    let row_font = FontId::monospace((11.5 * hud_scale).clamp(7.0, 48.0));
+
+    let title_g = painter.layout_no_wrap(
+        hover.title.clone(),
+        title_font,
+        Color32::from_rgb(0xf0, 0xf5, 0xff),
+    );
+    let mut rows = Vec::with_capacity(hover.members.len() + 1);
+    let mut max_w = title_g.size().x;
+    let mut total_h = title_g.size().y + 6.0;
+
+    for m in &hover.members {
+        let text = if m.telemetry.is_empty() {
+            m.label.clone()
+        } else {
+            format!("{:<14} {}", m.label, m.telemetry)
+        };
+        let color = Color32::from_rgb(m.color.0[0], m.color.0[1], m.color.0[2]);
+        let g = painter.layout_no_wrap(text, row_font.clone(), color);
+        max_w = max_w.max(g.size().x);
+        total_h += g.size().y + 2.0;
+        rows.push((g, color));
+    }
+    if hover.overflow > 0 {
+        let more_color = Color32::from_rgb(0xa0, 0xb0, 0xc4);
+        let g = painter.layout_no_wrap(format!("+{} more", hover.overflow), row_font, more_color);
+        max_w = max_w.max(g.size().x);
+        total_h += g.size().y + 2.0;
+        rows.push((g, more_color));
+    }
+
+    let pad = Vec2::new(8.0, 6.0);
+    let box_size = Vec2::new(max_w + pad.x * 2.0, total_h + pad.y * 2.0);
+    let cursor = Pos2::new(hover.cursor_logical[0], hover.cursor_logical[1]);
+    let mut pos = cursor + Vec2::new(18.0, 18.0);
+    if pos.x + box_size.x > screen.right() - 8.0 {
+        pos.x = cursor.x - box_size.x - 18.0;
+    }
+    if pos.y + box_size.y > screen.bottom() - 36.0 {
+        pos.y = (cursor.y - box_size.y - 18.0).max(screen.top() + 30.0);
+    }
+
+    let rect = Rect::from_min_size(pos, box_size);
+    painter.rect_filled(
+        rect,
+        CornerRadius::same(5),
+        Color32::from_rgba_unmultiplied(12, 16, 22, 232),
+    );
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(5),
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(105, 128, 155, 130)),
+        egui::StrokeKind::Inside,
+    );
+
+    let mut y = rect.top() + pad.y;
+    let x = rect.left() + pad.x;
+    let th = title_g.size().y;
+    painter.galley(Pos2::new(x, y), title_g, Color32::from_rgb(0xf0, 0xf5, 0xff));
+    y += th + 5.0;
+    for (g, color) in rows {
+        let h = g.size().y;
+        painter.galley(Pos2::new(x, y), g, color);
+        y += h + 2.0;
     }
 }
 

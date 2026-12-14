@@ -5,7 +5,6 @@ use glam::DVec2;
 use orng_world::{Flight, Kind, Kinematics, Meta, ObjectId, Visual, World};
 
 use crate::config::{Color, ColorMode, Layers, NorthMode, Radar, RadarColors};
-use crate::view::Camera;
 
 pub const NM_TO_METERS: f64 = 1852.0;
 pub const METERS_TO_FT: f64 = 3.28084;
@@ -283,44 +282,6 @@ pub fn air_telemetry_line(kin: &Kinematics, flight: &Flight) -> Option<String> {
 /// Converts a true heading (degrees) to magnetic heading given `mag_var_deg`.
 pub fn apply_mag_var(true_deg: f64, mag_var_deg: f64) -> f64 {
     (true_deg - mag_var_deg).rem_euclid(360.0)
-}
-
-/// Finds the nearest visible entity to `cursor_px` within `max_dist_px`, slightly preferring
-/// airborne tracks and missiles over ground clutter when icons overlap.
-pub fn pick_nearest(
-    world: &World,
-    camera: &Camera,
-    cursor_px: DVec2,
-    layers: &Layers,
-    max_dist_px: f64,
-) -> Option<ObjectId> {
-    let entities = world.entities();
-    let ids = entities.ids();
-    let kinematics = entities.kinematics();
-    let visuals = entities.visual();
-
-    let mut best: Option<(ObjectId, f64)> = None;
-    for ((&id, kin), vis) in ids.iter().zip(kinematics).zip(visuals) {
-        if !is_visible(vis.kind, layers) {
-            continue;
-        }
-        let screen = camera.world_to_screen(DVec2::from(kin.pos.map(f64::from)));
-        let dist = screen.distance(cursor_px);
-        if dist > max_dist_px {
-            continue;
-        }
-        let category = classify_kind(vis.kind);
-        let priority_bias = match category {
-            Category::FixedWing | Category::RotaryWing | Category::Missile => 0.0,
-            Category::Sea | Category::Bullseye => 4.0,
-            Category::Ground | Category::Other => 8.0,
-        };
-        let score = dist + priority_bias;
-        if best.is_none_or(|(_, best_score)| score < best_score) {
-            best = Some((id, score));
-        }
-    }
-    best.map(|(id, _)| id)
 }
 
 /// Resolved target entry shown in the Track Information panel.

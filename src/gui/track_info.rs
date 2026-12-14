@@ -2,7 +2,7 @@
 
 use egui::{Color32, RichText, Ui};
 
-use super::{Command, Status};
+use super::{Command, GroupSnapshot, SelectedInspect, Status};
 use crate::tactical::{Affiliation, Category, TrackSnapshot};
 
 #[derive(Default)]
@@ -18,16 +18,68 @@ impl TrackInfo {
         let mut open = self.open;
         egui::Window::new("Track Information")
             .open(&mut open)
-            .default_width(270.0)
+            .default_width(280.0)
             .resizable(true)
-            .show(ui.ctx(), |ui| match &status.selected_track {
-                Some(track) => contents(ui, track, commands),
+            .show(ui.ctx(), |ui| match &status.selected {
+                Some(SelectedInspect::Track(track)) => contents(ui, track, commands),
+                Some(SelectedInspect::Group(group)) => group_contents(ui, group, commands),
                 None => {
-                    ui.weak("Click a contact on the scope to inspect its telemetry.");
+                    ui.weak("Click a contact or cluster on the scope to inspect its telemetry.");
                 }
             });
         self.open = open;
     }
+}
+
+fn group_contents(ui: &mut Ui, group: &GroupSnapshot, commands: &mut Vec<Command>) {
+    ui.horizontal(|ui| {
+        let title_color = if group.is_furball {
+            Color32::from_rgb(0xff, 0x9c, 0x3b)
+        } else {
+            Color32::from_rgb(0xe8, 0xf2, 0xff)
+        };
+        ui.label(RichText::new(&group.title).strong().size(15.0).color(title_color));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .small_button("Zoom to Split")
+                .on_hover_text("Fly in close enough to separate individual aircraft")
+                .clicked()
+            {
+                commands.push(Command::ZoomToPoint(group.center_world));
+            }
+        });
+    });
+    if let Some((brg, dist)) = group.bullseye {
+        ui.weak(format!(
+            "Bullseye {:03.0}\u{00b0} / {:.1} NM",
+            brg.round() % 360.0,
+            dist
+        ));
+    }
+    ui.separator();
+
+    egui::ScrollArea::vertical()
+        .max_height(320.0)
+        .show(ui, |ui| {
+            egui::Grid::new("group members grid")
+                .num_columns(2)
+                .spacing([12.0, 4.0])
+                .striped(true)
+                .show(ui, |ui| {
+                    for member in &group.members {
+                        let [r, g, b] = member.color.0;
+                        let color = Color32::from_rgb(r, g, b);
+                        if ui
+                            .link(RichText::new(&member.label).color(color))
+                            .clicked()
+                        {
+                            commands.push(Command::SelectTrack(Some(member.id)));
+                        }
+                        ui.label(RichText::new(&member.telemetry).monospace());
+                        ui.end_row();
+                    }
+                });
+        });
 }
 
 fn contents(ui: &mut Ui, track: &TrackSnapshot, commands: &mut Vec<Command>) {
