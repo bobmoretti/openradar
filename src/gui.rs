@@ -98,11 +98,15 @@ pub struct ThreatLinks {
     pub targets: Vec<ThreatLinkTarget>,
 }
 
-/// Pulsing on-scope warning ring drawn around an alerted friendly flight.
-pub struct AlertRing {
+/// Flashing/pulsating priority warning beacon drawn around an alerted friendly onscreen,
+/// or along the viewport boundary pointing toward an offscreen friendly under threat.
+pub struct AlertBeacon {
     pub screen_logical: [f32; 2],
+    pub offscreen: bool,
     pub tier: ThreatTier,
     pub locked: bool,
+    pub score: u8,
+    pub label: String,
 }
 
 /// Cursor polar readouts shown near the pointer while hovering the map.
@@ -150,7 +154,7 @@ pub struct Status<'a> {
     pub threat_links: Option<ThreatLinks>,
     pub gci_alerts: Vec<GciAlert>,
     pub gci_alerts_total: usize,
-    pub alert_rings: Vec<AlertRing>,
+    pub alert_beacons: Vec<AlertBeacon>,
     pub cursor_readout: Option<CursorReadout>,
     pub bullseye_hud: Option<BullseyeHud>,
     /// Logical pixels per world meter, for the scale bar.

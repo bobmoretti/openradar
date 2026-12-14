@@ -51,8 +51,8 @@ impl Alerts {
             .interactable(true)
             .show(ui.ctx(), |ui| {
                 frame.show(ui, |ui| {
-                    ui.set_min_width(if self.collapsed { 150.0 } else { 276.0 });
-                    ui.set_max_width(340.0);
+                    ui.set_min_width(if self.collapsed { 150.0 } else { 296.0 });
+                    ui.set_max_width(400.0);
 
                     // Header row.
                     let total = status.gci_alerts_total.max(status.gci_alerts.len());

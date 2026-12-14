@@ -5,7 +5,7 @@ use egui::{
     Color32, CornerRadius, FontId, LayerId, Order, Painter, Pos2, Rect, Shape, Stroke, Ui, Vec2,
 };
 
-use super::{AlertRing, HoverCard, Status, SummaryPill, ThreatLinks};
+use super::{AlertBeacon, HoverCard, Status, SummaryPill, ThreatLinks};
 use crate::config::{BullseyePointer, RadarColors};
 use crate::tactical::NM_TO_METERS;
 use crate::threats::ThreatTier;
@@ -17,16 +17,7 @@ pub fn show(ui: &mut Ui, status: &Status) {
     let screen = ctx.content_rect();
     let hud_scale = status.config.text.scale.hud as f32;
 
-    // 0a. Subtle pulsing alert rings around threatened friendlies (below windows/menus).
-    if !status.alert_rings.is_empty() {
-        let ring_painter =
-            ctx.layer_painter(LayerId::new(Order::Background, egui::Id::new("alert rings")));
-        for ring in &status.alert_rings {
-            draw_alert_ring(&ring_painter, ring, status.time_s);
-        }
-    }
-
-    // 0b. Theater summary badges & Furball Pills drawn below floating windows/menus.
+    // 0a. Theater summary badges & Furball Pills drawn below floating windows/menus.
     if !status.summary_pills.is_empty() {
         let bg_painter =
             ctx.layer_painter(LayerId::new(Order::Background, egui::Id::new("cluster pills")));
@@ -41,6 +32,15 @@ pub fn show(ui: &mut Ui, status: &Status) {
         }
     }
 
+    // 0b. Flashing/pulsating priority beacons around alerted friendlies onscreen.
+    if status.alert_beacons.iter().any(|b| !b.offscreen) {
+        let beacon_painter =
+            ctx.layer_painter(LayerId::new(Order::Background, egui::Id::new("alert beacons")));
+        for beacon in status.alert_beacons.iter().filter(|b| !b.offscreen) {
+            draw_onscreen_alert_beacon(&beacon_painter, beacon, hud_scale, status.time_s);
+        }
+    }
+
     // 0c. On-scope threat leader lines and numbered rank badges while hovering a contact.
     if status.config.threats.show_map_links
         && let Some(links) = &status.threat_links
@@ -51,6 +51,22 @@ pub fn show(ui: &mut Ui, status: &Status) {
     }
 
     let painter = ctx.layer_painter(LayerId::new(Order::Foreground, egui::Id::new("scope hud")));
+
+    // 0d. Offscreen screen-edge flashing/pulsating priority indicators pointing toward
+    //     threatened friendlies outside the current viewport.
+    if status.alert_beacons.iter().any(|b| b.offscreen) {
+        let mut placed_edges: Vec<Pos2> = Vec::new();
+        for beacon in status.alert_beacons.iter().filter(|b| b.offscreen) {
+            draw_offscreen_alert_beacon(
+                &painter,
+                screen,
+                beacon,
+                hud_scale,
+                status.time_s,
+                &mut placed_edges,
+            );
+        }
+    }
 
     // 1. Directional bullseye pointer(s): cursor chevron and/or offscreen window-edge arrow.
     let pointer_mode = status.config.radar.bullseye_pointer;
@@ -378,36 +394,230 @@ pub(super) fn draw_aspect_arrow(
     ));
 }
 
-/// Draws a subtle pulsing warning ring around an alerted friendly on the scope.
-fn draw_alert_ring(painter: &Painter, ring: &AlertRing, time_s: f32) {
-    let center = Pos2::new(ring.screen_logical[0], ring.screen_logical[1]);
-    let (accent, _, _) = tier_colors(ring.tier);
-    let speed = if ring.locked || ring.tier == ThreatTier::Critical {
-        1.15
-    } else {
-        0.75
-    };
-    let phase = (time_s * speed).fract();
-    let base_r = 15.0;
-    let pulse_r = base_r + phase * 18.0;
-    let pulse_alpha = ((1.0 - phase).powf(1.3) * 165.0) as u8;
+fn blend_toward_white(color: Color32, amount: f32) -> Color32 {
+    let [r, g, b, a] = color.to_array();
+    let t = amount.clamp(0.0, 1.0);
+    let mix = |c: u8| (c as f32 + (255.0 - c as f32) * t).round() as u8;
+    Color32::from_rgba_unmultiplied(mix(r), mix(g), mix(b), a)
+}
+
+/// Draws a flashing/pulsating priority warning beacon around an onscreen alerted friendly:
+/// dual staggered expanding shockwave rings, a bright pulsing core ring with dark contrast halo,
+/// and a flashing `!` warning emblem tucked top-left of the contact.
+fn draw_onscreen_alert_beacon(
+    painter: &Painter,
+    beacon: &AlertBeacon,
+    hud_scale: f32,
+    time_s: f32,
+) {
+    let center = Pos2::new(beacon.screen_logical[0], beacon.screen_logical[1]);
+    let s = hud_scale.clamp(0.75, 2.0);
+    let urgent = beacon.locked || beacon.tier == ThreatTier::Critical;
+    let (accent, _, badge_bg) = tier_colors(beacon.tier);
+
+    let wave_speed = if urgent { 1.45 } else { 0.95 };
+    let flash_rate = if urgent { 6.8 } else { 4.2 };
+    let flash = 0.5 + 0.5 * (time_s * flash_rate).sin(); // 0..1 smooth pulse
 
     let [r, g, b, _] = accent.to_array();
-    // Steady inner indicator halo.
+    let base_r = 16.0 * s;
+
+    // 1. Soft pulsating radial glow behind the contact.
+    let glow_alpha = (18.0 + flash * if urgent { 42.0 } else { 26.0 }) as u8;
+    painter.circle_filled(
+        center,
+        base_r + 2.5 * flash,
+        Color32::from_rgba_unmultiplied(r, g, b, glow_alpha),
+    );
+
+    // 2. Dual staggered expanding shockwave rings with dark contrast halo.
+    let p0 = (time_s * wave_speed).fract();
+    for phase in [p0, (p0 + 0.5).fract()] {
+        let ring_r = base_r + phase * 24.0 * s;
+        let fade = (1.0 - phase).powf(1.25);
+        let alpha = (fade * if urgent { 225.0 } else { 185.0 }) as u8;
+        let halo_alpha = (fade * 145.0) as u8;
+        painter.circle_stroke(
+            center,
+            ring_r,
+            Stroke::new(3.8, Color32::from_rgba_unmultiplied(8, 12, 18, halo_alpha)),
+        );
+        painter.circle_stroke(
+            center,
+            ring_r,
+            Stroke::new(2.2, Color32::from_rgba_unmultiplied(r, g, b, alpha)),
+        );
+    }
+
+    // 3. Flashing core priority ring (dark outline + vivid pulsing accent).
+    let core_r = base_r + 2.2 * flash;
+    let core_color = blend_toward_white(accent, flash * if urgent { 0.35 } else { 0.20 });
+    let core_alpha = (175.0 + 80.0 * flash) as u8;
+    let [cr, cg, cb, _] = core_color.to_array();
     painter.circle_stroke(
         center,
-        base_r,
+        core_r,
+        Stroke::new(4.4, Color32::from_rgba_unmultiplied(8, 12, 18, 200)),
+    );
+    painter.circle_stroke(
+        center,
+        core_r,
+        Stroke::new(2.5, Color32::from_rgba_unmultiplied(cr, cg, cb, core_alpha)),
+    );
+
+    // 4. Flashing high-contrast `!` priority warning badge tucked top-left (avoids right-side
+    //    datablocks and top-right threat rank badges).
+    let badge_r = (7.8 * s).clamp(6.5, 16.0);
+    let badge_pos = center + Vec2::new(-14.5 * s, -14.5 * s);
+    let fill = blend_toward_white(badge_bg, flash * 0.32);
+    painter.circle_filled(
+        badge_pos,
+        badge_r + 1.8,
+        Color32::from_rgba_unmultiplied(8, 12, 18, 240),
+    );
+    painter.circle_filled(badge_pos, badge_r, fill);
+    painter.circle_stroke(
+        badge_pos,
+        badge_r,
+        Stroke::new(1.2, blend_toward_white(accent, 0.5 + 0.5 * flash)),
+    );
+    let bang_font = FontId::proportional((11.5 * s).clamp(8.5, 24.0));
+    let bang = painter.layout_no_wrap("!".to_owned(), bang_font, Color32::WHITE);
+    painter.galley(badge_pos - bang.size() * 0.5, bang, Color32::WHITE);
+}
+
+/// Draws a flashing/pulsating priority beacon along the viewport boundary pointing toward an
+/// offscreen friendly under threat, with a compact callsign + score tag.
+fn draw_offscreen_alert_beacon(
+    painter: &Painter,
+    screen: Rect,
+    beacon: &AlertBeacon,
+    hud_scale: f32,
+    time_s: f32,
+    placed_edges: &mut Vec<Pos2>,
+) {
+    let safe = Rect::from_min_max(
+        Pos2::new(screen.left() + 18.0, screen.top() + 38.0),
+        Pos2::new(screen.right() - 18.0, screen.bottom() - 42.0),
+    );
+    let target = Pos2::new(beacon.screen_logical[0], beacon.screen_logical[1]);
+    if !safe.is_positive() || safe.contains(target) {
+        return;
+    }
+    let Some((mut tip, dir)) = intersect_rect_edge(safe, target) else {
+        return;
+    };
+    let perp = Vec2::new(-dir.y, dir.x);
+    let s = hud_scale.clamp(0.75, 1.8);
+
+    // Fan out multiple offscreen beacons that fall in the same direction along the screen border.
+    let min_sep = 40.0 * s;
+    if placed_edges.iter().any(|p| p.distance(tip) < min_sep) {
+        let base_tip = tip;
+        for step in [1.0_f32, -1.0, 2.0, -2.0, 3.0, -3.0] {
+            let cand = Pos2::new(
+                (base_tip.x + perp.x * step * min_sep).clamp(safe.left(), safe.right()),
+                (base_tip.y + perp.y * step * min_sep).clamp(safe.top(), safe.bottom()),
+            );
+            if placed_edges.iter().all(|p| p.distance(cand) >= min_sep * 0.9) {
+                tip = cand;
+                break;
+            }
+        }
+    }
+    placed_edges.push(tip);
+
+    let urgent = beacon.locked || beacon.tier == ThreatTier::Critical;
+    let (accent, _, badge_bg) = tier_colors(beacon.tier);
+    let wave_speed = if urgent { 1.5 } else { 1.0 };
+    let flash_rate = if urgent { 7.0 } else { 4.4 };
+    let flash = 0.5 + 0.5 * (time_s * flash_rate).sin();
+
+    let [r, g, b, _] = accent.to_array();
+    let emblem_r = (9.5 * s).clamp(8.0, 18.0);
+    let emblem_center = tip - dir * (14.0 * s + emblem_r * 0.65);
+
+    // 1. Expanding shockwave rings radiating from the edge priority emblem.
+    let p0 = (time_s * wave_speed).fract();
+    for phase in [p0, (p0 + 0.5).fract()] {
+        let ring_r = emblem_r + phase * 19.0 * s;
+        let fade = (1.0 - phase).powf(1.25);
+        let alpha = (fade * if urgent { 235.0 } else { 195.0 }) as u8;
+        let halo_alpha = (fade * 145.0) as u8;
+        painter.circle_stroke(
+            emblem_center,
+            ring_r,
+            Stroke::new(3.6, Color32::from_rgba_unmultiplied(8, 12, 18, halo_alpha)),
+        );
+        painter.circle_stroke(
+            emblem_center,
+            ring_r,
+            Stroke::new(2.2, Color32::from_rgba_unmultiplied(r, g, b, alpha)),
+        );
+    }
+
+    // 2. Bold flashing directional chevron at the viewport edge pointing toward the threat.
+    let chev_fill = blend_toward_white(accent, flash * 0.40);
+    let halo = Color32::from_rgba_unmultiplied(8, 12, 18, 245);
+    let wing_l = tip - dir * (13.5 * s) + perp * (7.5 * s);
+    let wing_r = tip - dir * (13.5 * s) - perp * (7.5 * s);
+    let notch = tip - dir * (9.5 * s);
+    draw_chevron(painter, tip, wing_l, notch, wing_r, chev_fill, halo);
+
+    // 3. Flashing high-contrast circular priority emblem (`!`).
+    let emblem_fill = blend_toward_white(badge_bg, flash * 0.35);
+    let emblem_border = blend_toward_white(accent, 0.45 + 0.55 * flash);
+    painter.circle_filled(emblem_center, emblem_r + 2.0, halo);
+    painter.circle_filled(emblem_center, emblem_r, emblem_fill);
+    painter.circle_stroke(emblem_center, emblem_r, Stroke::new(1.5, emblem_border));
+    let bang_font = FontId::proportional((13.0 * s).clamp(10.0, 26.0));
+    let bang = painter.layout_no_wrap("!".to_owned(), bang_font, Color32::WHITE);
+    painter.galley(emblem_center - bang.size() * 0.5, bang, Color32::WHITE);
+
+    // 4. Compact callsign + score/lock pill tucked inward behind the edge emblem.
+    let short_name = truncate_edge_label(&beacon.label, 18);
+    let tag_text = if beacon.locked {
+        format!("{short_name} LCK")
+    } else {
+        format!("{short_name} {}", beacon.score)
+    };
+    let tag_font = FontId::monospace((10.8 * hud_scale).clamp(7.5, 42.0));
+    let tag_fg = blend_toward_white(accent, 0.35 + 0.25 * flash);
+    let galley = painter.layout_no_wrap(tag_text, tag_font, tag_fg);
+    let pad = Vec2::new(5.5, 2.5) * s;
+    let size = galley.size() + pad * 2.0;
+    let desired_center =
+        emblem_center - dir * (emblem_r + 6.0 * s + (size.x * dir.x.abs() + size.y * dir.y.abs()) * 0.5);
+    let clamped_min = Pos2::new(
+        (desired_center.x - size.x * 0.5).clamp(safe.left() + 2.0, safe.right() - size.x - 2.0),
+        (desired_center.y - size.y * 0.5).clamp(safe.top() + 2.0, safe.bottom() - size.y - 2.0),
+    );
+    let bg_rect = Rect::from_min_size(clamped_min, size);
+    painter.rect_filled(
+        bg_rect,
+        CornerRadius::same(4),
+        Color32::from_rgba_unmultiplied(12, 16, 22, 232),
+    );
+    painter.rect_stroke(
+        bg_rect,
+        CornerRadius::same(4),
         Stroke::new(
-            1.6,
-            Color32::from_rgba_unmultiplied(r, g, b, if ring.locked { 195 } else { 135 }),
+            1.2,
+            Color32::from_rgba_unmultiplied(r, g, b, (155.0 + 95.0 * flash) as u8),
         ),
+        egui::StrokeKind::Inside,
     );
-    // Expanding pulse wave.
-    painter.circle_stroke(
-        center,
-        pulse_r,
-        Stroke::new(1.5, Color32::from_rgba_unmultiplied(r, g, b, pulse_alpha)),
-    );
+    painter.galley(clamped_min + pad, galley, tag_fg);
+}
+
+fn truncate_edge_label(label: &str, max_chars: usize) -> String {
+    let mut chars = label.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{head}\u{2026}")
+    } else {
+        head
+    }
 }
 
 /// Draws dashed leader lines and numbered rank badges (`1`, `2`, `3`) linking a hovered contact

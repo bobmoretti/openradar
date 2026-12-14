@@ -412,7 +412,7 @@ mod tests {
             threat_links: None,
             gci_alerts: Vec::new(),
             gci_alerts_total: 0,
-            alert_rings: Vec::new(),
+            alert_beacons: Vec::new(),
             cursor_readout: None,
             bullseye_hud: None,
             pixels_per_meter: 0.001,

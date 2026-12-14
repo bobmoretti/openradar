@@ -502,22 +502,8 @@ pub fn evaluate_gci_alerts(
         }
 
         let friendly_pos = [centroid.x as f32, centroid.y as f32];
-        let friendly_label = if members.len() == 1 {
-            let name = tactical::display_name(world, &metas[friendlies[members[0]].row]);
-            if name.is_empty() {
-                format!("{}", member_ids[0])
-            } else {
-                name
-            }
-        } else {
-            let first = world.str(metas[friendlies[members[0]].row].callsign);
-            let prefix = friendly_flight_prefix(first);
-            if !prefix.is_empty() {
-                format!("{prefix} ({})", members.len())
-            } else {
-                format!("{}x Friendly", members.len())
-            }
-        };
+        let member_rows: Vec<usize> = members.iter().map(|&m| friendlies[m].row).collect();
+        let friendly_label = format_friendly_group_label(world, metas, &member_rows, &member_ids);
 
         alerts.push(GciAlert {
             friendly_label,
@@ -710,22 +696,59 @@ fn group_aircraft_type(world: &World, metas: &[orng_world::Meta], rows: &[usize]
     }
 }
 
-fn friendly_flight_prefix(callsign: &str) -> &str {
-    let trimmed = callsign.trim();
-    if trimmed.len() < 3 {
-        return trimmed;
+/// Formats a friendly flight's alert label: full display name for a single-ship, or a
+/// comma-separated list of member callsigns/pilots for multi-ship flights (falling back to
+/// `N× <Type>` only when none of the aircraft have a callsign or pilot and all share one type).
+fn format_friendly_group_label(
+    world: &World,
+    metas: &[orng_world::Meta],
+    rows: &[usize],
+    ids: &[ObjectId],
+) -> String {
+    if rows.len() == 1 {
+        let name = tactical::display_name(world, &metas[rows[0]]);
+        return if name.is_empty() {
+            format!("{}", ids[0])
+        } else {
+            name
+        };
     }
-    if let Some((head, tail)) = trimmed.rsplit_once('-')
-        && tail.len() == 1
-        && tail.bytes().all(|b| b.is_ascii_digit())
-    {
-        return head.trim_end();
+
+    const MAX_LISTED: usize = 4;
+    let mut has_individual_id = false;
+    let mut names = Vec::with_capacity(rows.len());
+    for (&row, &id) in rows.iter().zip(ids.iter()) {
+        let meta = &metas[row];
+        let callsign = world.str(meta.callsign).trim();
+        let pilot = world.str(meta.pilot).trim();
+        let ac_name = world.str(meta.name).trim();
+        let label = if !callsign.is_empty() {
+            has_individual_id = true;
+            callsign.to_owned()
+        } else if !pilot.is_empty() {
+            has_individual_id = true;
+            pilot.to_owned()
+        } else if !ac_name.is_empty() {
+            ac_name.to_owned()
+        } else {
+            format!("{id}")
+        };
+        names.push(label);
     }
-    let bytes = trimmed.as_bytes();
-    if bytes[bytes.len() - 1].is_ascii_digit() && bytes[bytes.len() - 2].is_ascii_digit() {
-        return &trimmed[..trimmed.len() - 1];
+
+    // If all members lack callsign/pilot and share the same airframe type (e.g. two AI F-16CM-50s),
+    // show "2× F-16CM-50" instead of repeating the airframe name verbatim.
+    if !has_individual_id && names.iter().all(|n| n == &names[0]) {
+        return format!("{}\u{00d7} {}", names.len(), names[0]);
     }
-    trimmed
+
+    let overflow = names.len().saturating_sub(MAX_LISTED);
+    let shown = &names[..names.len().min(MAX_LISTED)];
+    if overflow > 0 {
+        format!("{}, +{overflow}", shown.join(", "))
+    } else {
+        shown.join(", ")
+    }
 }
 
 #[cfg(test)]
@@ -920,5 +943,55 @@ mod tests {
             "expected no alerts for A-50 / 100 NM lock, got {:?}",
             summary.alerts
         );
+    }
+
+    #[test]
+    fn friendly_flight_alert_label_lists_callsigns_and_pilots_comma_separated() {
+        let mut world = World::new();
+        let n18 = 500_000.0 + 18.0 * NM_TO_METERS;
+        feed(
+            &mut world,
+            &format!(
+                "#1\n\
+                 1,T=0|0|7620|0|0|0|500000|500000|0,Type=Air+FixedWing,CallSign=Viper11,Name=F-16CM-50,Coalition=U.S.,CAS=160,Mach=0.77\n\
+                 2,T=0|0|7620|0|0|0|500400|500000|0,Type=Air+FixedWing,CallSign=Viper12,Name=F-16CM-50,Coalition=U.S.,CAS=160,Mach=0.77\n\
+                 3,T=0|0|8077|0|0|0|500000|{n18}|180,Type=Air+FixedWing,Name=MiG-29S,Coalition=DPRK,Color=Red,CAS=160,Mach=0.77\n"
+            ),
+        );
+        let cfg = Threats::default();
+        let hostiles = collect_hostile_fixed_wing(&world, cfg.group_radius_nm);
+        let summary = evaluate_gci_alerts(&world, &hostiles, None, 0.0, &cfg, |_| true);
+        assert_eq!(summary.alerts.len(), 1);
+        assert_eq!(summary.alerts[0].friendly_label, "Viper11, Viper12");
+
+        // Pilot-only pair (typical BMS human flights without CallSign tag).
+        let mut world2 = World::new();
+        feed(
+            &mut world2,
+            &format!(
+                "#1\n\
+                 1,T=0|0|7620|0|0|0|500000|500000|0,Type=Air+FixedWing,Pilot=Alpha,Name=F-16CM-50,Coalition=U.S.,CAS=160,Mach=0.77\n\
+                 2,T=0|0|7620|0|0|0|500400|500000|0,Type=Air+FixedWing,Pilot=Bravo,Name=F-16CM-50,Coalition=U.S.,CAS=160,Mach=0.77\n\
+                 3,T=0|0|8077|0|0|0|500000|{n18}|180,Type=Air+FixedWing,Name=MiG-29S,Coalition=DPRK,Color=Red,CAS=160,Mach=0.77\n"
+            ),
+        );
+        let hostiles2 = collect_hostile_fixed_wing(&world2, cfg.group_radius_nm);
+        let summary2 = evaluate_gci_alerts(&world2, &hostiles2, None, 0.0, &cfg, |_| true);
+        assert_eq!(summary2.alerts[0].friendly_label, "Alpha, Bravo");
+
+        // AI pair with neither CallSign nor Pilot falls back to "2× F-16CM-50", never "2x Friendly".
+        let mut world3 = World::new();
+        feed(
+            &mut world3,
+            &format!(
+                "#1\n\
+                 1,T=0|0|7620|0|0|0|500000|500000|0,Type=Air+FixedWing,Name=F-16CM-50,Coalition=U.S.,CAS=160,Mach=0.77\n\
+                 2,T=0|0|7620|0|0|0|500400|500000|0,Type=Air+FixedWing,Name=F-16CM-50,Coalition=U.S.,CAS=160,Mach=0.77\n\
+                 3,T=0|0|8077|0|0|0|500000|{n18}|180,Type=Air+FixedWing,Name=MiG-29S,Coalition=DPRK,Color=Red,CAS=160,Mach=0.77\n"
+            ),
+        );
+        let hostiles3 = collect_hostile_fixed_wing(&world3, cfg.group_radius_nm);
+        let summary3 = evaluate_gci_alerts(&world3, &hostiles3, None, 0.0, &cfg, |_| true);
+        assert_eq!(summary3.alerts[0].friendly_label, "2\u{00d7} F-16CM-50");
     }
 }

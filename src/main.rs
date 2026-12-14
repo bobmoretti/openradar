@@ -868,21 +868,23 @@ impl ApplicationHandler<UserEvent> for App {
                 };
                 let gci_alerts = alert_summary.alerts;
                 let gci_alerts_total = alert_summary.total_count;
-                let alert_rings: Vec<gui::AlertRing> = gci_alerts
+                let alert_beacons: Vec<gui::AlertBeacon> = gci_alerts
                     .iter()
-                    .filter(|a| !a.offscreen)
                     .map(|a| {
                         let p = camera.world_to_screen(DVec2::new(
                             a.friendly_pos[0] as f64,
                             a.friendly_pos[1] as f64,
                         ));
-                        gui::AlertRing {
+                        gui::AlertBeacon {
                             screen_logical: [
                                 (p.x / scale_factor) as f32,
                                 (p.y / scale_factor) as f32,
                             ],
+                            offscreen: a.offscreen,
                             tier: a.threat.tier,
                             locked: a.threat.locked_on_ref,
+                            score: a.threat.score,
+                            label: a.friendly_label.clone(),
                         }
                     })
                     .collect();
@@ -932,7 +934,7 @@ impl ApplicationHandler<UserEvent> for App {
                     threat_links,
                     gci_alerts,
                     gci_alerts_total,
-                    alert_rings,
+                    alert_beacons,
                     cursor_readout,
                     bullseye_hud,
                     pixels_per_meter: camera.scale() / scale_factor,
