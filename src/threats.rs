@@ -170,6 +170,10 @@ pub fn collect_hostile_fixed_wing(world: &World, group_radius_nm: f64) -> Vec<Ho
         if aff != Affiliation::Hostile {
             continue;
         }
+        let meta = metas[row];
+        if is_non_combat_aircraft(world.str(meta.name), world.str(meta.type_tags)) {
+            continue;
+        }
         let kin = kinematics[row];
         let fl = flights[row];
         let tas_kt = estimate_tas_kt(kin.cas, kin.alt, fl.tas, fl.mach);
@@ -492,7 +496,8 @@ pub fn evaluate_gci_alerts(
         let Some(threat) = worst_threat else {
             continue;
         };
-        if (threat.score as u32) < cfg.alert_threshold && !threat.locked_on_ref {
+        let close_lock = threat.locked_on_ref && threat.braa.1 <= 45.0;
+        if (threat.score as u32) < cfg.alert_threshold && !close_lock {
             continue;
         }
 
@@ -606,12 +611,65 @@ pub(crate) fn compute_threat_score(
     let strength_mult = 1.0 + 0.08 * (count.saturating_sub(1).min(4)) as f64;
     score *= strength_mult;
 
-    // 5. Active radar lock on the reference contact/flight.
-    if locked_on_ref {
-        score = (score + 24.0).max(76.0);
+    // 5. Active radar lock bonus, gated by plausible BVR missile engagement range & nose aspect.
+    //    Prevents long-range surveillance/RWS locks (70-120 NM) from spoofing critical threats.
+    if locked_on_ref && nose_off_deg <= 80.0 {
+        if range_nm <= 45.0 {
+            score = (score + 22.0).max(78.0);
+        } else if range_nm <= 70.0 {
+            let t = (70.0 - range_nm) / 25.0;
+            score += 18.0 * t;
+        }
     }
 
     score.round().clamp(0.0, 100.0) as u8
+}
+
+/// Identifies unarmed/support fixed-wing aircraft (AWACS, tankers, transports, recon heavies)
+/// that should not be treated as lethal air-to-air shooters (notably Falcon BMS's A-50 Mainstay,
+/// which emits `LockedTarget` at 100+ NM with its surveillance radar).
+pub(crate) fn is_non_combat_aircraft(name: &str, type_tags: &str) -> bool {
+    for tag in type_tags.split('+') {
+        let t = tag.trim();
+        if t.eq_ignore_ascii_case("tanker")
+            || t.eq_ignore_ascii_case("transport")
+            || t.eq_ignore_ascii_case("awacs")
+            || t.eq_ignore_ascii_case("support")
+        {
+            return true;
+        }
+    }
+
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+
+    const SUPPORT_PREFIXES: &[&str] = &[
+        // AWACS / AEW&C / Surveillance
+        "a-50", "a50", "e-2", "e-3", "e-7", "e-8", "e-767", "kj-200", "kj-500", "kj-2000",
+        "ec-130", "ec-135", "rc-135", "wc-135", "ep-3", "mainstay", "sentry", "hawkeye", "awacs",
+        // Tankers
+        "kc-10", "kc-46", "kc-130", "kc-135", "il-78",
+        // Transports / Utility / Airliners
+        "il-76", "an-2", "an-12", "an-24", "an-26", "an-30", "an-32", "an-72", "an-124", "an-225",
+        "c-2", "c-5", "c-17", "c-27", "c-40", "c-130", "c-141", "c-160", "y-8", "y-9", "y-20",
+        "tu-134", "tu-154", "yak-40", "b-707", "a330", "dc-10",
+    ];
+
+    SUPPORT_PREFIXES.iter().any(|prefix| {
+        let Some(rest) = lower.strip_prefix(prefix) else {
+            return false;
+        };
+        // If the prefix ends with a digit (e.g. "an-2", "a-50"), ensure the next character isn't
+        // another digit so "an-2" matches "An-2" / "An-2M" but never an unrelated number.
+        let ends_digit = prefix.as_bytes().last().is_some_and(u8::is_ascii_digit);
+        match rest.as_bytes().first() {
+            None => true,
+            Some(&b) if ends_digit => !b.is_ascii_digit(),
+            Some(&b) => !b.is_ascii_alphanumeric(),
+        }
+    })
 }
 
 fn aspect_label(nose_off_deg: f64) -> &'static str {
@@ -767,10 +825,10 @@ mod tests {
         let mut world = World::new();
         // Realistic BMS telemetry: MiG-29S at FL265 (8077m), CAS=160 m/s (~311 kt CAS, ~461 kt TAS), Mach=0.77,
         // 22 NM directly North of Viper11, pure HOT, NO radar lock yet!
-        // Also add a distant 60 NM locked MiG-29 on Eagle11, and a parked An-24 at 85m MSL.
+        // Also add a 42 NM locked MiG-29 on Eagle11 (which triggers an alert at ~78), and a parked An-24 at 85m MSL.
         let n22 = 500_000.0 + 22.0 * NM_TO_METERS;
         let e200 = 500_000.0 + 200.0 * NM_TO_METERS;
-        let n60 = 500_000.0 + 60.0 * NM_TO_METERS;
+        let n42 = 500_000.0 + 42.0 * NM_TO_METERS;
         feed(
             &mut world,
             &format!(
@@ -779,7 +837,7 @@ mod tests {
                  2,T=0|0|8077|0|0|0|500000|{n22}|180,Type=Air+FixedWing,Name=MiG-29S,Coalition=DPRK,Color=Red,CAS=160,Mach=0.77\n\
                  3,T=0|0|8077|0|0|0|500500|{n22}|180,Type=Air+FixedWing,Name=MiG-29S,Coalition=DPRK,Color=Red,CAS=160,Mach=0.77\n\
                  4,T=0|0|7620|0|0|0|{e200}|500000|90,Type=Air+FixedWing,CallSign=Eagle11,Name=F-15C,Coalition=U.S.,CAS=160,Mach=0.77\n\
-                 5,T=0|0|8077|0|0|0|{e200}|{n60}|180,Type=Air+FixedWing,Name=MiG-29S,Coalition=DPRK,Color=Red,CAS=150,Mach=0.75,LockedTarget=4\n\
+                 5,T=0|0|8077|0|0|0|{e200}|{n42}|180,Type=Air+FixedWing,Name=MiG-29S,Coalition=DPRK,Color=Red,CAS=150,Mach=0.75,LockedTarget=4\n\
                  6,T=0|0|85.46|0|0|0|501000|501000|45,Type=Air+FixedWing,Name=An-24,Coalition=DPRK,Color=Red,CAS=0,Mach=0\n"
             ),
         );
@@ -819,6 +877,48 @@ mod tests {
             viper.threat.score >= 75,
             "expected >= 75 for 2x MiG-29S 22 NM HOT behind friendly, got {}",
             viper.threat.score
+        );
+    }
+
+    #[test]
+    fn mainstay_and_distant_100nm_locks_never_trigger_critical_alerts() {
+        assert!(is_non_combat_aircraft("A-50", "Air+FixedWing"));
+        assert!(is_non_combat_aircraft("A-50U", "Air+FixedWing"));
+        assert!(is_non_combat_aircraft("E-3A", "Air+FixedWing"));
+        assert!(is_non_combat_aircraft("KC-10", "Air+FixedWing"));
+        assert!(is_non_combat_aircraft("An-24", "Air+FixedWing"));
+        assert!(!is_non_combat_aircraft("MiG-29S", "Air+FixedWing"));
+        assert!(!is_non_combat_aircraft("FA-50", "Air+FixedWing"));
+        assert!(!is_non_combat_aircraft("A-10C", "Air+FixedWing"));
+
+        let mut world = World::new();
+        // Friendly at (500km, 500km).
+        // A-50 Mainstay locking Viper11 from 100 NM away (BMS AWACS lock quirk).
+        // Also a hostile MiG-29S locking Viper11 from 100 NM away (far outside missile WEZ).
+        let n100 = 500_000.0 + 100.0 * NM_TO_METERS;
+        let e100 = 500_000.0 + 100.0 * NM_TO_METERS;
+        feed(
+            &mut world,
+            &format!(
+                "#1\n\
+                 1,T=0|0|7620|0|0|0|500000|500000|0,Type=Air+FixedWing,CallSign=Viper11,Name=F-16CM-50,Coalition=U.S.,CAS=160,Mach=0.77\n\
+                 2,T=0|0|7925|0|0|0|500000|{n100}|180,Type=Air+FixedWing,Name=A-50,Coalition=DPRK,Color=Red,CAS=132,Mach=0.64,LockedTarget=1\n\
+                 3,T=0|0|8077|0|0|0|{e100}|500000|270,Type=Air+FixedWing,Name=MiG-29S,Coalition=DPRK,Color=Red,CAS=160,Mach=0.77,LockedTarget=1\n"
+            ),
+        );
+
+        let cfg = Threats::default();
+        let hostiles = collect_hostile_fixed_wing(&world, cfg.group_radius_nm);
+        // Only the MiG-29S should be collected; the A-50 Mainstay is filtered out!
+        assert_eq!(hostiles.len(), 1);
+        assert_eq!(hostiles[0].type_label, "MiG-29S");
+
+        // Neither the A-50 nor a 100 NM MiG-29S lock should trigger a GCI Threat Alert.
+        let summary = evaluate_gci_alerts(&world, &hostiles, None, 0.0, &cfg, |_| true);
+        assert!(
+            summary.alerts.is_empty(),
+            "expected no alerts for A-50 / 100 NM lock, got {:?}",
+            summary.alerts
         );
     }
 }
