@@ -1,0 +1,689 @@
+//! Tactical threat grouping, Dynamic Threat Index scoring, mouseover threat callouts, and
+//! global GCI threat warning alerts.
+
+use std::collections::HashSet;
+
+use glam::DVec2;
+use orng_world::{ObjectId, World};
+
+use crate::cluster::angular_diff_deg;
+use crate::config::Threats;
+use crate::tactical::{
+    self, Affiliation, Category, METERS_TO_FT, MPS_TO_KNOTS, NM_TO_METERS,
+};
+
+const GROUP_MAX_HDG_DEG: f64 = 30.0;
+const GROUP_MAX_SPD_KT: f64 = 80.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ThreatTier {
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
+impl ThreatTier {
+    pub fn from_score(score: u8) -> Self {
+        if score >= 80 {
+            Self::Critical
+        } else if score >= 55 {
+            Self::High
+        } else if score >= 30 {
+            Self::Medium
+        } else {
+            Self::Low
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Critical => "CRIT",
+            Self::High => "HIGH",
+            Self::Medium => "MED",
+            Self::Low => "LOW",
+        }
+    }
+}
+
+/// World-space kinematic group of hostile fixed-wing aircraft (independent of screen zoom).
+#[derive(Clone, Debug)]
+pub struct HostileGroup {
+    pub pos: [f32; 2],
+    pub min_alt_m: f32,
+    pub max_alt_m: f32,
+    pub heading_deg: f64,
+    pub cas_kt: f64,
+    pub mach: f32,
+    pub count: usize,
+    pub type_label: String,
+    pub locked_targets: HashSet<ObjectId>,
+}
+
+/// One ranked threat group relative to a hovered contact or alerted friendly flight.
+#[derive(Clone, Debug)]
+pub struct ThreatCallout {
+    pub rank: usize,
+    pub score: u8,
+    pub tier: ThreatTier,
+    pub locked_on_ref: bool,
+    pub group_pos: [f32; 2],
+    pub count: usize,
+    pub type_label: String,
+    pub alt_str: String,
+    /// Relative heading of bandit w.r.t. line-of-sight from ref to bandit (`180°` = pure HOT ↓,
+    /// `90°` = beaming right →, `270°` = beaming left ←, `0°` = pure DRG ↑).
+    pub aspect_rel_deg: f32,
+    pub aspect_brevity: &'static str,
+    /// `(bearing_deg, range_nm)` from reference contact to threat group (magnetic-adjusted).
+    pub braa: (f64, f64),
+    /// `(bearing_deg, range_nm)` from theater bullseye to threat group, if bullseye exists.
+    pub bullseye: Option<(f64, f64)>,
+}
+
+/// One active threat warning for an overworked GCI controller.
+#[derive(Clone, Debug)]
+pub struct GciAlert {
+    pub friendly_label: String,
+    pub friendly_pos: [f32; 2],
+    pub friendly_ids: Vec<ObjectId>,
+    pub threat: ThreatCallout,
+    pub offscreen: bool,
+}
+
+/// Groups all alive hostile fixed-wing aircraft in world space into tactical flights.
+pub fn collect_hostile_fixed_wing(world: &World, group_radius_nm: f64) -> Vec<HostileGroup> {
+    let entities = world.entities();
+    let ids = entities.ids();
+    let kinematics = entities.kinematics();
+    let visuals = entities.visual();
+    let flights = entities.flight();
+    let metas = entities.meta();
+    let locks = entities.locks();
+
+    struct Cand {
+        row: usize,
+        id: ObjectId,
+        pos: DVec2,
+        heading_deg: f64,
+        cas_kt: f64,
+        alt_m: f32,
+        mach: f32,
+    }
+
+    let mut cands = Vec::new();
+    for row in 0..entities.len() {
+        let vis = visuals[row];
+        if tactical::classify_kind(vis.kind) != Category::FixedWing {
+            continue;
+        }
+        let aff = tactical::classify_affiliation(
+            world.str(vis.coalition),
+            world.str(vis.color),
+        );
+        if aff != Affiliation::Hostile {
+            continue;
+        }
+        let kin = kinematics[row];
+        cands.push(Cand {
+            row,
+            id: ids[row],
+            pos: DVec2::new(kin.pos[0] as f64, kin.pos[1] as f64),
+            heading_deg: (kin.heading as f64).rem_euclid(360.0),
+            cas_kt: kin.cas as f64 * MPS_TO_KNOTS,
+            alt_m: kin.alt,
+            mach: flights[row].mach,
+        });
+    }
+
+    cands.sort_by_key(|c| c.id.0);
+    let radius_m = group_radius_nm.max(0.5) * NM_TO_METERS;
+    let mut used = vec![false; cands.len()];
+    let mut groups = Vec::new();
+
+    for i in 0..cands.len() {
+        if used[i] {
+            continue;
+        }
+        used[i] = true;
+        let mut members = vec![i];
+        let mut sum_pos = cands[i].pos;
+
+        for j in (i + 1)..cands.len() {
+            if used[j] {
+                continue;
+            }
+            let seed = &cands[i];
+            let cand = &cands[j];
+            let centroid = sum_pos / members.len() as f64;
+            if seed.pos.distance(cand.pos) <= radius_m
+                && centroid.distance(cand.pos) <= radius_m
+                && angular_diff_deg(seed.heading_deg, cand.heading_deg) <= GROUP_MAX_HDG_DEG
+                && (seed.cas_kt - cand.cas_kt).abs() <= GROUP_MAX_SPD_KT
+            {
+                used[j] = true;
+                sum_pos += cand.pos;
+                members.push(j);
+            }
+        }
+
+        let n = members.len() as f64;
+        let centroid = sum_pos / n;
+        let mut sin_sum = 0.0_f64;
+        let mut cos_sum = 0.0_f64;
+        let mut cas_sum = 0.0_f64;
+        let mut mach_sum = 0.0_f32;
+        let mut min_alt = f32::INFINITY;
+        let mut max_alt = f32::NEG_INFINITY;
+        let mut locked_targets = HashSet::new();
+
+        for &m in &members {
+            let c = &cands[m];
+            let (s, cs) = c.heading_deg.to_radians().sin_cos();
+            sin_sum += s;
+            cos_sum += cs;
+            cas_sum += c.cas_kt;
+            mach_sum += c.mach;
+            min_alt = min_alt.min(c.alt_m);
+            max_alt = max_alt.max(c.alt_m);
+            for target in locks[c.row].iter().copied().filter(|t| t.0 != 0) {
+                locked_targets.insert(target);
+            }
+        }
+
+        let heading_deg = sin_sum.atan2(cos_sum).to_degrees().rem_euclid(360.0);
+        let type_label = group_aircraft_type(world, metas, &members.iter().map(|&m| cands[m].row).collect::<Vec<_>>());
+        groups.push(HostileGroup {
+            pos: [centroid.x as f32, centroid.y as f32],
+            min_alt_m: min_alt,
+            max_alt_m: max_alt,
+            heading_deg,
+            cas_kt: cas_sum / n,
+            mach: mach_sum / members.len() as f32,
+            count: members.len(),
+            type_label,
+            locked_targets,
+        });
+    }
+
+    groups
+}
+
+/// Evaluates and ranks the top hostile fixed-wing threat groups relative to a reference point
+/// and velocity (a hovered friendly/neutral/unknown contact or group).
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_threats(
+    ref_pos: DVec2,
+    ref_vel_kt: DVec2,
+    ref_alt_m: f32,
+    ref_ids: &[ObjectId],
+    hostiles: &[HostileGroup],
+    bullseye_world: Option<DVec2>,
+    mag_var_deg: f64,
+    cfg: &Threats,
+) -> Vec<ThreatCallout> {
+    let mut ranked: Vec<ThreatCallout> = hostiles
+        .iter()
+        .filter_map(|group| {
+            let g_pos = DVec2::new(group.pos[0] as f64, group.pos[1] as f64);
+            let range_nm = tactical::world_distance_nm(ref_pos, g_pos);
+            if range_nm > cfg.max_range_nm {
+                return None;
+            }
+            let locked_on_ref = ref_ids.iter().any(|id| group.locked_targets.contains(id));
+
+            // Line-of-sight bearing from ref to bandit (true degrees, clockwise from north).
+            let delta = g_pos - ref_pos;
+            let los_true_deg = if delta.length_squared() > 1.0 {
+                delta.x.atan2(delta.y).to_degrees().rem_euclid(360.0)
+            } else {
+                0.0
+            };
+            let braa_brg = tactical::apply_mag_var(los_true_deg, mag_var_deg);
+
+            // Relative heading of bandit w.r.t. LOS from ref: 180° = pure HOT (↓), 0° = pure DRG (↑).
+            let aspect_rel_deg = (group.heading_deg - los_true_deg).rem_euclid(360.0);
+            let nose_off_deg = angular_diff_deg(aspect_rel_deg, 180.0);
+            let aspect_brevity = aspect_label(nose_off_deg);
+
+            // Closing velocity along LOS (positive = closing toward ref).
+            let (bs, bc) = group.heading_deg.to_radians().sin_cos();
+            let bandit_vel_kt = DVec2::new(bs, bc) * group.cas_kt;
+            let los_unit = if delta.length_squared() > 1.0 {
+                delta.normalize()
+            } else {
+                DVec2::Y
+            };
+            let bandit_vc_kt = -bandit_vel_kt.dot(los_unit);
+            let mutual_vc_kt = (ref_vel_kt - bandit_vel_kt).dot(los_unit);
+
+            let score = compute_threat_score(
+                range_nm,
+                bandit_vc_kt,
+                mutual_vc_kt,
+                nose_off_deg,
+                group.max_alt_m,
+                ref_alt_m,
+                group.mach,
+                group.count,
+                locked_on_ref,
+            );
+
+            let bullseye = bullseye_world.map(|be| {
+                (
+                    tactical::world_bearing_deg(be, g_pos, mag_var_deg),
+                    tactical::world_distance_nm(be, g_pos),
+                )
+            });
+
+            Some(ThreatCallout {
+                rank: 0,
+                score,
+                tier: ThreatTier::from_score(score),
+                locked_on_ref,
+                group_pos: group.pos,
+                count: group.count,
+                type_label: group.type_label.clone(),
+                alt_str: format_alt_stack(group.min_alt_m, group.max_alt_m),
+                aspect_rel_deg: aspect_rel_deg as f32,
+                aspect_brevity,
+                braa: (braa_brg, range_nm),
+                bullseye,
+            })
+        })
+        .collect();
+
+    ranked.sort_by(|a, b| {
+        b.score
+            .cmp(&a.score)
+            .then_with(|| a.braa.1.total_cmp(&b.braa.1))
+    });
+    ranked.truncate(cfg.max_groups as usize);
+    for (idx, item) in ranked.iter_mut().enumerate() {
+        item.rank = idx + 1;
+    }
+    ranked
+}
+
+/// Evaluates global GCI threat warnings across all friendly airborne flights, returning the
+/// highest-priority alerts exceeding `cfg.alert_threshold` (or actively locked).
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_gci_alerts(
+    world: &World,
+    hostiles: &[HostileGroup],
+    bullseye_world: Option<DVec2>,
+    mag_var_deg: f64,
+    cfg: &Threats,
+    is_onscreen: impl Fn([f32; 2]) -> bool,
+) -> Vec<GciAlert> {
+    if !cfg.alerts_enabled || hostiles.is_empty() {
+        return Vec::new();
+    }
+
+    let entities = world.entities();
+    let ids = entities.ids();
+    let kinematics = entities.kinematics();
+    let visuals = entities.visual();
+    let metas = entities.meta();
+
+    struct FriendlyCand {
+        row: usize,
+        id: ObjectId,
+        pos: DVec2,
+        vel_kt: DVec2,
+        heading_deg: f64,
+        cas_kt: f64,
+        alt_m: f32,
+    }
+
+    let mut friendlies = Vec::new();
+    for row in 0..entities.len() {
+        let vis = visuals[row];
+        let cat = tactical::classify_kind(vis.kind);
+        if !matches!(cat, Category::FixedWing | Category::RotaryWing) {
+            continue;
+        }
+        let aff = tactical::classify_affiliation(
+            world.str(vis.coalition),
+            world.str(vis.color),
+        );
+        if aff != Affiliation::Friendly {
+            continue;
+        }
+        let kin = kinematics[row];
+        let cas_kt = kin.cas as f64 * MPS_TO_KNOTS;
+        // Skip parked aircraft sitting cold on the ramp (alt ~ ground, speed ~ 0).
+        if cas_kt < 30.0 && kin.alt < 50.0 {
+            continue;
+        }
+        let heading_deg = (kin.heading as f64).rem_euclid(360.0);
+        let (s, c) = heading_deg.to_radians().sin_cos();
+        friendlies.push(FriendlyCand {
+            row,
+            id: ids[row],
+            pos: DVec2::new(kin.pos[0] as f64, kin.pos[1] as f64),
+            vel_kt: DVec2::new(s, c) * cas_kt,
+            heading_deg,
+            cas_kt,
+            alt_m: kin.alt,
+        });
+    }
+
+    // Group friendly wingmen into world-space flights so a 4-ship produces one alert instead of four.
+    friendlies.sort_by_key(|f| f.id.0);
+    let radius_m = cfg.group_radius_nm.max(0.5) * NM_TO_METERS;
+    let mut used = vec![false; friendlies.len()];
+    let mut alerts = Vec::new();
+
+    let single_cfg = Threats {
+        max_groups: 1,
+        ..*cfg
+    };
+
+    for i in 0..friendlies.len() {
+        if used[i] {
+            continue;
+        }
+        used[i] = true;
+        let mut members = vec![i];
+        let mut sum_pos = friendlies[i].pos;
+        for j in (i + 1)..friendlies.len() {
+            if used[j] {
+                continue;
+            }
+            let centroid = sum_pos / members.len() as f64;
+            if friendlies[i].pos.distance(friendlies[j].pos) <= radius_m
+                && centroid.distance(friendlies[j].pos) <= radius_m
+                && angular_diff_deg(friendlies[i].heading_deg, friendlies[j].heading_deg)
+                    <= GROUP_MAX_HDG_DEG
+                && (friendlies[i].cas_kt - friendlies[j].cas_kt).abs() <= GROUP_MAX_SPD_KT
+            {
+                used[j] = true;
+                sum_pos += friendlies[j].pos;
+                members.push(j);
+            }
+        }
+
+        let n = members.len() as f64;
+        let centroid = sum_pos / n;
+        let vel_kt = members
+            .iter()
+            .map(|&m| friendlies[m].vel_kt)
+            .fold(DVec2::ZERO, |a, b| a + b)
+            / n;
+        let avg_alt = members.iter().map(|&m| friendlies[m].alt_m).sum::<f32>() / members.len() as f32;
+        let member_ids: Vec<ObjectId> = members.iter().map(|&m| friendlies[m].id).collect();
+
+        let top = evaluate_threats(
+            centroid,
+            vel_kt,
+            avg_alt,
+            &member_ids,
+            hostiles,
+            bullseye_world,
+            mag_var_deg,
+            &single_cfg,
+        );
+        let Some(threat) = top.into_iter().next() else {
+            continue;
+        };
+        if (threat.score as u32) < cfg.alert_threshold && !threat.locked_on_ref {
+            continue;
+        }
+
+        let friendly_pos = [centroid.x as f32, centroid.y as f32];
+        let friendly_label = if members.len() == 1 {
+            let name = tactical::display_name(world, &metas[friendlies[members[0]].row]);
+            if name.is_empty() {
+                format!("{}", member_ids[0])
+            } else {
+                name
+            }
+        } else {
+            let first = world.str(metas[friendlies[members[0]].row].callsign);
+            let prefix = friendly_flight_prefix(first);
+            if !prefix.is_empty() {
+                format!("{prefix} ({})", members.len())
+            } else {
+                format!("{}x Friendly", members.len())
+            }
+        };
+
+        alerts.push(GciAlert {
+            friendly_label,
+            friendly_pos,
+            friendly_ids: member_ids,
+            offscreen: !is_onscreen(friendly_pos),
+            threat,
+        });
+    }
+
+    alerts.sort_by(|a, b| {
+        b.threat
+            .locked_on_ref
+            .cmp(&a.threat.locked_on_ref)
+            .then_with(|| b.threat.score.cmp(&a.threat.score))
+            .then_with(|| a.threat.braa.1.total_cmp(&b.threat.braa.1))
+    });
+    alerts.truncate(cfg.max_alerts as usize);
+    alerts
+}
+
+/// Dynamic Threat Index (`0..=100`):
+/// - Steep close-range proximity floor inside ~15 NM (slow bandit at 10 NM is still CRIT/HIGH).
+/// - Strong closing-speed / Time-to-Intercept & aspect term (fast hot at 50 NM >> slow cold at 30 NM).
+/// - Energy/altitude WEZ advantage, multi-ship strength multiplier, and active radar lock bonus.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compute_threat_score(
+    range_nm: f64,
+    bandit_vc_kt: f64,
+    mutual_vc_kt: f64,
+    nose_off_deg: f64,
+    bandit_alt_m: f32,
+    ref_alt_m: f32,
+    bandit_mach: f32,
+    count: usize,
+    locked_on_ref: bool,
+) -> u8 {
+    // 1. Proximity floor: high danger inside ~15 NM regardless of aspect/speed.
+    let proximity = if range_nm <= 12.0 {
+        76.0 + (12.0 - range_nm) * 1.6
+    } else if range_nm <= 25.0 {
+        36.0 + (25.0 - range_nm) / 13.0 * 40.0
+    } else if range_nm <= 60.0 {
+        12.0 + (60.0 - range_nm) / 35.0 * 24.0
+    } else {
+        (12.0 * (1.0 - (range_nm - 60.0) / 80.0)).max(0.0)
+    };
+
+    // Outside immediate proximity (< 15 NM), a cold/fleeing bandit is dramatically less threatening.
+    let aspect_weight = if range_nm <= 14.0 {
+        1.0
+    } else {
+        // 1.0 when HOT (0° off nose), ~0.68 beaming (90°), ~0.35 dragging (180°).
+        let cos_a = nose_off_deg.to_radians().cos();
+        let raw = 0.675 + 0.325 * cos_a;
+        let blend = ((range_nm - 14.0) / 10.0).clamp(0.0, 1.0);
+        1.0 + (raw - 1.0) * blend
+    };
+    let base_range = proximity * aspect_weight;
+
+    // 2. Closing / Time-to-Intercept threat for hot/flanking contacts.
+    let effective_vc = bandit_vc_kt.max(0.0) * 0.7 + mutual_vc_kt.max(0.0) * 0.3;
+    let closing_score = if effective_vc > 40.0 && nose_off_deg < 105.0 {
+        let tti_min = range_nm / (effective_vc / 60.0);
+        let hot_factor = ((105.0 - nose_off_deg) / 105.0).clamp(0.0, 1.0);
+        92.0 * (-tti_min / 6.0).exp() * (0.45 + 0.55 * hot_factor)
+    } else {
+        0.0
+    };
+
+    // Take the stronger of range-proximity vs closing-TTI, plus a partial synergy bonus.
+    let mut score = base_range.max(closing_score) + 0.25 * base_range.min(closing_score);
+
+    // 3. Energy / altitude WEZ advantage (only when pointed generally toward ref).
+    let hot_align = nose_off_deg.to_radians().cos().max(0.0);
+    let alt_adv_ft = ((bandit_alt_m - ref_alt_m) as f64 * METERS_TO_FT).clamp(0.0, 25_000.0);
+    let alt_bonus = (alt_adv_ft / 25_000.0) * 8.0 * hot_align;
+    let speed_bonus = ((bandit_mach as f64 - 0.75).clamp(0.0, 1.25) / 1.25) * 9.0 * hot_align;
+    score += alt_bonus + speed_bonus;
+
+    // 4. Multi-ship strength multiplier.
+    let strength_mult = 1.0 + 0.08 * (count.saturating_sub(1).min(4)) as f64;
+    score *= strength_mult;
+
+    // 5. Active radar lock on the reference contact/flight.
+    if locked_on_ref {
+        score = (score + 24.0).max(76.0);
+    }
+
+    score.round().clamp(0.0, 100.0) as u8
+}
+
+fn aspect_label(nose_off_deg: f64) -> &'static str {
+    if nose_off_deg <= 32.0 {
+        "HOT"
+    } else if nose_off_deg <= 70.0 {
+        "FLK"
+    } else if nose_off_deg <= 112.0 {
+        "BM"
+    } else {
+        "DRG"
+    }
+}
+
+fn format_alt_stack(min_alt_m: f32, max_alt_m: f32) -> String {
+    let min_fl = ((min_alt_m as f64 * METERS_TO_FT) / 100.0)
+        .round()
+        .max(0.0) as u64;
+    let max_fl = ((max_alt_m as f64 * METERS_TO_FT) / 100.0)
+        .round()
+        .max(0.0) as u64;
+    if max_fl.saturating_sub(min_fl) <= 10 {
+        format!("{:03}", (min_fl + max_fl) / 2)
+    } else {
+        format!("{max_fl:03}-{min_fl:03}")
+    }
+}
+
+fn group_aircraft_type(world: &World, metas: &[orng_world::Meta], rows: &[usize]) -> String {
+    let first = world.str(metas[rows[0]].name);
+    if !first.is_empty() && rows.iter().all(|&r| world.str(metas[r].name) == first) {
+        return first.to_owned();
+    }
+    if !first.is_empty() {
+        format!("{first}+")
+    } else {
+        "Bandit".to_owned()
+    }
+}
+
+fn friendly_flight_prefix(callsign: &str) -> &str {
+    let trimmed = callsign.trim();
+    if trimmed.len() < 3 {
+        return trimmed;
+    }
+    if let Some((head, tail)) = trimmed.rsplit_once('-')
+        && tail.len() == 1
+        && tail.bytes().all(|b| b.is_ascii_digit())
+    {
+        return head.trim_end();
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes[bytes.len() - 1].is_ascii_digit() && bytes[bytes.len() - 2].is_ascii_digit() {
+        return &trimmed[..trimmed.len() - 1];
+    }
+    trimmed
+}
+
+#[cfg(test)]
+mod tests {
+    use orng_acmi::parse_line;
+
+    use super::*;
+
+    fn feed(world: &mut World, lines: &str) {
+        for line in lines.lines() {
+            if let Some(rec) = parse_line(line).unwrap() {
+                world.apply(&rec);
+            }
+        }
+    }
+
+    #[test]
+    fn fast_hot_at_50nm_outranks_slow_cold_at_30nm_while_slow_at_10nm_is_critical() {
+        // Fast Mach 1.15 (~650 kt) hot closing bandit at 50 NM.
+        let fast_hot_50 = compute_threat_score(50.0, 650.0, 650.0, 0.0, 9000.0, 7600.0, 1.15, 2, false);
+        // Slow 250 kt fleeing/cold bandit at 30 NM.
+        let slow_cold_30 = compute_threat_score(30.0, -250.0, -250.0, 180.0, 5000.0, 7600.0, 0.45, 2, false);
+        // Slow 220 kt bandit at 10 NM even when dragging/cold!
+        let slow_cold_10 = compute_threat_score(10.0, -220.0, -220.0, 180.0, 5000.0, 7600.0, 0.40, 1, false);
+
+        assert!(
+            fast_hot_50 > slow_cold_30 + 20,
+            "expected fast hot @ 50 NM ({fast_hot_50}) >> slow cold @ 30 NM ({slow_cold_30})"
+        );
+        assert!(
+            slow_cold_10 >= 75,
+            "expected slow bandit @ 10 NM ({slow_cold_10}) to be HIGH/CRIT regardless of aspect"
+        );
+    }
+
+    #[test]
+    fn threat_grouping_and_360_aspect_and_locks() {
+        let mut world = World::new();
+        // Friendly at (500km, 500km).
+        // Group A: 2x MiG-29 40 NM directly North, flying South (180° = pure HOT) and locking friendly.
+        // Group B: 1x Su-25 30 NM directly East, flying East (90° = pure DRG).
+        // Missile & Rotorcraft should be ignored (hostile fixed-wing only).
+        let n40 = 500_000.0 + 40.0 * NM_TO_METERS;
+        let e30 = 500_000.0 + 30.0 * NM_TO_METERS;
+        feed(
+            &mut world,
+            &format!(
+                "#1\n\
+                 1,T=0|0|7620|0|0|0|500000|500000|0,Type=Air+FixedWing,CallSign=Viper11,Name=F-16C,Coalition=U.S.,CAS=220,Mach=0.85\n\
+                 2,T=0|0|9144|0|0|0|500000|{n40}|180,Type=Air+FixedWing,Name=MiG-29,Coalition=DPRK,Color=Red,CAS=320,Mach=1.10,LockedTarget=1\n\
+                 3,T=0|0|9200|0|0|0|501000|{n40}|182,Type=Air+FixedWing,Name=MiG-29,Coalition=DPRK,Color=Red,CAS=318,Mach=1.08\n\
+                 4,T=0|0|4000|0|0|0|{e30}|500000|90,Type=Air+FixedWing,Name=Su-25,Coalition=DPRK,Color=Red,CAS=150,Mach=0.50\n\
+                 5,T=0|0|500|0|0|0|502000|502000|180,Type=Air+Rotorcraft,Name=Mi-24,Coalition=DPRK,Color=Red,CAS=60\n\
+                 6,T=0|0|7620|0|0|0|503000|503000|180,Type=Weapon+Missile,Name=R-77,Coalition=DPRK,Color=Red,CAS=600\n"
+            ),
+        );
+
+        let cfg = Threats::default();
+        let hostiles = collect_hostile_fixed_wing(&world, cfg.group_radius_nm);
+        assert_eq!(hostiles.len(), 2, "only hostile fixed-wing groups should be collected");
+
+        let threats = evaluate_threats(
+            DVec2::new(500_000.0, 500_000.0),
+            DVec2::new(0.0, 220.0 * MPS_TO_KNOTS),
+            7620.0,
+            &[ObjectId(1)],
+            &hostiles,
+            None,
+            0.0,
+            &cfg,
+        );
+        assert_eq!(threats.len(), 2);
+        // Rank 1: locked hot 2x MiG-29 pair.
+        assert_eq!(threats[0].count, 2);
+        assert_eq!(threats[0].type_label, "MiG-29");
+        assert!(threats[0].locked_on_ref);
+        assert_eq!(threats[0].aspect_brevity, "HOT");
+        assert!((threats[0].aspect_rel_deg - 180.0).abs() < 3.0);
+        assert_eq!(threats[0].tier, ThreatTier::Critical);
+
+        // Rank 2: cold Su-25 dragging East.
+        assert_eq!(threats[1].type_label, "Su-25");
+        assert_eq!(threats[1].aspect_brevity, "DRG");
+        assert!(threats[1].aspect_rel_deg < 3.0 || threats[1].aspect_rel_deg > 357.0);
+
+        // Global GCI alerts should catch Viper11!
+        let alerts = evaluate_gci_alerts(&world, &hostiles, None, 0.0, &cfg, |_| false);
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].friendly_label, "Viper11");
+        assert!(alerts[0].offscreen);
+        assert!(alerts[0].threat.locked_on_ref);
+    }
+}

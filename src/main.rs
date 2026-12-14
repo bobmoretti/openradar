@@ -7,6 +7,7 @@ mod render;
 mod state;
 mod tactical;
 mod theater;
+mod threats;
 mod view;
 
 use std::{
@@ -368,6 +369,22 @@ impl App {
                     state.view.fly_to(
                         DVec2::new(pos[0] as f64, pos[1] as f64),
                         target_scale.ln(),
+                    );
+                }
+            }
+            gui::Command::FocusAlert { pos, ids } => {
+                if let Some(state) = &mut self.state {
+                    state.selected = ids;
+                    if !state.selected.is_empty() {
+                        state.gui.open_track_info();
+                    }
+                    let scale_factor = state.window.scale_factor();
+                    let min_px_per_nm = 10.0;
+                    let min_scale = min_px_per_nm * scale_factor / tactical::NM_TO_METERS;
+                    let target_log_zoom = state.view.camera().log_zoom().max(min_scale.ln());
+                    state.view.fly_to(
+                        DVec2::new(pos[0] as f64, pos[1] as f64),
+                        target_log_zoom,
                     );
                 }
             }
@@ -774,7 +791,8 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 });
 
-                // Build theater summary / Furball Pills and hover preview for clusters.
+                // Build theater summary / Furball Pills, unified hover card (members + threats),
+                // on-scope threat links, and global GCI threat alerts.
                 let mut summary_pills = Vec::new();
                 for (idx, group) in picture.groups.iter().enumerate() {
                     if let cluster::GroupKind::Summary(s) = &group.kind {
@@ -794,22 +812,79 @@ impl ApplicationHandler<UserEvent> for App {
                         });
                     }
                 }
-                let group_hover = match (&self.replay, state.hovered, map_cursor, braa_ruler) {
-                    (Some(replay), Some(cluster::PickTarget::Group(idx)), Some(cursor_px), None) => {
-                        picture.groups.get(idx).map(|group| {
-                            build_group_hover(
-                                replay.session.world(),
-                                group,
-                                &self.config.radar,
-                                [
-                                    (cursor_px.x / scale_factor) as f32,
-                                    (cursor_px.y / scale_factor) as f32,
-                                ],
-                            )
-                        })
+                let hostile_groups = match &self.replay {
+                    Some(replay)
+                        if self.config.threats.enabled || self.config.threats.alerts_enabled =>
+                    {
+                        threats::collect_hostile_fixed_wing(
+                            replay.session.world(),
+                            self.config.threats.group_radius_nm,
+                        )
                     }
-                    _ => None,
+                    _ => Vec::new(),
                 };
+                let (hover_card, threat_links) =
+                    match (&self.replay, state.hovered, map_cursor, braa_ruler) {
+                        (Some(replay), Some(target), Some(cursor_px), None) => build_hover_card(
+                            replay.session.world(),
+                            &picture,
+                            target,
+                            &hostile_groups,
+                            bullseye_world,
+                            mag_var_deg,
+                            &camera,
+                            scale_factor,
+                            [
+                                (cursor_px.x / scale_factor) as f32,
+                                (cursor_px.y / scale_factor) as f32,
+                            ],
+                            &self.config.radar,
+                            &self.config.threats,
+                        ),
+                        _ => (None, None),
+                    };
+                let viewport = camera.viewport();
+                let is_onscreen = |world_pos: [f32; 2]| {
+                    let p = camera.world_to_screen(DVec2::new(
+                        world_pos[0] as f64,
+                        world_pos[1] as f64,
+                    ));
+                    p.x >= 0.0 && p.x <= viewport.x && p.y >= 0.0 && p.y <= viewport.y
+                };
+                let gci_alerts = match &self.replay {
+                    Some(replay)
+                        if self.config.threats.alerts_enabled && !hostile_groups.is_empty() =>
+                    {
+                        threats::evaluate_gci_alerts(
+                            replay.session.world(),
+                            &hostile_groups,
+                            bullseye_world,
+                            mag_var_deg,
+                            &self.config.threats,
+                            is_onscreen,
+                        )
+                    }
+                    _ => Vec::new(),
+                };
+                let alert_rings: Vec<gui::AlertRing> = gci_alerts
+                    .iter()
+                    .filter(|a| !a.offscreen)
+                    .map(|a| {
+                        let p = camera.world_to_screen(DVec2::new(
+                            a.friendly_pos[0] as f64,
+                            a.friendly_pos[1] as f64,
+                        ));
+                        gui::AlertRing {
+                            screen_logical: [
+                                (p.x / scale_factor) as f32,
+                                (p.y / scale_factor) as f32,
+                            ],
+                            tier: a.threat.tier,
+                            locked: a.threat.locked_on_ref,
+                        }
+                    })
+                    .collect();
+                let time_s = state.started_at.elapsed().as_secs_f32();
                 let selected = match &self.replay {
                     Some(replay) if state.selected.len() == 1 => tactical::snapshot_track(
                         replay.session.world(),
@@ -851,10 +926,14 @@ impl ApplicationHandler<UserEvent> for App {
                     has_annotations: self.annotations.is_some(),
                     selected,
                     summary_pills,
-                    group_hover,
+                    hover_card,
+                    threat_links,
+                    gci_alerts,
+                    alert_rings,
                     cursor_readout,
                     bullseye_hud,
                     pixels_per_meter: camera.scale() / scale_factor,
+                    time_s,
                 };
                 let (gui, commands) = state.gui.frame(&state.window, &status);
                 state.last_picture = picture;
@@ -880,7 +959,7 @@ impl ApplicationHandler<UserEvent> for App {
                     radar: self.config.radar,
                     mag_var_deg,
                     scale_factor,
-                    time_s: state.started_at.elapsed().as_secs_f32(),
+                    time_s,
                     hovered: state.hovered,
                     selected_ids: &state.selected,
                     braa_ruler: braa_ruler
@@ -1141,35 +1220,177 @@ fn member_row(world: &orng_world::World, id: ObjectId, radar: &config::Radar) ->
     })
 }
 
-fn build_group_hover(
+#[allow(clippy::too_many_arguments)]
+fn build_hover_card(
     world: &orng_world::World,
-    group: &cluster::AirGroup,
-    radar: &config::Radar,
+    picture: &cluster::DisplayPicture,
+    target: cluster::PickTarget,
+    hostiles: &[threats::HostileGroup],
+    bullseye_world: Option<DVec2>,
+    mag_var_deg: f64,
+    camera: &view::Camera,
+    scale_factor: f64,
     cursor_logical: [f32; 2],
-) -> gui::GroupHover {
-    let title = match &group.kind {
-        cluster::GroupKind::Kinematic(g) => g.title.clone(),
-        cluster::GroupKind::Summary(s) if s.is_furball => {
-            format!(
-                "Furball ({}F / {}H)",
-                s.counts.friendly, s.counts.hostile
-            )
-        }
-        cluster::GroupKind::Summary(s) => format!("{} Aircraft", s.counts.total()),
+    radar: &config::Radar,
+    threat_cfg: &config::Threats,
+) -> (Option<gui::HoverCard>, Option<gui::ThreatLinks>) {
+    let to_logical = |world_pos: [f32; 2]| {
+        let p = camera.world_to_screen(DVec2::new(world_pos[0] as f64, world_pos[1] as f64));
+        [(p.x / scale_factor) as f32, (p.y / scale_factor) as f32]
     };
-    const MAX_PREVIEW: usize = 8;
-    let mut members = Vec::new();
-    for &id in group.members.iter().take(MAX_PREVIEW) {
-        if let Some(row) = member_row(world, id, radar) {
-            members.push(row);
+
+    let make_links = |origin_world: [f32; 2], callouts: &[threats::ThreatCallout]| {
+        if callouts.is_empty() {
+            return None;
         }
-    }
-    let overflow = group.members.len().saturating_sub(MAX_PREVIEW);
-    gui::GroupHover {
-        cursor_logical,
-        title,
-        members,
-        overflow,
+        Some(gui::ThreatLinks {
+            origin_logical: to_logical(origin_world),
+            targets: callouts
+                .iter()
+                .map(|t| gui::ThreatLinkTarget {
+                    rank: t.rank,
+                    tier: t.tier,
+                    locked: t.locked_on_ref,
+                    screen_logical: to_logical(t.group_pos),
+                })
+                .collect(),
+        })
+    };
+
+    match target {
+        cluster::PickTarget::Group(idx) => {
+            let Some(group) = picture.groups.get(idx) else {
+                return (None, None);
+            };
+            let title = match &group.kind {
+                cluster::GroupKind::Kinematic(g) => g.title.clone(),
+                cluster::GroupKind::Summary(s) if s.is_furball => {
+                    format!("Furball ({}F / {}H)", s.counts.friendly, s.counts.hostile)
+                }
+                cluster::GroupKind::Summary(s) => format!("{} Aircraft", s.counts.total()),
+            };
+            const MAX_PREVIEW: usize = 8;
+            let mut members = Vec::new();
+            for &id in group.members.iter().take(MAX_PREVIEW) {
+                if let Some(row) = member_row(world, id, radar) {
+                    members.push(row);
+                }
+            }
+            let overflow = group.members.len().saturating_sub(MAX_PREVIEW);
+
+            // Evaluate hostile fixed-wing threats if the group contains any non-hostile aircraft.
+            let mut callouts = Vec::new();
+            let mut ref_world = group.pos;
+            if threat_cfg.enabled && !hostiles.is_empty() {
+                let entities = world.entities();
+                let kinematics = entities.kinematics();
+                let visuals = entities.visual();
+                let mut sum_pos = DVec2::ZERO;
+                let mut sum_vel = DVec2::ZERO;
+                let mut sum_alt = 0.0_f32;
+                let mut ref_ids = Vec::new();
+                for &id in &group.members {
+                    let Some(row) = entities.row_of(id) else {
+                        continue;
+                    };
+                    let vis = visuals[row];
+                    let aff = tactical::classify_affiliation(
+                        world.str(vis.coalition),
+                        world.str(vis.color),
+                    );
+                    if aff == tactical::Affiliation::Hostile {
+                        continue;
+                    }
+                    let kin = kinematics[row];
+                    sum_pos += DVec2::new(kin.pos[0] as f64, kin.pos[1] as f64);
+                    let (s, c) = (kin.heading as f64).to_radians().sin_cos();
+                    sum_vel += DVec2::new(s, c) * (kin.cas as f64 * tactical::MPS_TO_KNOTS);
+                    sum_alt += kin.alt;
+                    ref_ids.push(id);
+                }
+                if !ref_ids.is_empty() {
+                    let n = ref_ids.len() as f64;
+                    let centroid = sum_pos / n;
+                    ref_world = [centroid.x as f32, centroid.y as f32];
+                    callouts = threats::evaluate_threats(
+                        centroid,
+                        sum_vel / n,
+                        sum_alt / ref_ids.len() as f32,
+                        &ref_ids,
+                        hostiles,
+                        bullseye_world,
+                        mag_var_deg,
+                        threat_cfg,
+                    );
+                }
+            }
+
+            let links = make_links(ref_world, &callouts);
+            let card = gui::HoverCard {
+                cursor_logical,
+                title,
+                subtitle: None,
+                members,
+                overflow,
+                threats: callouts,
+            };
+            (Some(card), links)
+        }
+        cluster::PickTarget::Track(id) => {
+            if !threat_cfg.enabled || hostiles.is_empty() {
+                return (None, None);
+            }
+            let entities = world.entities();
+            let Some(row) = entities.row_of(id) else {
+                return (None, None);
+            };
+            let vis = entities.visual()[row];
+            let aff = tactical::classify_affiliation(
+                world.str(vis.coalition),
+                world.str(vis.color),
+            );
+            if aff == tactical::Affiliation::Hostile {
+                return (None, None);
+            }
+            let kin = entities.kinematics()[row];
+            let flight = entities.flight()[row];
+            let meta = entities.meta()[row];
+            let ref_pos = DVec2::new(kin.pos[0] as f64, kin.pos[1] as f64);
+            let (s, c) = (kin.heading as f64).to_radians().sin_cos();
+            let ref_vel_kt = DVec2::new(s, c) * (kin.cas as f64 * tactical::MPS_TO_KNOTS);
+
+            let callouts = threats::evaluate_threats(
+                ref_pos,
+                ref_vel_kt,
+                kin.alt,
+                &[id],
+                hostiles,
+                bullseye_world,
+                mag_var_deg,
+                threat_cfg,
+            );
+            if callouts.is_empty() {
+                return (None, None);
+            }
+
+            let name = tactical::display_name(world, &meta);
+            let title = if name.is_empty() {
+                format!("{id}")
+            } else {
+                name
+            };
+            let subtitle = tactical::air_telemetry_line(&kin, &flight);
+            let links = make_links(kin.pos, &callouts);
+            let card = gui::HoverCard {
+                cursor_logical,
+                title,
+                subtitle,
+                members: Vec::new(),
+                overflow: 0,
+                threats: callouts,
+            };
+            (Some(card), links)
+        }
     }
 }
 

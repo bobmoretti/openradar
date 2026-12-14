@@ -1,5 +1,6 @@
 //! The interface drawn over the map: menu bar, status/playback bar, HUD, and floating windows.
 
+mod alerts;
 mod hud;
 mod playback;
 mod settings;
@@ -15,6 +16,7 @@ use crate::cluster::AffiliationCounts;
 use crate::config::{BullseyeLabelMode, BullseyePointer, Color, ColorMode, Config};
 use crate::render::GuiFrame;
 use crate::tactical::TrackSnapshot;
+use crate::threats::{GciAlert, ThreatCallout, ThreatTier};
 
 /// User request for the application to execute.
 pub enum Command {
@@ -29,6 +31,10 @@ pub enum Command {
     SetPlaybackSpeed(f64),
     SelectTrack(Option<ObjectId>),
     ZoomToPoint([f32; 2]),
+    FocusAlert {
+        pos: [f32; 2],
+        ids: Vec<ObjectId>,
+    },
     FitTheater,
     ToggleMap,
     Quit,
@@ -68,12 +74,35 @@ pub struct SummaryPill {
     pub selected: bool,
 }
 
-/// Compact member preview shown beside the cursor when hovering a cluster.
-pub struct GroupHover {
+/// Unified hover tooltip showing cluster members and/or ranked threat callouts.
+pub struct HoverCard {
     pub cursor_logical: [f32; 2],
     pub title: String,
+    pub subtitle: Option<String>,
     pub members: Vec<GroupMemberRow>,
     pub overflow: usize,
+    pub threats: Vec<ThreatCallout>,
+}
+
+/// One ranked threat group linked visually on the scope while hovering a contact.
+pub struct ThreatLinkTarget {
+    pub rank: usize,
+    pub tier: ThreatTier,
+    pub locked: bool,
+    pub screen_logical: [f32; 2],
+}
+
+/// On-scope leader lines and numbered rank badges connecting a hovered contact to its threats.
+pub struct ThreatLinks {
+    pub origin_logical: [f32; 2],
+    pub targets: Vec<ThreatLinkTarget>,
+}
+
+/// Pulsing on-scope warning ring drawn around an alerted friendly flight.
+pub struct AlertRing {
+    pub screen_logical: [f32; 2],
+    pub tier: ThreatTier,
+    pub locked: bool,
 }
 
 /// Cursor polar readouts shown near the pointer while hovering the map.
@@ -117,11 +146,16 @@ pub struct Status<'a> {
     pub has_annotations: bool,
     pub selected: Option<SelectedInspect>,
     pub summary_pills: Vec<SummaryPill>,
-    pub group_hover: Option<GroupHover>,
+    pub hover_card: Option<HoverCard>,
+    pub threat_links: Option<ThreatLinks>,
+    pub gci_alerts: Vec<GciAlert>,
+    pub alert_rings: Vec<AlertRing>,
     pub cursor_readout: Option<CursorReadout>,
     pub bullseye_hud: Option<BullseyeHud>,
     /// Logical pixels per world meter, for the scale bar.
     pub pixels_per_meter: f64,
+    /// Elapsed wall-clock seconds for subtle HUD animations (e.g. alert pulse rings).
+    pub time_s: f32,
 }
 
 pub struct Gui {
@@ -129,6 +163,7 @@ pub struct Gui {
     winit: egui_winit::State,
     settings: settings::Settings,
     track_info: track_info::TrackInfo,
+    alerts: alerts::Alerts,
     /// Dismissible notice (e.g. failed recording load) shown below the menu bar.
     notice: Option<String>,
 }
@@ -151,6 +186,7 @@ impl Gui {
             winit,
             settings: settings::Settings::default(),
             track_info: track_info::TrackInfo::default(),
+            alerts: alerts::Alerts::default(),
             notice: None,
         }
     }
@@ -197,12 +233,14 @@ impl Gui {
         let input = self.winit.take_egui_input(window);
         let settings = &mut self.settings;
         let track_info = &mut self.track_info;
+        let alerts = &mut self.alerts;
         let notice = &mut self.notice;
         let output = self.ctx.run_ui(input, |ui| {
             menu_bar(ui, status, settings, track_info, &mut commands);
             notice_bar(ui, notice);
             playback::show(ui, status, &mut commands);
             hud::show(ui, status);
+            alerts.show(ui, status, &mut commands);
             track_info.show(ui, status, &mut commands);
             settings.show(ui, status, &mut commands);
         });
@@ -317,6 +355,7 @@ fn menu_bar(
             ui.menu_button("Layers", |ui| {
                 let mut layers = status.config.layers;
                 let mut radar = status.config.radar;
+                let mut threats = status.config.threats;
                 let mut changed = false;
                 changed |= ui.checkbox(&mut layers.fixed_wing, "Fixed Wing").changed();
                 changed |= ui.checkbox(&mut layers.rotary_wing, "Rotary Wing").changed();
@@ -393,12 +432,26 @@ fn menu_bar(
                     .changed();
                 ui.separator();
                 changed |= ui
+                    .checkbox(&mut threats.enabled, "Hover Threat Callouts")
+                    .changed();
+                changed |= ui
+                    .checkbox(&mut threats.show_map_links, "Threat Map Links & Badges")
+                    .changed();
+                changed |= ui
+                    .checkbox(&mut threats.show_bullseye, "Threat Bullseye Column")
+                    .changed();
+                changed |= ui
+                    .checkbox(&mut threats.alerts_enabled, "GCI Threat Alerts")
+                    .changed();
+                ui.separator();
+                changed |= ui
                     .checkbox(&mut layers.other, "Other (Chaff / Scenery)")
                     .changed();
                 if changed {
                     let mut next = status.config.clone();
                     next.layers = layers;
                     next.radar = radar;
+                    next.threats = threats;
                     commands.push(Command::SetConfig(Box::new(next)));
                 }
             });

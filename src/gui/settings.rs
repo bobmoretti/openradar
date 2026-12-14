@@ -408,10 +408,14 @@ mod tests {
             has_annotations: false,
             selected: None,
             summary_pills: Vec::new(),
-            group_hover: None,
+            hover_card: None,
+            threat_links: None,
+            gci_alerts: Vec::new(),
+            alert_rings: Vec::new(),
             cursor_readout: None,
             bullseye_hud: None,
             pixels_per_meter: 0.001,
+            time_s: 0.0,
         };
         let ctx = egui::Context::default();
         let mut settings = Settings {

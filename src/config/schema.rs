@@ -25,6 +25,8 @@ pub struct Config {
     #[garde(dive)]
     pub clustering: Clustering,
     #[garde(dive)]
+    pub threats: Threats,
+    #[garde(dive)]
     pub annotations: Annotations,
     #[garde(dive)]
     pub navigation: Navigation,
@@ -296,6 +298,56 @@ impl Default for Clustering {
             max_speed_diff_kt: 60.0,
             split_by_altitude: true,
             max_altitude_diff_ft: 5000.0,
+        }
+    }
+}
+
+/// Mouseover threat callout table and global GCI threat warning alerts.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Validate)]
+#[serde(default)]
+#[schemars(deny_unknown_fields)]
+pub struct Threats {
+    /// Show top hostile fixed-wing threat groups on mouseover of friendly/neutral/unknown units.
+    #[garde(skip)]
+    pub enabled: bool,
+    /// Maximum number of threat groups listed in the hover callout table.
+    #[garde(range(min = 1, max = 8))]
+    pub max_groups: u32,
+    /// Maximum range (nautical miles) to consider hostile groups as threats.
+    #[garde(range(min = 10.0, max = 500.0))]
+    pub max_range_nm: f64,
+    /// World-space radius (nautical miles) used to group hostile fixed-wing contacts into a flight.
+    #[garde(range(min = 0.5, max = 20.0))]
+    pub group_radius_nm: f64,
+    /// Include a Bullseye bearing/range column alongside BRAA in the threat table.
+    #[garde(skip)]
+    pub show_bullseye: bool,
+    /// Draw numbered leader lines on the map linking the hovered unit to its top threat groups.
+    #[garde(skip)]
+    pub show_map_links: bool,
+    /// Show a global GCI warning panel for friendlies under high/critical threat.
+    #[garde(skip)]
+    pub alerts_enabled: bool,
+    /// Minimum Dynamic Threat Index (0 to 100) required to trigger a global GCI alert.
+    #[garde(range(min = 20, max = 95))]
+    pub alert_threshold: u32,
+    /// Maximum number of simultaneous GCI alerts shown in the warning panel.
+    #[garde(range(min = 1, max = 12))]
+    pub max_alerts: u32,
+}
+
+impl Default for Threats {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_groups: 3,
+            max_range_nm: 120.0,
+            group_radius_nm: 3.5,
+            show_bullseye: false,
+            show_map_links: true,
+            alerts_enabled: true,
+            alert_threshold: 65,
+            max_alerts: 5,
         }
     }
 }
