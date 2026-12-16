@@ -234,6 +234,46 @@ pub enum BullseyeLabelMode {
     North,
 }
 
+/// Where flashing/pulsating priority alert beacons are drawn on the scope.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum AlertBeacons {
+    /// No alert beacons on the scope or screen borders (the GCI Threat Alerts panel still updates).
+    Off,
+    /// Only draw flashing directional priority beacons along the screen borders for offscreen threats.
+    #[default]
+    Edge,
+    /// Draw priority beacons both around onscreen threatened friendlies and along the screen borders.
+    All,
+}
+
+impl AlertBeacons {
+    /// Cycles through `Off -> Edge -> All -> Off`.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Off => Self::Edge,
+            Self::Edge => Self::All,
+            Self::All => Self::Off,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Edge => "Screen Borders Only",
+            Self::All => "Everywhere",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Off => "OFF",
+            Self::Edge => "EDGE",
+            Self::All => "ALL",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

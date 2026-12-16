@@ -18,6 +18,7 @@ pub use schema::{
     RadarColors, Text, TextScale, Threats,
 };
 pub use types::{
-    BullseyeLabelMode, BullseyePointer, Color, ColorMode, KeyChord, MouseButton, NorthMode, Vsync,
+    AlertBeacons, BullseyeLabelMode, BullseyePointer, Color, ColorMode, KeyChord, MouseButton,
+    NorthMode, Vsync,
 };
 pub use watch::watch;

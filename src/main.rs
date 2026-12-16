@@ -170,6 +170,17 @@ impl App {
         }
     }
 
+    fn cycle_alert_beacons(&mut self) {
+        let mut next = self.config.clone();
+        next.threats.alert_beacons = next.threats.alert_beacons.next();
+        let label = next.threats.alert_beacons.label();
+        self.apply_config(next);
+        self.unsaved_since.get_or_insert_with(Instant::now);
+        if let Some(state) = &mut self.state {
+            state.mode_toast = Some((format!("Alert Beacons: {label}"), Instant::now()));
+        }
+    }
+
     fn save_config(&mut self) {
         self.unsaved_since = None;
         let Some(path) = &self.config_path else {
@@ -388,6 +399,7 @@ impl App {
                     );
                 }
             }
+            gui::Command::CycleAlertBeacons => self.cycle_alert_beacons(),
             gui::Command::FitTheater => {
                 if let Some(state) = &mut self.state {
                     state.view.fit_theater();
@@ -457,6 +469,8 @@ struct Running {
     left_press: Option<(DVec2, DVec2)>,
     /// True once left-button movement exceeds drag threshold (active BRAA ruler).
     ruler_active: bool,
+    /// Brief HUD toast `(text, shown_at)` for hotkey mode switches.
+    mode_toast: Option<(String, Instant)>,
 }
 
 impl Running {
@@ -548,6 +562,7 @@ impl ApplicationHandler<UserEvent> for App {
             selected: Vec::new(),
             left_press: None,
             ruler_active: false,
+            mode_toast: None,
         });
         state.load_map(&self.assets, config);
     }
@@ -601,8 +616,19 @@ impl ApplicationHandler<UserEvent> for App {
             Some(config::Action::ToggleClustering) => {
                 let mut next = self.config.clone();
                 next.layers.clustering = !next.layers.clustering;
+                let on = next.layers.clustering;
                 self.apply_config(next);
                 self.unsaved_since.get_or_insert_with(Instant::now);
+                if let Some(state) = &mut self.state {
+                    state.mode_toast = Some((
+                        format!("Air Clustering: {}", if on { "On" } else { "Off" }),
+                        Instant::now(),
+                    ));
+                }
+                return;
+            }
+            Some(config::Action::CycleAlertBeacons) => {
+                self.cycle_alert_beacons();
                 return;
             }
             _ => (),
@@ -889,6 +915,24 @@ impl ApplicationHandler<UserEvent> for App {
                     })
                     .collect();
                 let time_s = state.started_at.elapsed().as_secs_f32();
+                const TOAST_HOLD_S: f32 = 1.1;
+                const TOAST_FADE_S: f32 = 0.6;
+                let mode_toast = state.mode_toast.as_ref().and_then(|(text, since)| {
+                    let age = since.elapsed().as_secs_f32();
+                    if age >= TOAST_HOLD_S + TOAST_FADE_S {
+                        None
+                    } else {
+                        let alpha = if age <= TOAST_HOLD_S {
+                            1.0
+                        } else {
+                            1.0 - (age - TOAST_HOLD_S) / TOAST_FADE_S
+                        };
+                        Some((text.clone(), alpha))
+                    }
+                });
+                if mode_toast.is_none() {
+                    state.mode_toast = None;
+                }
                 let selected = match &self.replay {
                     Some(replay) if state.selected.len() == 1 => tactical::snapshot_track(
                         replay.session.world(),
@@ -939,6 +983,7 @@ impl ApplicationHandler<UserEvent> for App {
                     bullseye_hud,
                     pixels_per_meter: camera.scale() / scale_factor,
                     time_s,
+                    mode_toast,
                 };
                 let (gui, commands) = state.gui.frame(&state.window, &status);
                 state.last_picture = picture;

@@ -417,6 +417,7 @@ mod tests {
             bullseye_hud: None,
             pixels_per_meter: 0.001,
             time_s: 0.0,
+            mode_toast: None,
         };
         let ctx = egui::Context::default();
         let mut settings = Settings {

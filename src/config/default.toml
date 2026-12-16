@@ -80,6 +80,8 @@ show_map_links = true
 alerts_enabled = true
 alert_threshold = 65
 max_alerts = 8
+# Where flashing priority alert beacons are drawn: "off", "edge" (screen borders only), or "all".
+alert_beacons = "edge"
 
 [annotations]
 # Color, line widths, border stroke widths, and threat fill opacity for BMS .ini mission annotations.
@@ -167,6 +169,7 @@ toggle_map = ["KeyT"]
 toggle_settings = ["F1"]
 toggle_pause = ["Space"]
 toggle_clustering = ["KeyC"]
+cycle_alert_beacons = ["KeyB"]
 
 [mouse]
 # Buttons that drag the map: "left", "right", "middle", "back", "forward".

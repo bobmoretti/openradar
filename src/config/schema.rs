@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use winit::keyboard::KeyCode;
 
 use super::types::{
-    BullseyeLabelMode, BullseyePointer, Color, ColorMode, KeyChord, MouseButton, NorthMode, Vsync,
+    AlertBeacons, BullseyeLabelMode, BullseyePointer, Color, ColorMode, KeyChord, MouseButton,
+    NorthMode, Vsync,
 };
 
 /// OpenRadar NG settings.
@@ -334,6 +335,9 @@ pub struct Threats {
     /// Maximum number of simultaneous GCI alerts shown in the warning panel.
     #[garde(range(min = 1, max = 20))]
     pub max_alerts: u32,
+    /// Where flashing priority alert beacons are drawn: "off", "edge" (screen borders only), or "all".
+    #[garde(skip)]
+    pub alert_beacons: AlertBeacons,
 }
 
 impl Default for Threats {
@@ -348,6 +352,7 @@ impl Default for Threats {
             alerts_enabled: true,
             alert_threshold: 65,
             max_alerts: 8,
+            alert_beacons: AlertBeacons::Edge,
         }
     }
 }
@@ -646,6 +651,7 @@ pub enum Action {
     ToggleSettings,
     TogglePause,
     ToggleClustering,
+    CycleAlertBeacons,
 }
 
 /// Keyboard bindings. Each action takes a list of keys, any of which triggers it; an empty
@@ -683,6 +689,9 @@ pub struct Keys {
     /// Toggle air contact clustering on or off.
     #[garde(skip)]
     pub toggle_clustering: Vec<KeyChord>,
+    /// Cycle threat alert beacons between off, screen borders only, and everywhere.
+    #[garde(skip)]
+    pub cycle_alert_beacons: Vec<KeyChord>,
 }
 
 impl Keys {
@@ -699,6 +708,7 @@ impl Keys {
             (&self.toggle_settings, Action::ToggleSettings),
             (&self.toggle_pause, Action::TogglePause),
             (&self.toggle_clustering, Action::ToggleClustering),
+            (&self.cycle_alert_beacons, Action::CycleAlertBeacons),
         ]
         .into_iter()
         .flat_map(|(chords, action)| chords.iter().map(move |&chord| (chord, action)))
@@ -728,6 +738,7 @@ impl Default for Keys {
             toggle_settings: keys(&[KeyCode::F1]),
             toggle_pause: keys(&[KeyCode::Space]),
             toggle_clustering: keys(&[KeyCode::KeyC]),
+            cycle_alert_beacons: keys(&[KeyCode::KeyB]),
         }
     }
 }

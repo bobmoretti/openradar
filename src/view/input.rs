@@ -96,7 +96,8 @@ impl Held {
             | Action::ToggleMap
             | Action::ToggleSettings
             | Action::TogglePause
-            | Action::ToggleClustering => None,
+            | Action::ToggleClustering
+            | Action::CycleAlertBeacons => None,
         }
     }
 }

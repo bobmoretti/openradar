@@ -13,7 +13,7 @@ use winit::event::{ElementState, WindowEvent};
 use winit::window::Window;
 
 use crate::cluster::AffiliationCounts;
-use crate::config::{BullseyeLabelMode, BullseyePointer, Color, ColorMode, Config};
+use crate::config::{AlertBeacons, BullseyeLabelMode, BullseyePointer, Color, ColorMode, Config};
 use crate::render::GuiFrame;
 use crate::tactical::TrackSnapshot;
 use crate::threats::{GciAlert, ThreatCallout, ThreatTier};
@@ -35,6 +35,7 @@ pub enum Command {
         pos: [f32; 2],
         ids: Vec<ObjectId>,
     },
+    CycleAlertBeacons,
     FitTheater,
     ToggleMap,
     Quit,
@@ -161,6 +162,8 @@ pub struct Status<'a> {
     pub pixels_per_meter: f64,
     /// Elapsed wall-clock seconds for subtle HUD animations (e.g. alert pulse rings).
     pub time_s: f32,
+    /// Brief fading HUD status pill shown after toggling a mode via hotkey `(text, opacity 0..1)`.
+    pub mode_toast: Option<(String, f32)>,
 }
 
 pub struct Gui {
@@ -448,6 +451,20 @@ fn menu_bar(
                 changed |= ui
                     .checkbox(&mut threats.alerts_enabled, "GCI Threat Alerts")
                     .changed();
+                let beacon_menu_label = match keys.cycle_alert_beacons.first() {
+                    Some(chord) => format!("Alert Beacons ({chord})"),
+                    None => "Alert Beacons".into(),
+                };
+                ui.menu_button(beacon_menu_label, |ui| {
+                    for mode in [AlertBeacons::Off, AlertBeacons::Edge, AlertBeacons::All] {
+                        if ui
+                            .selectable_value(&mut threats.alert_beacons, mode, mode.label())
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                    }
+                });
                 ui.separator();
                 changed |= ui
                     .checkbox(&mut layers.other, "Other (Chaff / Scenery)")

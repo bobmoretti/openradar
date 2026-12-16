@@ -76,6 +76,29 @@ impl Alerts {
                             {
                                 self.collapsed = !self.collapsed;
                             }
+                            let mode = status.config.threats.alert_beacons;
+                            let key_hint = status
+                                .config
+                                .keys
+                                .cycle_alert_beacons
+                                .first()
+                                .map(|c| format!(" ({c})"))
+                                .unwrap_or_default();
+                            if ui
+                                .small_button(
+                                    RichText::new(mode.short_label())
+                                        .monospace()
+                                        .size(10.0),
+                                )
+                                .on_hover_text(format!(
+                                    "Alert Beacons: {} — click or press{} to cycle (Off / Borders / Everywhere)",
+                                    mode.label(),
+                                    key_hint
+                                ))
+                                .clicked()
+                            {
+                                commands.push(Command::CycleAlertBeacons);
+                            }
                         });
                     });
 

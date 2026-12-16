@@ -6,7 +6,7 @@ use egui::{
 };
 
 use super::{AlertBeacon, HoverCard, Status, SummaryPill, ThreatLinks};
-use crate::config::{BullseyePointer, RadarColors};
+use crate::config::{AlertBeacons, BullseyePointer, RadarColors};
 use crate::tactical::NM_TO_METERS;
 use crate::threats::ThreatTier;
 
@@ -32,8 +32,10 @@ pub fn show(ui: &mut Ui, status: &Status) {
         }
     }
 
+    let beacon_mode = status.config.threats.alert_beacons;
+
     // 0b. Flashing/pulsating priority beacons around alerted friendlies onscreen.
-    if status.alert_beacons.iter().any(|b| !b.offscreen) {
+    if beacon_mode == AlertBeacons::All && status.alert_beacons.iter().any(|b| !b.offscreen) {
         let beacon_painter =
             ctx.layer_painter(LayerId::new(Order::Background, egui::Id::new("alert beacons")));
         for beacon in status.alert_beacons.iter().filter(|b| !b.offscreen) {
@@ -54,7 +56,9 @@ pub fn show(ui: &mut Ui, status: &Status) {
 
     // 0d. Offscreen screen-edge flashing/pulsating priority indicators pointing toward
     //     threatened friendlies outside the current viewport.
-    if status.alert_beacons.iter().any(|b| b.offscreen) {
+    if matches!(beacon_mode, AlertBeacons::Edge | AlertBeacons::All)
+        && status.alert_beacons.iter().any(|b| b.offscreen)
+    {
         let mut placed_edges: Vec<Pos2> = Vec::new();
         for beacon in status.alert_beacons.iter().filter(|b| b.offscreen) {
             draw_offscreen_alert_beacon(
@@ -188,6 +192,35 @@ pub fn show(ui: &mut Ui, status: &Status) {
             status.config.threats.show_bullseye,
             hud_scale,
         );
+    }
+
+    // 5. Brief fading mode toast when cycling HUD modes via hotkey (e.g. Alert Beacons).
+    if let Some((text, opacity)) = &status.mode_toast {
+        let alpha = (opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+        if alpha > 4 {
+            let font = FontId::monospace((12.0 * hud_scale).clamp(8.0, 48.0));
+            let fg = Color32::from_rgba_unmultiplied(0xf0, 0xf6, 0xff, alpha);
+            let galley = painter.layout_no_wrap(text.clone(), font, fg);
+            let pad = Vec2::new(10.0, 4.5);
+            let size = galley.size() + pad * 2.0;
+            let min = Pos2::new(screen.center().x - size.x * 0.5, screen.top() + 36.0);
+            let rect = Rect::from_min_size(min, size);
+            painter.rect_filled(
+                rect,
+                CornerRadius::same(5),
+                Color32::from_rgba_unmultiplied(12, 16, 24, (alpha as f32 * 0.88) as u8),
+            );
+            painter.rect_stroke(
+                rect,
+                CornerRadius::same(5),
+                Stroke::new(
+                    1.0,
+                    Color32::from_rgba_unmultiplied(140, 170, 210, (alpha as f32 * 0.65) as u8),
+                ),
+                egui::StrokeKind::Inside,
+            );
+            painter.galley(min + pad, galley, fg);
+        }
     }
 }
 
