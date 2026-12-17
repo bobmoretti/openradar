@@ -103,6 +103,8 @@ pub struct ThreatLinks {
 /// or along the viewport boundary pointing toward an offscreen friendly under threat.
 pub struct AlertBeacon {
     pub screen_logical: [f32; 2],
+    pub world_pos: [f32; 2],
+    pub ids: Vec<ObjectId>,
     pub offscreen: bool,
     pub tier: ThreatTier,
     pub locked: bool,
@@ -247,7 +249,7 @@ impl Gui {
             menu_bar(ui, status, settings, track_info, &mut commands);
             notice_bar(ui, notice);
             playback::show(ui, status, &mut commands);
-            hud::show(ui, status);
+            hud::show(ui, status, &mut commands);
             alerts.show(ui, status, &mut commands);
             track_info.show(ui, status, &mut commands);
             settings.show(ui, status, &mut commands);

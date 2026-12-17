@@ -906,6 +906,8 @@ impl ApplicationHandler<UserEvent> for App {
                                 (p.x / scale_factor) as f32,
                                 (p.y / scale_factor) as f32,
                             ],
+                            world_pos: a.friendly_pos,
+                            ids: a.friendly_ids.clone(),
                             offscreen: a.offscreen,
                             tier: a.threat.tier,
                             locked: a.threat.locked_on_ref,

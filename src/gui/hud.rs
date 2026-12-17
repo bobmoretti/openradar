@@ -5,14 +5,14 @@ use egui::{
     Color32, CornerRadius, FontId, LayerId, Order, Painter, Pos2, Rect, Shape, Stroke, Ui, Vec2,
 };
 
-use super::{AlertBeacon, HoverCard, Status, SummaryPill, ThreatLinks};
+use super::{AlertBeacon, Command, HoverCard, Status, SummaryPill, ThreatLinks};
 use crate::config::{AlertBeacons, BullseyePointer, RadarColors};
 use crate::tactical::NM_TO_METERS;
 use crate::threats::ThreatTier;
 
 const SCALE_STEPS_NM: &[f64] = &[1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0];
 
-pub fn show(ui: &mut Ui, status: &Status) {
+pub fn show(ui: &mut Ui, status: &Status, commands: &mut Vec<Command>) {
     let ctx = ui.ctx();
     let screen = ctx.content_rect();
     let hud_scale = status.config.text.scale.hud as f32;
@@ -55,20 +55,32 @@ pub fn show(ui: &mut Ui, status: &Status) {
     let painter = ctx.layer_painter(LayerId::new(Order::Foreground, egui::Id::new("scope hud")));
 
     // 0d. Offscreen screen-edge flashing/pulsating priority indicators pointing toward
-    //     threatened friendlies outside the current viewport.
+    //     threatened friendlies outside the current viewport (clickable to fly to the flight).
     if matches!(beacon_mode, AlertBeacons::Edge | AlertBeacons::All)
         && status.alert_beacons.iter().any(|b| b.offscreen)
     {
         let mut placed_edges: Vec<Pos2> = Vec::new();
-        for beacon in status.alert_beacons.iter().filter(|b| b.offscreen) {
-            draw_offscreen_alert_beacon(
+        for (idx, beacon) in status
+            .alert_beacons
+            .iter()
+            .filter(|b| b.offscreen)
+            .enumerate()
+        {
+            if draw_offscreen_alert_beacon(
+                ctx,
                 &painter,
                 screen,
                 beacon,
+                idx,
                 hud_scale,
                 status.time_s,
                 &mut placed_edges,
-            );
+            ) {
+                commands.push(Command::FocusAlert {
+                    pos: beacon.world_pos,
+                    ids: beacon.ids.clone(),
+                });
+            }
         }
     }
 
@@ -520,25 +532,29 @@ fn draw_onscreen_alert_beacon(
 }
 
 /// Draws a flashing/pulsating priority beacon along the viewport boundary pointing toward an
-/// offscreen friendly under threat, with a compact callsign + score tag.
+/// offscreen friendly under threat, with a compact callsign + score tag. Returns `true` when
+/// clicked so the caller can fly the camera directly to that flight.
+#[allow(clippy::too_many_arguments)]
 fn draw_offscreen_alert_beacon(
+    ctx: &egui::Context,
     painter: &Painter,
     screen: Rect,
     beacon: &AlertBeacon,
+    idx: usize,
     hud_scale: f32,
     time_s: f32,
     placed_edges: &mut Vec<Pos2>,
-) {
+) -> bool {
     let safe = Rect::from_min_max(
         Pos2::new(screen.left() + 18.0, screen.top() + 38.0),
         Pos2::new(screen.right() - 18.0, screen.bottom() - 42.0),
     );
     let target = Pos2::new(beacon.screen_logical[0], beacon.screen_logical[1]);
     if !safe.is_positive() || safe.contains(target) {
-        return;
+        return false;
     }
     let Some((mut tip, dir)) = intersect_rect_edge(safe, target) else {
-        return;
+        return false;
     };
     let perp = Vec2::new(-dir.y, dir.x);
     let s = hud_scale.clamp(0.75, 1.8);
@@ -570,6 +586,43 @@ fn draw_offscreen_alert_beacon(
     let emblem_r = (9.5 * s).clamp(8.0, 18.0);
     let emblem_center = tip - dir * (14.0 * s + emblem_r * 0.65);
 
+    // Pre-layout the compact callsign + score/lock pill so we can build an exact click hit target.
+    let short_name = truncate_edge_label(&beacon.label, 18);
+    let tag_text = if beacon.locked {
+        format!("{short_name} LCK")
+    } else {
+        format!("{short_name} {}", beacon.score)
+    };
+    let tag_font = FontId::monospace((10.8 * hud_scale).clamp(7.5, 42.0));
+    let tag_fg = blend_toward_white(accent, 0.35 + 0.25 * flash);
+    let galley = painter.layout_no_wrap(tag_text, tag_font, tag_fg);
+    let pad = Vec2::new(5.5, 2.5) * s;
+    let size = galley.size() + pad * 2.0;
+    let desired_center = emblem_center
+        - dir * (emblem_r + 6.0 * s + (size.x * dir.x.abs() + size.y * dir.y.abs()) * 0.5);
+    let clamped_min = Pos2::new(
+        (desired_center.x - size.x * 0.5).clamp(safe.left() + 2.0, safe.right() - size.x - 2.0),
+        (desired_center.y - size.y * 0.5).clamp(safe.top() + 2.0, safe.bottom() - size.y - 2.0),
+    );
+    let bg_rect = Rect::from_min_size(clamped_min, size);
+
+    // Interactive click target covering only the chevron, `!` emblem, and pill.
+    let emblem_rect = Rect::from_center_size(emblem_center, Vec2::splat(emblem_r * 2.0 + 4.0));
+    let tip_rect = Rect::from_center_size(tip, Vec2::splat(16.0 * s));
+    let hit_rect = bg_rect.union(emblem_rect).union(tip_rect).expand(3.0);
+    let beacon_key = beacon.ids.first().map_or(idx as u64, |id| id.0);
+    let area = egui::Area::new(egui::Id::new(("edge_alert_beacon", beacon_key)))
+        .fixed_pos(hit_rect.min)
+        .order(Order::Middle)
+        .interactable(true)
+        .show(ctx, |ui| {
+            let (_, resp) = ui.allocate_exact_size(hit_rect.size(), egui::Sense::click());
+            resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(format!("Click to fly to {}", beacon.label))
+        });
+    let hovered = area.inner.hovered();
+    let clicked = area.inner.clicked();
+
     // 1. Expanding shockwave rings radiating from the edge priority emblem.
     let p0 = (time_s * wave_speed).fract();
     for phase in [p0, (p0 + 0.5).fract()] {
@@ -590,7 +643,11 @@ fn draw_offscreen_alert_beacon(
     }
 
     // 2. Bold flashing directional chevron at the viewport edge pointing toward the threat.
-    let chev_fill = blend_toward_white(accent, flash * 0.40);
+    let chev_fill = if hovered {
+        Color32::WHITE
+    } else {
+        blend_toward_white(accent, flash * 0.40)
+    };
     let halo = Color32::from_rgba_unmultiplied(8, 12, 18, 245);
     let wing_l = tip - dir * (13.5 * s) + perp * (7.5 * s);
     let wing_r = tip - dir * (13.5 * s) - perp * (7.5 * s);
@@ -598,8 +655,12 @@ fn draw_offscreen_alert_beacon(
     draw_chevron(painter, tip, wing_l, notch, wing_r, chev_fill, halo);
 
     // 3. Flashing high-contrast circular priority emblem (`!`).
-    let emblem_fill = blend_toward_white(badge_bg, flash * 0.35);
-    let emblem_border = blend_toward_white(accent, 0.45 + 0.55 * flash);
+    let emblem_fill = blend_toward_white(badge_bg, if hovered { 0.45 } else { flash * 0.35 });
+    let emblem_border = if hovered {
+        Color32::WHITE
+    } else {
+        blend_toward_white(accent, 0.45 + 0.55 * flash)
+    };
     painter.circle_filled(emblem_center, emblem_r + 2.0, halo);
     painter.circle_filled(emblem_center, emblem_r, emblem_fill);
     painter.circle_stroke(emblem_center, emblem_r, Stroke::new(1.5, emblem_border));
@@ -608,39 +669,33 @@ fn draw_offscreen_alert_beacon(
     painter.galley(emblem_center - bang.size() * 0.5, bang, Color32::WHITE);
 
     // 4. Compact callsign + score/lock pill tucked inward behind the edge emblem.
-    let short_name = truncate_edge_label(&beacon.label, 18);
-    let tag_text = if beacon.locked {
-        format!("{short_name} LCK")
+    let pill_bg = if hovered {
+        Color32::from_rgba_unmultiplied(28, 36, 48, 245)
     } else {
-        format!("{short_name} {}", beacon.score)
+        Color32::from_rgba_unmultiplied(12, 16, 22, 232)
     };
-    let tag_font = FontId::monospace((10.8 * hud_scale).clamp(7.5, 42.0));
-    let tag_fg = blend_toward_white(accent, 0.35 + 0.25 * flash);
-    let galley = painter.layout_no_wrap(tag_text, tag_font, tag_fg);
-    let pad = Vec2::new(5.5, 2.5) * s;
-    let size = galley.size() + pad * 2.0;
-    let desired_center =
-        emblem_center - dir * (emblem_r + 6.0 * s + (size.x * dir.x.abs() + size.y * dir.y.abs()) * 0.5);
-    let clamped_min = Pos2::new(
-        (desired_center.x - size.x * 0.5).clamp(safe.left() + 2.0, safe.right() - size.x - 2.0),
-        (desired_center.y - size.y * 0.5).clamp(safe.top() + 2.0, safe.bottom() - size.y - 2.0),
-    );
-    let bg_rect = Rect::from_min_size(clamped_min, size);
-    painter.rect_filled(
-        bg_rect,
-        CornerRadius::same(4),
-        Color32::from_rgba_unmultiplied(12, 16, 22, 232),
-    );
-    painter.rect_stroke(
-        bg_rect,
-        CornerRadius::same(4),
+    let pill_border = if hovered {
+        Stroke::new(1.5, Color32::WHITE)
+    } else {
         Stroke::new(
             1.2,
             Color32::from_rgba_unmultiplied(r, g, b, (155.0 + 95.0 * flash) as u8),
-        ),
+        )
+    };
+    painter.rect_filled(bg_rect, CornerRadius::same(4), pill_bg);
+    painter.rect_stroke(
+        bg_rect,
+        CornerRadius::same(4),
+        pill_border,
         egui::StrokeKind::Inside,
     );
-    painter.galley(clamped_min + pad, galley, tag_fg);
+    painter.galley(
+        clamped_min + pad,
+        galley,
+        if hovered { Color32::WHITE } else { tag_fg },
+    );
+
+    clicked
 }
 
 fn truncate_edge_label(label: &str, max_chars: usize) -> String {
