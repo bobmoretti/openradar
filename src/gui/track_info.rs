@@ -2,7 +2,7 @@
 
 use egui::{Color32, RichText, Ui};
 
-use super::{Command, GroupSnapshot, SelectedInspect, Status, contact_menu::ContactMenu};
+use super::{Command, GroupSnapshot, SelectedInspect, Status, contact_menu::ContactMenu, menu};
 use crate::tactical::{Affiliation, Category, TrackSnapshot};
 
 #[derive(Default)]
@@ -132,6 +132,7 @@ fn contents(
             contact_menu.open_color_editor(track.id, title.clone(), track.color, &track.overrides);
         }
         ui.menu_button("Declare", |ui| {
+            menu::apply_menu_style(ui);
             for (aff, label) in [
                 (Affiliation::Friendly, "Friendly"),
                 (Affiliation::Hostile, "Hostile"),
@@ -139,7 +140,7 @@ fn contents(
                 (Affiliation::Unknown, "Unknown"),
             ] {
                 let selected = track.overrides.affiliation == Some(aff);
-                if ui.selectable_label(selected, label).clicked() {
+                if menu::radio_row(ui, selected, label).clicked() {
                     commands.push(Command::SetContactAffiliation {
                         id: track.id,
                         affiliation: Some(aff),
@@ -148,11 +149,7 @@ fn contents(
                 }
             }
             ui.separator();
-            if ui
-                .add_enabled(
-                    track.overrides.affiliation.is_some(),
-                    egui::Button::new("Auto (Reset)"),
-                )
+            if menu::item_indented(ui, track.overrides.affiliation.is_some(), "Auto (Reset)")
                 .clicked()
             {
                 commands.push(Command::SetContactAffiliation {

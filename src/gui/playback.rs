@@ -96,10 +96,13 @@ pub fn show(
                     .width(56.0)
                     .selected_text(format_speed(replay.status.speed))
                     .show_ui(ui, |ui| {
+                        super::menu::apply_menu_style(ui);
                         for &speed in SPEED_STEPS {
                             let selected = (replay.status.speed - speed).abs() < 1e-6;
-                            if ui.selectable_label(selected, format_speed(speed)).clicked() {
+                            if super::menu::radio_row(ui, selected, &format_speed(speed)).clicked()
+                            {
                                 commands.push(Command::SetPlaybackSpeed(speed));
+                                ui.close();
                             }
                         }
                     });

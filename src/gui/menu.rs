@@ -1,0 +1,283 @@
+//! Traditional desktop-style full-row menu styling and item widgets used across the top menu
+//! bar, submenus, right-click contact context menu, and Track Information popups.
+
+use egui::{
+    Color32, CornerRadius, FontId, Pos2, Response, Sense, Stroke, Ui, Vec2, WidgetText,
+};
+
+const MENU_HOVER_BG: Color32 = Color32::from_rgba_unmultiplied_const(62, 104, 158, 145);
+const MENU_ACTIVE_BG: Color32 = Color32::from_rgba_unmultiplied_const(78, 130, 196, 185);
+const MENU_OPEN_BG: Color32 = Color32::from_rgba_unmultiplied_const(54, 88, 134, 125);
+const MENU_TEXT: Color32 = Color32::from_rgb(0xe8, 0xee, 0xf6);
+const MENU_TEXT_HOVER: Color32 = Color32::WHITE;
+const MENU_TEXT_DISABLED: Color32 = Color32::from_rgb(0x6e, 0x7a, 0x8a);
+const MENU_SHORTCUT: Color32 = Color32::from_rgb(0x8c, 0x9c, 0xb0);
+const MENU_CHECK_ACCENT: Color32 = Color32::from_rgb(0x70, 0xb8, 0xff);
+
+const PAD_X: f32 = 10.0;
+const PAD_Y: f32 = 4.0;
+const GUTTER_W: f32 = 16.0;
+const SHORTCUT_GAP: f32 = 24.0;
+
+#[derive(Clone, Copy)]
+enum Leading {
+    None,
+    /// Blank gutter matching `Check` / `Radio` width so submenu rows align with checkable rows.
+    Indent,
+    Check(bool),
+    Radio(bool),
+}
+
+/// Applies flat, borderless traditional-menu visuals to `ui` (both for the top `MenuBar` and
+/// inside dropdown / context menus) so no menu item renders a rounded pill around its text.
+pub fn apply_menu_style(ui: &mut Ui) {
+    let style = ui.style_mut();
+    style.spacing.item_spacing = Vec2::new(4.0, 1.0);
+    style.spacing.button_padding = Vec2::new(PAD_X, PAD_Y);
+
+    let v = &mut style.visuals;
+    v.button_frame = false;
+    v.menu_corner_radius = CornerRadius::same(5);
+
+    v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+    v.widgets.inactive.bg_fill = Color32::TRANSPARENT;
+    v.widgets.inactive.bg_stroke = Stroke::NONE;
+    v.widgets.inactive.corner_radius = CornerRadius::same(3);
+    v.widgets.inactive.expansion = 0.0;
+
+    v.widgets.hovered.weak_bg_fill = MENU_HOVER_BG;
+    v.widgets.hovered.bg_fill = MENU_HOVER_BG;
+    v.widgets.hovered.bg_stroke = Stroke::NONE;
+    v.widgets.hovered.corner_radius = CornerRadius::same(3);
+    v.widgets.hovered.expansion = 0.0;
+
+    v.widgets.active.weak_bg_fill = MENU_ACTIVE_BG;
+    v.widgets.active.bg_fill = MENU_ACTIVE_BG;
+    v.widgets.active.bg_stroke = Stroke::NONE;
+    v.widgets.active.corner_radius = CornerRadius::same(3);
+    v.widgets.active.expansion = 0.0;
+
+    v.widgets.open.weak_bg_fill = MENU_OPEN_BG;
+    v.widgets.open.bg_fill = MENU_OPEN_BG;
+    v.widgets.open.bg_stroke = Stroke::NONE;
+    v.widgets.open.corner_radius = CornerRadius::same(3);
+    v.widgets.open.expansion = 0.0;
+}
+
+/// Renders a top-level menu or nested submenu with traditional full-row styling.
+pub fn submenu(ui: &mut Ui, label: impl Into<WidgetText>, add_contents: impl FnOnce(&mut Ui)) {
+    ui.menu_button(label, |ui| {
+        apply_menu_style(ui);
+        add_contents(ui);
+    });
+}
+
+/// Renders a nested submenu whose label aligns with checkable rows in the same menu.
+pub fn submenu_indented(ui: &mut Ui, label: &str, add_contents: impl FnOnce(&mut Ui)) {
+    let prev = ui.style().spacing.button_padding;
+    ui.style_mut().spacing.button_padding = Vec2::new(PAD_X + GUTTER_W, PAD_Y);
+    ui.menu_button(label, |ui| {
+        apply_menu_style(ui);
+        add_contents(ui);
+    });
+    ui.style_mut().spacing.button_padding = prev;
+}
+
+/// Standard full-row clickable menu item.
+pub fn item(ui: &mut Ui, label: &str) -> Response {
+    row(ui, label, "", Leading::None, true, None)
+}
+
+/// Full-row menu item that can be disabled.
+pub fn item_enabled(ui: &mut Ui, enabled: bool, label: &str) -> Response {
+    row(ui, label, "", Leading::None, enabled, None)
+}
+
+/// Full-row menu item with a right-aligned shortcut, indented to align with checkable items.
+pub fn item_shortcut_indented(ui: &mut Ui, label: &str, shortcut: &str) -> Response {
+    row(ui, label, shortcut, Leading::Indent, true, None)
+}
+
+/// Full-row menu item indented to align with checkable items in the same menu.
+pub fn item_indented(ui: &mut Ui, enabled: bool, label: &str) -> Response {
+    row(ui, label, "", Leading::Indent, enabled, None)
+}
+
+/// Full-row menu item with custom foreground color (e.g. affiliation-colored contact name).
+pub fn item_colored(ui: &mut Ui, label: &str, color: Color32) -> Response {
+    row(ui, label, "", Leading::None, true, Some(color))
+}
+
+/// Full-row toggleable menu item with a checkmark gutter and optional right-aligned shortcut
+/// (does not auto-close the menu, matching traditional multi-toggle layer menus).
+pub fn checkbox(ui: &mut Ui, checked: &mut bool, label: &str) -> Response {
+    checkbox_shortcut(ui, checked, label, "")
+}
+
+/// Full-row toggleable menu item with a checkmark gutter and right-aligned shortcut text.
+pub fn checkbox_shortcut(
+    ui: &mut Ui,
+    checked: &mut bool,
+    label: &str,
+    shortcut: &str,
+) -> Response {
+    let mut resp = row(ui, label, shortcut, Leading::Check(*checked), true, None);
+    if resp.clicked() {
+        *checked = !*checked;
+        resp.mark_changed();
+    }
+    resp
+}
+
+/// Full-row menu item showing a checkmark when `active` (e.g. toggling a floating window in View).
+pub fn toggle_item(ui: &mut Ui, active: bool, label: &str, shortcut: &str) -> Response {
+    row(ui, label, shortcut, Leading::Check(active), true, None)
+}
+
+/// Full-row radio menu item updating `*current = value` when clicked.
+pub fn radio<T: PartialEq>(ui: &mut Ui, current: &mut T, value: T, label: &str) -> Response {
+    let selected = *current == value;
+    let mut resp = row(ui, label, "", Leading::Radio(selected), true, None);
+    if resp.clicked() && !selected {
+        *current = value;
+        resp.mark_changed();
+    }
+    resp
+}
+
+/// Full-row radio menu item whose click action is handled by the caller.
+pub fn radio_row(ui: &mut Ui, selected: bool, label: &str) -> Response {
+    row(ui, label, "", Leading::Radio(selected), true, None)
+}
+
+fn row(
+    ui: &mut Ui,
+    label: &str,
+    shortcut: &str,
+    leading: Leading,
+    enabled: bool,
+    custom_fg: Option<Color32>,
+) -> Response {
+    let font = FontId::proportional(13.0);
+    let shortcut_font = FontId::monospace(11.5);
+
+    let has_gutter = !matches!(leading, Leading::None);
+    let gutter = if has_gutter { GUTTER_W } else { 0.0 };
+
+    let painter = ui.painter();
+    let label_measure = painter.layout_no_wrap(label.to_owned(), font.clone(), MENU_TEXT);
+    let shortcut_measure = (!shortcut.is_empty())
+        .then(|| painter.layout_no_wrap(shortcut.to_owned(), shortcut_font.clone(), MENU_SHORTCUT));
+
+    let min_w = PAD_X
+        + gutter
+        + label_measure.size().x
+        + shortcut_measure
+            .as_ref()
+            .map_or(0.0, |sg| SHORTCUT_GAP + sg.size().x)
+        + PAD_X;
+    let row_h = label_measure.size().y.max(16.0) + PAD_Y * 2.0;
+
+    let row_w = if ui.is_sizing_pass() {
+        min_w
+    } else {
+        ui.available_width().max(min_w)
+    };
+
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(row_w, row_h), sense);
+
+    if ui.is_rect_visible(rect) {
+        let hovered = enabled && response.hovered();
+        let active = enabled && response.is_pointer_button_down_on();
+        let bg = if active {
+            MENU_ACTIVE_BG
+        } else if hovered {
+            MENU_HOVER_BG
+        } else {
+            Color32::TRANSPARENT
+        };
+        if bg != Color32::TRANSPARENT {
+            ui.painter().rect_filled(rect, CornerRadius::same(3), bg);
+        }
+
+        let fg = if !enabled {
+            MENU_TEXT_DISABLED
+        } else if let Some(c) = custom_fg {
+            c
+        } else if hovered {
+            MENU_TEXT_HOVER
+        } else {
+            MENU_TEXT
+        };
+
+        let cy = rect.center().y;
+        let x_left = rect.left() + PAD_X;
+
+        // Leading checkmark or radio bullet inside the fixed gutter.
+        match leading {
+            Leading::Check(true) => {
+                let c = if enabled {
+                    MENU_CHECK_ACCENT
+                } else {
+                    MENU_TEXT_DISABLED
+                };
+                draw_checkmark(ui.painter(), Pos2::new(x_left + 5.5, cy), c);
+            }
+            Leading::Radio(true) => {
+                let c = if enabled {
+                    MENU_CHECK_ACCENT
+                } else {
+                    MENU_TEXT_DISABLED
+                };
+                ui.painter().circle_filled(Pos2::new(x_left + 5.5, cy), 3.2, c);
+            }
+            Leading::None | Leading::Indent | Leading::Check(false) | Leading::Radio(false) => {}
+        }
+
+        // Primary label.
+        let label_galley = ui
+            .painter()
+            .layout_no_wrap(label.to_owned(), font, fg);
+        ui.painter().galley(
+            Pos2::new(x_left + gutter, cy - label_galley.size().y * 0.5),
+            label_galley,
+            fg,
+        );
+
+        // Optional right-aligned shortcut.
+        if shortcut_measure.is_some() {
+            let sc_color = if !enabled {
+                MENU_TEXT_DISABLED
+            } else if hovered {
+                Color32::from_rgb(0xd4, 0xe2, 0xf4)
+            } else {
+                MENU_SHORTCUT
+            };
+            let sc_galley = ui
+                .painter()
+                .layout_no_wrap(shortcut.to_owned(), shortcut_font, sc_color);
+            let sx = rect.right() - PAD_X - sc_galley.size().x;
+            ui.painter().galley(
+                Pos2::new(sx, cy - sc_galley.size().y * 0.5),
+                sc_galley,
+                sc_color,
+            );
+        }
+    }
+
+    response
+}
+
+fn draw_checkmark(painter: &egui::Painter, center: Pos2, color: Color32) {
+    let p0 = center + Vec2::new(-4.0, 0.2);
+    let p1 = center + Vec2::new(-1.2, 3.2);
+    let p2 = center + Vec2::new(4.2, -3.2);
+    let stroke = Stroke::new(1.7, color);
+    painter.line_segment([p0, p1], stroke);
+    painter.line_segment([p1, p2], stroke);
+}

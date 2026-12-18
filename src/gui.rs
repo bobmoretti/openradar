@@ -3,6 +3,7 @@
 mod alerts;
 mod contact_menu;
 mod hud;
+mod menu;
 mod playback;
 mod server;
 mod settings;
@@ -327,200 +328,181 @@ fn menu_bar(
         chords.first().map(ToString::to_string).unwrap_or_default()
     };
     egui::Panel::top("menu bar").show(ui, |ui| {
+        menu::apply_menu_style(ui);
         egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button("File", |ui| {
-                if ui.button("Connect to Telemetry Server...").clicked() {
+            menu::submenu(ui, "File", |ui| {
+                if menu::item(ui, "Connect to Telemetry Server...").clicked() {
                     server.open = true;
                     ui.close();
                 }
-                if ui
-                    .add_enabled(status.live.is_some(), egui::Button::new("Disconnect Server"))
-                    .clicked()
-                {
+                if menu::item_enabled(ui, status.live.is_some(), "Disconnect Server").clicked() {
                     commands.push(Command::DisconnectLive);
                     ui.close();
                 }
                 ui.separator();
-                if ui
-                    .add_enabled(status.can_open_file, egui::Button::new("Open Recording..."))
-                    .clicked()
-                {
+                if menu::item_enabled(ui, status.can_open_file, "Open Recording...").clicked() {
                     commands.push(Command::OpenRecordingDialog);
                     ui.close();
                 }
                 let has_replay = status.replay.is_some();
-                if ui
-                    .add_enabled(has_replay, egui::Button::new("Restart Recording"))
-                    .clicked()
-                {
+                if menu::item_enabled(ui, has_replay, "Restart Recording").clicked() {
                     commands.push(Command::RestartReplay);
                     ui.close();
                 }
-                if ui
-                    .add_enabled(has_replay, egui::Button::new("Close Recording"))
-                    .clicked()
-                {
+                if menu::item_enabled(ui, has_replay, "Close Recording").clicked() {
                     commands.push(Command::CloseReplay);
                     ui.close();
                 }
                 ui.separator();
-                if ui
-                    .add_enabled(status.can_open_file, egui::Button::new("Load Mission INI..."))
-                    .clicked()
-                {
+                if menu::item_enabled(ui, status.can_open_file, "Load Mission INI...").clicked() {
                     commands.push(Command::OpenIniDialog);
                     ui.close();
                 }
-                if ui
-                    .add_enabled(
-                        status.has_annotations,
-                        egui::Button::new("Clear Mission INI"),
-                    )
-                    .clicked()
-                {
+                if menu::item_enabled(ui, status.has_annotations, "Clear Mission INI").clicked() {
                     commands.push(Command::ClearIni);
                     ui.close();
                 }
                 ui.separator();
-                if ui.button("Quit").clicked() {
+                if menu::item(ui, "Quit").clicked() {
                     commands.push(Command::Quit);
+                    ui.close();
                 }
             });
-            ui.menu_button("View", |ui| {
-                let fit =
-                    egui::Button::new("Fit theater").shortcut_text(shortcut(&keys.fit_theater));
-                if ui.add(fit).clicked() {
+            menu::submenu(ui, "View", |ui| {
+                if menu::item_shortcut_indented(ui, "Fit theater", &shortcut(&keys.fit_theater))
+                    .clicked()
+                {
                     commands.push(Command::FitTheater);
+                    ui.close();
                 }
-                let map = egui::Button::new("Toggle map").shortcut_text(shortcut(&keys.toggle_map));
-                if ui.add(map).clicked() {
+                if menu::item_shortcut_indented(ui, "Toggle map", &shortcut(&keys.toggle_map))
+                    .clicked()
+                {
                     commands.push(Command::ToggleMap);
+                    ui.close();
                 }
                 ui.separator();
-                let server_btn = egui::Button::new("Telemetry Server").selected(server.open);
-                if ui.add(server_btn).clicked() {
+                if menu::toggle_item(ui, server.open, "Telemetry Server", "").clicked() {
                     server.open = !server.open;
+                    ui.close();
                 }
-                let track_btn = egui::Button::new("Track Information").selected(track_info.open);
-                if ui.add(track_btn).clicked() {
+                if menu::toggle_item(ui, track_info.open, "Track Information", "").clicked() {
                     track_info.open = !track_info.open;
+                    ui.close();
                 }
-                let label = egui::Button::new("Settings")
-                    .selected(settings.open)
-                    .shortcut_text(shortcut(&keys.toggle_settings));
-                if ui.add(label).clicked() {
+                if menu::toggle_item(
+                    ui,
+                    settings.open,
+                    "Settings",
+                    &shortcut(&keys.toggle_settings),
+                )
+                .clicked()
+                {
                     settings.open = !settings.open;
+                    ui.close();
                 }
             });
-            ui.menu_button("Layers", |ui| {
+            menu::submenu(ui, "Layers", |ui| {
                 let mut layers = status.config.layers;
                 let mut radar = status.config.radar;
                 let mut threats = status.config.threats;
                 let mut changed = false;
-                changed |= ui.checkbox(&mut layers.fixed_wing, "Fixed Wing").changed();
-                changed |= ui.checkbox(&mut layers.rotary_wing, "Rotary Wing").changed();
-                changed |= ui.checkbox(&mut layers.missiles, "Missiles").changed();
-                changed |= ui.checkbox(&mut layers.ground, "Ground").changed();
-                changed |= ui.checkbox(&mut layers.sea, "Sea").changed();
-                ui.menu_button("Color Mode", |ui| {
+                changed |= menu::checkbox(ui, &mut layers.fixed_wing, "Fixed Wing").changed();
+                changed |= menu::checkbox(ui, &mut layers.rotary_wing, "Rotary Wing").changed();
+                changed |= menu::checkbox(ui, &mut layers.missiles, "Missiles").changed();
+                changed |= menu::checkbox(ui, &mut layers.ground, "Ground").changed();
+                changed |= menu::checkbox(ui, &mut layers.sea, "Sea").changed();
+                menu::submenu_indented(ui, "Color Mode", |ui| {
                     for (mode, label) in [
                         (ColorMode::Affiliation, "Affiliation (MIL-STD-2525)"),
                         (ColorMode::Tacview, "Tacview Team Colors"),
                     ] {
-                        if ui
-                            .selectable_value(&mut radar.color_mode, mode, label)
-                            .changed()
-                        {
+                        if menu::radio(ui, &mut radar.color_mode, mode, label).changed() {
                             changed = true;
                         }
                     }
                 });
                 ui.separator();
-                changed |= ui.checkbox(&mut layers.bullseye, "Bullseye").changed();
-                changed |= ui
-                    .checkbox(&mut layers.bullseye_spokes, "Bullseye Spokes")
-                    .changed();
-                changed |= ui
-                    .checkbox(&mut radar.bullseye_dynamic_grid, "Dynamic Bullseye Grid")
-                    .changed();
-                ui.menu_button("Bullseye Pointer", |ui| {
+                changed |= menu::checkbox(ui, &mut layers.bullseye, "Bullseye").changed();
+                changed |=
+                    menu::checkbox(ui, &mut layers.bullseye_spokes, "Bullseye Spokes").changed();
+                changed |= menu::checkbox(
+                    ui,
+                    &mut radar.bullseye_dynamic_grid,
+                    "Dynamic Bullseye Grid",
+                )
+                .changed();
+                menu::submenu_indented(ui, "Bullseye Pointer", |ui| {
                     for (mode, label) in [
                         (BullseyePointer::Both, "Cursor + Offscreen Edge"),
                         (BullseyePointer::Cursor, "Cursor Only"),
                         (BullseyePointer::Edge, "Offscreen Edge Only"),
                         (BullseyePointer::Off, "Off"),
                     ] {
-                        if ui
-                            .selectable_value(&mut radar.bullseye_pointer, mode, label)
-                            .changed()
-                        {
+                        if menu::radio(ui, &mut radar.bullseye_pointer, mode, label).changed() {
                             changed = true;
                         }
                     }
                 });
-                ui.menu_button("Bullseye Labels", |ui| {
+                menu::submenu_indented(ui, "Bullseye Labels", |ui| {
                     for (mode, label) in [
                         (BullseyeLabelMode::Sticky, "Sticky Radial"),
                         (BullseyeLabelMode::Dynamic, "Dynamic Best Fit"),
                         (BullseyeLabelMode::North, "Magnetic North Only"),
                     ] {
-                        if ui
-                            .selectable_value(&mut radar.bullseye_labels, mode, label)
-                            .changed()
-                        {
+                        if menu::radio(ui, &mut radar.bullseye_labels, mode, label).changed() {
                             changed = true;
                         }
                     }
                 });
                 ui.separator();
-                changed |= ui
-                    .checkbox(&mut layers.velocity_vectors, "Velocity Vectors")
-                    .changed();
-                changed |= ui.checkbox(&mut layers.lock_lines, "Lock Lines").changed();
-                changed |= ui
-                    .checkbox(&mut layers.surface_labels, "Ground / Sea Labels")
-                    .changed();
-                changed |= ui
-                    .checkbox(&mut layers.annotations, "Mission INI Annotations")
-                    .changed();
-                let cluster_label = match keys.toggle_clustering.first() {
-                    Some(chord) => format!("Cluster Air Contacts ({chord})"),
-                    None => "Cluster Air Contacts".into(),
-                };
-                changed |= ui
-                    .checkbox(&mut layers.clustering, cluster_label)
-                    .changed();
+                changed |=
+                    menu::checkbox(ui, &mut layers.velocity_vectors, "Velocity Vectors").changed();
+                changed |= menu::checkbox(ui, &mut layers.lock_lines, "Lock Lines").changed();
+                changed |=
+                    menu::checkbox(ui, &mut layers.surface_labels, "Ground / Sea Labels").changed();
+                changed |=
+                    menu::checkbox(ui, &mut layers.annotations, "Mission INI Annotations")
+                        .changed();
+                changed |= menu::checkbox_shortcut(
+                    ui,
+                    &mut layers.clustering,
+                    "Cluster Air Contacts",
+                    &shortcut(&keys.toggle_clustering),
+                )
+                .changed();
                 ui.separator();
-                changed |= ui
-                    .checkbox(&mut threats.enabled, "Hover Threat Callouts")
-                    .changed();
-                changed |= ui
-                    .checkbox(&mut threats.show_map_links, "Threat Map Links & Badges")
-                    .changed();
-                changed |= ui
-                    .checkbox(&mut threats.show_bullseye, "Threat Bullseye Column")
-                    .changed();
-                changed |= ui
-                    .checkbox(&mut threats.alerts_enabled, "GCI Threat Alerts")
-                    .changed();
+                changed |=
+                    menu::checkbox(ui, &mut threats.enabled, "Hover Threat Callouts").changed();
+                changed |= menu::checkbox(
+                    ui,
+                    &mut threats.show_map_links,
+                    "Threat Map Links & Badges",
+                )
+                .changed();
+                changed |= menu::checkbox(
+                    ui,
+                    &mut threats.show_bullseye,
+                    "Threat Bullseye Column",
+                )
+                .changed();
+                changed |=
+                    menu::checkbox(ui, &mut threats.alerts_enabled, "GCI Threat Alerts").changed();
                 let beacon_menu_label = match keys.cycle_alert_beacons.first() {
                     Some(chord) => format!("Alert Beacons ({chord})"),
                     None => "Alert Beacons".into(),
                 };
-                ui.menu_button(beacon_menu_label, |ui| {
+                menu::submenu_indented(ui, &beacon_menu_label, |ui| {
                     for mode in [AlertBeacons::Off, AlertBeacons::Edge, AlertBeacons::All] {
-                        if ui
-                            .selectable_value(&mut threats.alert_beacons, mode, mode.label())
-                            .changed()
+                        if menu::radio(ui, &mut threats.alert_beacons, mode, mode.label()).changed()
                         {
                             changed = true;
                         }
                     }
                 });
                 ui.separator();
-                changed |= ui
-                    .checkbox(&mut layers.other, "Other (Chaff / Scenery)")
-                    .changed();
+                changed |=
+                    menu::checkbox(ui, &mut layers.other, "Other (Chaff / Scenery)").changed();
                 if changed {
                     let mut next = status.config.clone();
                     next.layers = layers;

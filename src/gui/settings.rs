@@ -191,9 +191,13 @@ fn map_picker(ui: &mut Ui, id: egui::Id, maps: &[MapEntry], value: &mut Value) -
         .height(400.0)
         .selected_text(current.map_or(path.as_str(), |map| map.name.as_str()))
         .show_ui(ui, |ui| {
+            super::menu::apply_menu_style(ui);
             for map in maps {
-                ui.selectable_value(path, map.path.clone(), &map.name)
+                let resp = super::menu::radio(ui, path, map.path.clone(), &map.name)
                     .on_hover_text(format!("{}\n{} km", map.path, map.size_km));
+                if resp.clicked() {
+                    ui.close();
+                }
             }
         });
     true
@@ -283,8 +287,11 @@ fn leaf(ui: &mut Ui, schema: &Value, value: &mut Value, id: egui::Id) {
                 egui::ComboBox::from_id_salt(id)
                     .selected_text(text.as_str())
                     .show_ui(ui, |ui| {
+                        super::menu::apply_menu_style(ui);
                         for option in options {
-                            ui.selectable_value(text, option.to_owned(), option);
+                            if super::menu::radio(ui, text, option.to_owned(), option).clicked() {
+                                ui.close();
+                            }
                         }
                     });
             } else if let Some(mut rgb) = is_color.then(|| parse_color(text)).flatten() {
