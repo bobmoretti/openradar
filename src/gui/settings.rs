@@ -405,6 +405,7 @@ mod tests {
             can_open_file: true,
             world_time: None,
             replay: None,
+            live: None,
             has_annotations: false,
             selected: None,
             summary_pills: Vec::new(),

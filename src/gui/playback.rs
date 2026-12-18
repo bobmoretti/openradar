@@ -1,17 +1,61 @@
 //! Bottom status bar: mission clock, entity count, and replay playback controls.
 
 use egui::{Color32, RichText, Ui};
-use orng_world::Playback;
+use orng_world::{LiveState, Playback};
 
-use super::{Command, Status};
+use super::{Command, Status, server::ServerWindow};
 
 const SPEED_STEPS: &[f64] = &[0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0];
 
-pub fn show(ui: &mut Ui, status: &Status, commands: &mut Vec<Command>) {
+pub fn show(
+    ui: &mut Ui,
+    status: &Status,
+    server: &mut ServerWindow,
+    commands: &mut Vec<Command>,
+) {
     egui::Panel::bottom("status bar").show(ui, |ui| {
         ui.horizontal(|ui| {
-            // Left: active session badge and recording name (or prompt to open one).
-            if let Some(replay) = &status.replay {
+            // Left: active session badge (live telemetry or replay) and controls.
+            if let Some(live) = status.live {
+                let (badge, color, info) = match &live.state {
+                    LiveState::Connecting { detail, .. } => (
+                        "CONNECTING",
+                        Color32::from_rgb(0xf4, 0xd2, 0x48),
+                        detail.clone(),
+                    ),
+                    LiveState::Connected {
+                        host_name,
+                        connected_at,
+                    } => {
+                        let uptime = format_elapsed(connected_at.elapsed().as_secs_f64());
+                        (
+                            "LIVE",
+                            Color32::from_rgb(0x4a, 0xe0, 0x7a),
+                            format!("{} · {host_name} · {uptime}", live.endpoint),
+                        )
+                    }
+                    LiveState::Disconnected(reason) => (
+                        "DISCONNECTED",
+                        Color32::from_rgb(0xa0, 0xa8, 0xb8),
+                        format!("{} · {reason}", live.endpoint),
+                    ),
+                    LiveState::Failed(err) => (
+                        "FAILED",
+                        Color32::from_rgb(0xf0, 0x62, 0x62),
+                        format!("{} · {err}", live.endpoint),
+                    ),
+                };
+                ui.label(RichText::new(badge).strong().color(color));
+                ui.separator();
+                ui.label(info);
+                ui.separator();
+                if ui.button("Server...").clicked() {
+                    server.open = true;
+                }
+                if ui.button("Disconnect").clicked() {
+                    commands.push(Command::DisconnectLive);
+                }
+            } else if let Some(replay) = &status.replay {
                 let (badge, color) = playback_badge(&replay.status.playback);
                 ui.label(RichText::new(badge).strong().color(color));
                 ui.separator();
@@ -83,6 +127,9 @@ pub fn show(ui: &mut Ui, status: &Status, commands: &mut Vec<Command>) {
                 }
             } else {
                 ui.weak("No session active");
+                if ui.button("Connect Live...").clicked() {
+                    server.open = true;
+                }
                 if ui
                     .add_enabled(status.can_open_file, egui::Button::new("Open Recording..."))
                     .clicked()

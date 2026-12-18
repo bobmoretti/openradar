@@ -4,6 +4,19 @@
 # the app's settings window are written back here.
 # Every setting is optional; delete a line to go back to its built-in default.
 
+[server]
+# Tacview Real-Time Telemetry (TRTT) server for live GCI operations.
+address = "localhost"
+port = 42674
+# Optional password for protected telemetry servers (leave blank if none).
+password = ""
+# Client username sent during the Tacview handshake.
+client_name = "orng"
+# Connection retry attempts after an initial failure (0 = unlimited retries).
+retries = 3
+# Automatically connect on startup (skipped when --replay is used).
+autoconnect = false
+
 [map]
 # Asset path of the map to show.
 current = "maps/Korea_Blue_AWACS_Map_8k.png"

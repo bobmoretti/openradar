@@ -15,7 +15,7 @@ pub use load::{locate, open};
 pub use save::save;
 pub use schema::{
     Action, Annotations, Camera, Clustering, Config, FlyTo, Keys, Layers, MapInfo, Mouse, Radar,
-    RadarColors, Text, TextScale, Threats,
+    RadarColors, Server, Text, TextScale, Threats,
 };
 pub use types::{
     AlertBeacons, BullseyeLabelMode, BullseyePointer, Color, ColorMode, KeyChord, MouseButton,

@@ -23,7 +23,7 @@ use std::{
 
 use clap::Parser;
 use glam::DVec2;
-use orng_world::{ObjectId, Playback, Session};
+use orng_world::{LiveConfig, LiveSession, ObjectId, Playback, Session};
 use winit::{
     application::ApplicationHandler,
     dpi::{PhysicalPosition, PhysicalSize},
@@ -61,8 +61,13 @@ fn label_style(config: &config::Text, scale_factor: f64) -> render::LabelStyle {
 struct Cli {
     /// Play an ACMI recording: a file, or part of a recording's path in assets.toml. Without a
     /// value, plays the only recording in assets.toml.
-    #[arg(long, value_name = "RECORDING", num_args = 0..=1, default_missing_value = "")]
+    #[arg(long, value_name = "RECORDING", num_args = 0..=1, default_missing_value = "", conflicts_with = "connect")]
     replay: Option<String>,
+
+    /// Connect to a live Tacview Real-Time Telemetry server (`host` or `host:port`). Without a
+    /// value, connects using `[server]` from config.
+    #[arg(long, value_name = "HOST[:PORT]", num_args = 0..=1, default_missing_value = "", conflicts_with = "replay")]
+    connect: Option<String>,
 
     /// Show the terminal inspector for the replay. The log goes to a file meanwhile.
     #[arg(long, requires = "replay")]
@@ -112,7 +117,7 @@ struct App {
     window_state: Option<state::WindowState>,
     proxy: EventLoopProxy<UserEvent>,
     file_dialog_open: Arc<AtomicBool>,
-    replay: Option<Replay>,
+    session: Option<ActiveSession>,
     annotations: Option<bms_ini::MissionAnnotations>,
     /// Preserved across closing/reopening a recording when launched with `--inspector`.
     detached_inspector: Option<orng_inspector::Host>,
@@ -237,6 +242,54 @@ impl App {
             .expect("Failed to spawn file dialog thread");
     }
 
+    fn clear_scope_selection(&mut self) {
+        if let Some(state) = &mut self.state {
+            state.hovered = None;
+            state.selected.clear();
+            state.clusters.reset();
+        }
+    }
+
+    fn take_replay_inspector(&mut self) -> Option<orng_inspector::Host> {
+        match self.session.take() {
+            Some(ActiveSession::Replay(r)) => r.inspector,
+            Some(ActiveSession::Live(mut l)) => {
+                l.disconnect();
+                None
+            }
+            None => None,
+        }
+    }
+
+    fn connect_live(&mut self, server: &config::Server) {
+        if let Some(inspector) = self.take_replay_inspector() {
+            self.detached_inspector = Some(inspector);
+        }
+        let live_cfg = live_config_from_server(server);
+        match LiveSession::connect(live_cfg) {
+            Ok(live) => {
+                log::info!("Starting live telemetry session to {}:{}", server.address, server.port);
+                self.session = Some(ActiveSession::Live(Box::new(live)));
+                self.clear_scope_selection();
+            }
+            Err(err) => {
+                let msg = format!("Can't start telemetry client: {err}");
+                log::error!("{msg}");
+                if let Some(state) = &mut self.state {
+                    state.gui.show_notice(msg);
+                }
+            }
+        }
+    }
+
+    fn disconnect_live(&mut self) {
+        if let Some(ActiveSession::Live(mut live)) = self.session.take() {
+            live.disconnect();
+            log::info!("Disconnected live telemetry session");
+            self.clear_scope_selection();
+        }
+    }
+
     fn open_recording(&mut self, path: &Path, speed: f64) {
         let session = match Session::open(path) {
             Ok(mut session) => {
@@ -254,42 +307,35 @@ impl App {
         };
         log::info!("Replaying {}", path.display());
         let inspector = self
-            .replay
-            .take()
-            .and_then(|r| r.inspector)
+            .take_replay_inspector()
             .or_else(|| self.detached_inspector.take());
-        self.replay = Some(Replay {
+        self.session = Some(ActiveSession::Replay(Box::new(Replay {
             name: recording_display_name(path),
             session,
             inspector,
             last_tick: Instant::now(),
             ended: false,
-        });
-        if let Some(state) = &mut self.state {
-            state.hovered = None;
-            state.selected.clear();
-            state.clusters.reset();
-        }
+        })));
+        self.clear_scope_selection();
     }
 
     fn close_replay(&mut self) {
-        if let Some(replay) = self.replay.take() {
+        if matches!(self.session, Some(ActiveSession::Replay(_)))
+            && let Some(ActiveSession::Replay(replay)) = self.session.take()
+        {
             if let Some(inspector) = replay.inspector {
                 self.detached_inspector = Some(inspector);
             }
             log::info!("Closed recording {}", replay.name);
-        }
-        if let Some(state) = &mut self.state {
-            state.hovered = None;
-            state.selected.clear();
-            state.clusters.reset();
+            self.clear_scope_selection();
         }
     }
 
     fn restart_replay(&mut self) {
         let Some((path, speed)) = self
-            .replay
+            .session
             .as_ref()
+            .and_then(ActiveSession::as_replay)
             .map(|r| (r.session.path().to_path_buf(), r.session.speed()))
         else {
             return;
@@ -343,6 +389,8 @@ impl App {
                 self.apply_config(*config);
                 self.unsaved_since.get_or_insert_with(Instant::now);
             }
+            gui::Command::ConnectLive(server) => self.connect_live(&server),
+            gui::Command::DisconnectLive => self.disconnect_live(),
             gui::Command::OpenRecordingDialog => self.open_recording_dialog(),
             gui::Command::RestartReplay => self.restart_replay(),
             gui::Command::CloseReplay => self.close_replay(),
@@ -353,12 +401,12 @@ impl App {
                 }
             }
             gui::Command::TogglePause => {
-                if let Some(replay) = &mut self.replay {
+                if let Some(replay) = self.session.as_mut().and_then(ActiveSession::as_replay_mut) {
                     replay.session.toggle_paused();
                 }
             }
             gui::Command::SetPlaybackSpeed(speed) => {
-                if let Some(replay) = &mut self.replay {
+                if let Some(replay) = self.session.as_mut().and_then(ActiveSession::as_replay_mut) {
                     replay.session.set_speed(speed);
                 }
             }
@@ -407,6 +455,59 @@ impl App {
             }
             gui::Command::ToggleMap => self.toggle_map(),
             gui::Command::Quit => event_loop.exit(),
+        }
+    }
+}
+
+enum ActiveSession {
+    Replay(Box<Replay>),
+    Live(Box<LiveSession>),
+}
+
+impl ActiveSession {
+    fn world(&self) -> &orng_world::World {
+        match self {
+            Self::Replay(r) => r.session.world(),
+            Self::Live(l) => l.world(),
+        }
+    }
+
+    fn world_mut(&mut self) -> &mut orng_world::World {
+        match self {
+            Self::Replay(r) => r.session.world_mut(),
+            Self::Live(l) => l.world_mut(),
+        }
+    }
+
+    fn as_replay(&self) -> Option<&Replay> {
+        match self {
+            Self::Replay(r) => Some(r),
+            Self::Live(_) => None,
+        }
+    }
+
+    fn as_replay_mut(&mut self) -> Option<&mut Replay> {
+        match self {
+            Self::Replay(r) => Some(r),
+            Self::Live(_) => None,
+        }
+    }
+
+    fn as_live(&self) -> Option<&LiveSession> {
+        match self {
+            Self::Live(l) => Some(l),
+            Self::Replay(_) => None,
+        }
+    }
+
+    fn tick(&mut self) -> bool {
+        match self {
+            Self::Replay(r) => r.tick(),
+            Self::Live(l) => {
+                l.tick();
+                l.world_mut().clear_dirty();
+                true
+            }
         }
     }
 }
@@ -578,8 +679,9 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::RecordingPicked(Some(path)) => {
                 let speed = self
-                    .replay
+                    .session
                     .as_ref()
+                    .and_then(ActiveSession::as_replay)
                     .map_or(1.0, |r| r.session.speed());
                 self.open_recording(&path, speed);
             }
@@ -608,7 +710,7 @@ impl ApplicationHandler<UserEvent> for App {
             Some(config::Action::ToggleMap) => return self.toggle_map(),
             Some(config::Action::ToggleSettings) => return state.gui.toggle_settings(),
             Some(config::Action::TogglePause) => {
-                if let Some(replay) = &mut self.replay {
+                if let Some(replay) = self.session.as_mut().and_then(ActiveSession::as_replay_mut) {
                     replay.session.toggle_paused();
                 }
                 return;
@@ -703,8 +805,9 @@ impl ApplicationHandler<UserEvent> for App {
                     self.load_ini(&path);
                 } else if is_acmi_path(&path) {
                     let speed = self
-                        .replay
+                        .session
                         .as_ref()
+                        .and_then(ActiveSession::as_replay)
                         .map_or(1.0, |r| r.session.speed());
                     self.open_recording(&path, speed);
                 }
@@ -729,14 +832,9 @@ impl ApplicationHandler<UserEvent> for App {
                 let camera = *state.view.camera();
                 let theater =
                     theater::Theater::for_map(&self.config.map.current, &self.config.maps);
-                let data_recorder = self
-                    .replay
-                    .as_ref()
-                    .map(|r| {
-                        r.session
-                            .world()
-                            .str(r.session.world().globals().data_recorder)
-                    })
+                let world = self.session.as_ref().map(ActiveSession::world);
+                let data_recorder = world
+                    .map(|w| w.str(w.globals().data_recorder))
                     .unwrap_or("");
                 let mag_var_deg = tactical::effective_mag_var_deg(
                     self.config.navigation.north,
@@ -745,9 +843,9 @@ impl ApplicationHandler<UserEvent> for App {
                 );
 
                 // Build clustered display picture for this frame.
-                let picture = match &self.replay {
-                    Some(replay) => state.clusters.build(
-                        replay.session.world(),
+                let picture = match world {
+                    Some(world) => state.clusters.build(
+                        world,
                         &camera,
                         &self.config.layers,
                         &self.config.radar,
@@ -761,13 +859,10 @@ impl ApplicationHandler<UserEvent> for App {
                 let map_cursor = (!state.gui.wants_pointer())
                     .then(|| state.view.cursor())
                     .flatten();
-                state.hovered = match (&self.replay, map_cursor) {
-                    (Some(replay), Some(cursor)) => picture.pick_nearest(
-                        replay.session.world(),
-                        &camera,
-                        cursor,
-                        40.0 * scale_factor,
-                    ),
+                state.hovered = match (world, map_cursor) {
+                    (Some(world), Some(cursor)) => {
+                        picture.pick_nearest(world, &camera, cursor, 40.0 * scale_factor)
+                    }
                     _ => None,
                 };
                 let braa_ruler = match (state.ruler_active, state.left_press, state.view.cursor()) {
@@ -777,10 +872,8 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                     _ => None,
                 };
-                let bullseye_world = self
-                    .replay
-                    .as_ref()
-                    .and_then(|r| tactical::find_bullseye(r.session.world()))
+                let bullseye_world = world
+                    .and_then(tactical::find_bullseye)
                     .map(|be| DVec2::from(be.map(f64::from)));
                 let bullseye_hud = bullseye_world.map(|be_w| {
                     let be_px = camera.world_to_screen(be_w);
@@ -838,21 +931,21 @@ impl ApplicationHandler<UserEvent> for App {
                         });
                     }
                 }
-                let hostile_groups = match &self.replay {
-                    Some(replay)
+                let hostile_groups = match world {
+                    Some(world)
                         if self.config.threats.enabled || self.config.threats.alerts_enabled =>
                     {
                         threats::collect_hostile_fixed_wing(
-                            replay.session.world(),
+                            world,
                             self.config.threats.group_radius_nm,
                         )
                     }
                     _ => Vec::new(),
                 };
                 let (hover_card, threat_links) =
-                    match (&self.replay, state.hovered, map_cursor, braa_ruler) {
-                        (Some(replay), Some(target), Some(cursor_px), None) => build_hover_card(
-                            replay.session.world(),
+                    match (world, state.hovered, map_cursor, braa_ruler) {
+                        (Some(world), Some(target), Some(cursor_px), None) => build_hover_card(
+                            world,
                             &picture,
                             target,
                             &hostile_groups,
@@ -877,12 +970,12 @@ impl ApplicationHandler<UserEvent> for App {
                     ));
                     p.x >= 0.0 && p.x <= viewport.x && p.y >= 0.0 && p.y <= viewport.y
                 };
-                let alert_summary = match &self.replay {
-                    Some(replay)
+                let alert_summary = match world {
+                    Some(world)
                         if self.config.threats.alerts_enabled && !hostile_groups.is_empty() =>
                     {
                         threats::evaluate_gci_alerts(
-                            replay.session.world(),
+                            world,
                             &hostile_groups,
                             bullseye_world,
                             mag_var_deg,
@@ -935,16 +1028,16 @@ impl ApplicationHandler<UserEvent> for App {
                 if mode_toast.is_none() {
                     state.mode_toast = None;
                 }
-                let selected = match &self.replay {
-                    Some(replay) if state.selected.len() == 1 => tactical::snapshot_track(
-                        replay.session.world(),
+                let selected = match world {
+                    Some(world) if state.selected.len() == 1 => tactical::snapshot_track(
+                        world,
                         state.selected[0],
                         mag_var_deg,
                         &self.config.radar,
                     )
                     .map(|t| gui::SelectedInspect::Track(Box::new(t))),
-                    Some(replay) if state.selected.len() > 1 => build_group_snapshot(
-                        replay.session.world(),
+                    Some(world) if state.selected.len() > 1 => build_group_snapshot(
+                        world,
                         &state.selected,
                         mag_var_deg,
                         &self.config.radar,
@@ -953,18 +1046,24 @@ impl ApplicationHandler<UserEvent> for App {
                     _ => None,
                 };
 
-                let world_time = self.replay.as_ref().map(|replay| {
-                    let world = replay.session.world();
-                    gui::WorldTime {
-                        reference_time: world.str(world.globals().reference_time),
-                        sim_time: world.time(),
-                        entity_count: world.entities().len(),
-                    }
+                let world_time = world.map(|world| gui::WorldTime {
+                    reference_time: world.str(world.globals().reference_time),
+                    sim_time: world.time(),
+                    entity_count: world.entities().len(),
                 });
-                let replay_status = self.replay.as_ref().map(|replay| gui::ReplayStatus {
-                    name: &replay.name,
-                    status: replay.session.status(),
-                });
+                let replay_status = self
+                    .session
+                    .as_ref()
+                    .and_then(ActiveSession::as_replay)
+                    .map(|replay| gui::ReplayStatus {
+                        name: &replay.name,
+                        status: replay.session.status(),
+                    });
+                let live_status = self
+                    .session
+                    .as_ref()
+                    .and_then(ActiveSession::as_live)
+                    .map(LiveSession::status);
                 let status = gui::Status {
                     config: &self.config,
                     config_path: self.config_path.as_deref(),
@@ -973,6 +1072,7 @@ impl ApplicationHandler<UserEvent> for App {
                     can_open_file: !self.file_dialog_open.load(Ordering::Relaxed),
                     world_time,
                     replay: replay_status,
+                    live: live_status.as_ref(),
                     has_annotations: self.annotations.is_some(),
                     selected,
                     summary_pills,
@@ -1001,9 +1101,9 @@ impl ApplicationHandler<UserEvent> for App {
                         )
                     }),
                     entities: self
-                        .replay
+                        .session
                         .as_mut()
-                        .map(|replay| (replay.session.world_mut(), &state.last_picture, camera)),
+                        .map(|session| (session.world_mut(), &state.last_picture, camera)),
                     annotations: self.annotations.as_ref(),
                     annotation_style: self.config.annotations,
                     camera,
@@ -1030,8 +1130,8 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        if let Some(replay) = &mut self.replay
-            && !replay.tick()
+        if let Some(session) = &mut self.session
+            && !session.tick()
         {
             event_loop.exit();
         }
@@ -1104,15 +1204,38 @@ fn main() -> ExitCode {
     let remembered = state_path.as_deref().map(state::load).unwrap_or_default();
 
     let assets = assets::Assets::init();
-    let replay = match cli.replay.as_deref() {
-        None => None,
-        Some(query) => match start_replay(&assets, query, cli.inspector) {
-            Ok(replay) => Some(replay),
+    let session = match (cli.replay.as_deref(), cli.connect.as_deref()) {
+        (Some(query), _) => match start_replay(&assets, query, cli.inspector) {
+            Ok(replay) => Some(ActiveSession::Replay(Box::new(replay))),
             Err(err) => {
                 eprintln!("orng: {err}");
                 return ExitCode::from(2);
             }
         },
+        (None, Some(spec)) => {
+            let mut server = config.server.clone();
+            if let Err(err) = apply_connect_spec(&mut server, spec) {
+                eprintln!("orng: --connect: {err}");
+                return ExitCode::from(2);
+            }
+            match LiveSession::connect(live_config_from_server(&server)) {
+                Ok(live) => Some(ActiveSession::Live(Box::new(live))),
+                Err(err) => {
+                    eprintln!("orng: can't start telemetry client: {err}");
+                    return ExitCode::from(2);
+                }
+            }
+        }
+        (None, None) if config.server.autoconnect => {
+            match LiveSession::connect(live_config_from_server(&config.server)) {
+                Ok(live) => Some(ActiveSession::Live(Box::new(live))),
+                Err(err) => {
+                    log::error!("Autoconnect failed to start telemetry client: {err}");
+                    None
+                }
+            }
+        }
+        (None, None) => None,
     };
 
     let annotations = match cli.ini.as_deref() {
@@ -1160,7 +1283,7 @@ fn main() -> ExitCode {
         window_state: remembered.window,
         proxy,
         file_dialog_open: Arc::new(AtomicBool::new(false)),
-        replay,
+        session,
         annotations,
         detached_inspector: None,
         state: None,
@@ -1182,9 +1305,7 @@ fn main() -> ExitCode {
 
     // Give the terminal back before printing anything.
     let inspector = app
-        .replay
-        .take()
-        .and_then(|r| r.inspector)
+        .take_replay_inspector()
         .or_else(|| app.detached_inspector.take());
     let inspector_result = inspector.map(|i| i.finish());
     if let Some(path) = &log_file {
@@ -1196,6 +1317,64 @@ fn main() -> ExitCode {
     }
     result.unwrap();
     ExitCode::SUCCESS
+}
+
+fn live_config_from_server(server: &config::Server) -> LiveConfig {
+    LiveConfig {
+        host: server.address.clone(),
+        port: server.port,
+        password: server.password.clone(),
+        client_name: server.client_name.clone(),
+        max_retries: server.retries,
+        ..LiveConfig::default()
+    }
+}
+
+/// Applies a CLI `--connect` spec (`""`, `"host"`, `"host:port"`, or `"[::1]:port"`) onto `server`.
+fn apply_connect_spec(server: &mut config::Server, spec: &str) -> Result<(), String> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        let Some((host, after)) = rest.split_once(']') else {
+            return Err(format!("missing closing ']' in {trimmed:?}"));
+        };
+        if host.is_empty() {
+            return Err("empty host address".into());
+        }
+        server.address = host.to_owned();
+        if let Some(port_str) = after.strip_prefix(':') {
+            let port: u16 = port_str
+                .parse()
+                .map_err(|_| format!("invalid port {port_str:?}"))?;
+            if port == 0 {
+                return Err("port must be 1..=65535".into());
+            }
+            server.port = port;
+        } else if !after.is_empty() {
+            return Err(format!("unexpected suffix {after:?} after ']'"));
+        }
+        return Ok(());
+    }
+    if let Some((host, port_str)) = trimmed.rsplit_once(':')
+        && !host.contains(':')
+    {
+        if host.trim().is_empty() {
+            return Err("empty host address".into());
+        }
+        let port: u16 = port_str
+            .parse()
+            .map_err(|_| format!("invalid port {port_str:?}"))?;
+        if port == 0 {
+            return Err("port must be 1..=65535".into());
+        }
+        server.address = host.trim().to_owned();
+        server.port = port;
+        return Ok(());
+    }
+    server.address = trimmed.to_owned();
+    Ok(())
 }
 
 fn start_replay(assets: &assets::Assets, query: &str, inspector: bool) -> Result<Replay, String> {
@@ -1559,5 +1738,29 @@ mod cli_tests {
     fn logging_level_is_optional_and_rejects_invalid_values() {
         assert_eq!(Cli::try_parse_from(["orng"]).unwrap().log_level, None);
         assert!(Cli::try_parse_from(["orng", "--log-level", "verbose"]).is_err());
+    }
+
+    #[test]
+    fn connect_spec_parses_host_and_optional_port() {
+        let mut s = config::Server::default();
+        apply_connect_spec(&mut s, "").unwrap();
+        assert_eq!(s.address, "localhost");
+        assert_eq!(s.port, 42674);
+
+        apply_connect_spec(&mut s, "192.168.1.50").unwrap();
+        assert_eq!(s.address, "192.168.1.50");
+        assert_eq!(s.port, 42674);
+
+        apply_connect_spec(&mut s, "bms.example.com:50000").unwrap();
+        assert_eq!(s.address, "bms.example.com");
+        assert_eq!(s.port, 50000);
+
+        apply_connect_spec(&mut s, "[::1]:42675").unwrap();
+        assert_eq!(s.address, "::1");
+        assert_eq!(s.port, 42675);
+
+        assert!(apply_connect_spec(&mut s, "host:0").is_err());
+        assert!(apply_connect_spec(&mut s, "host:notaport").is_err());
+        assert!(Cli::try_parse_from(["orng", "--connect", "localhost", "--replay"]).is_err());
     }
 }

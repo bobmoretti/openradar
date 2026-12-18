@@ -6,6 +6,7 @@
 pub mod entities;
 mod interner;
 mod kind;
+pub mod live;
 mod projection;
 pub mod session;
 pub mod source;
@@ -14,6 +15,7 @@ mod world;
 pub use entities::{Dirty, Entities, Flight, Handle, Kinematics, LockTargets, Meta, Visual};
 pub use interner::{Interner, Sym};
 pub use kind::Kind;
+pub use live::{DEFAULT_TRTT_PORT, LiveConfig, LiveSession, LiveState, LiveStatus};
 pub use orng_acmi::ObjectId;
 pub use projection::Projection;
 pub use session::{Playback, Session, Status, TickStats};

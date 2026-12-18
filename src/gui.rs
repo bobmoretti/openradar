@@ -3,17 +3,20 @@
 mod alerts;
 mod hud;
 mod playback;
+mod server;
 mod settings;
 mod track_info;
 
 use std::path::Path;
 
-use orng_world::ObjectId;
+use orng_world::{LiveStatus, ObjectId};
 use winit::event::{ElementState, WindowEvent};
 use winit::window::Window;
 
 use crate::cluster::AffiliationCounts;
-use crate::config::{AlertBeacons, BullseyeLabelMode, BullseyePointer, Color, ColorMode, Config};
+use crate::config::{
+    AlertBeacons, BullseyeLabelMode, BullseyePointer, Color, ColorMode, Config, Server,
+};
 use crate::render::GuiFrame;
 use crate::tactical::TrackSnapshot;
 use crate::threats::{GciAlert, ThreatCallout, ThreatTier};
@@ -22,6 +25,8 @@ use crate::threats::{GciAlert, ThreatCallout, ThreatTier};
 pub enum Command {
     /// Apply and save this validated configuration.
     SetConfig(Box<Config>),
+    ConnectLive(Server),
+    DisconnectLive,
     OpenRecordingDialog,
     RestartReplay,
     CloseReplay,
@@ -150,6 +155,7 @@ pub struct Status<'a> {
     pub can_open_file: bool,
     pub world_time: Option<WorldTime<'a>>,
     pub replay: Option<ReplayStatus<'a>>,
+    pub live: Option<&'a LiveStatus>,
     pub has_annotations: bool,
     pub selected: Option<SelectedInspect>,
     pub summary_pills: Vec<SummaryPill>,
@@ -173,6 +179,7 @@ pub struct Gui {
     winit: egui_winit::State,
     settings: settings::Settings,
     track_info: track_info::TrackInfo,
+    server: server::ServerWindow,
     alerts: alerts::Alerts,
     /// Dismissible notice (e.g. failed recording load) shown below the menu bar.
     notice: Option<String>,
@@ -196,6 +203,7 @@ impl Gui {
             winit,
             settings: settings::Settings::default(),
             track_info: track_info::TrackInfo::default(),
+            server: server::ServerWindow::default(),
             alerts: alerts::Alerts::default(),
             notice: None,
         }
@@ -243,15 +251,17 @@ impl Gui {
         let input = self.winit.take_egui_input(window);
         let settings = &mut self.settings;
         let track_info = &mut self.track_info;
+        let server = &mut self.server;
         let alerts = &mut self.alerts;
         let notice = &mut self.notice;
         let output = self.ctx.run_ui(input, |ui| {
-            menu_bar(ui, status, settings, track_info, &mut commands);
+            menu_bar(ui, status, settings, track_info, server, &mut commands);
             notice_bar(ui, notice);
-            playback::show(ui, status, &mut commands);
+            playback::show(ui, status, server, &mut commands);
             hud::show(ui, status, &mut commands);
             alerts.show(ui, status, &mut commands);
             track_info.show(ui, status, &mut commands);
+            server.show(ui, status, &mut commands);
             settings.show(ui, status, &mut commands);
         });
         self.winit
@@ -286,6 +296,7 @@ fn menu_bar(
     status: &Status,
     settings: &mut settings::Settings,
     track_info: &mut track_info::TrackInfo,
+    server: &mut server::ServerWindow,
     commands: &mut Vec<Command>,
 ) {
     let keys = &status.config.keys;
@@ -295,6 +306,18 @@ fn menu_bar(
     egui::Panel::top("menu bar").show(ui, |ui| {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
+                if ui.button("Connect to Telemetry Server...").clicked() {
+                    server.open = true;
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(status.live.is_some(), egui::Button::new("Disconnect Server"))
+                    .clicked()
+                {
+                    commands.push(Command::DisconnectLive);
+                    ui.close();
+                }
+                ui.separator();
                 if ui
                     .add_enabled(status.can_open_file, egui::Button::new("Open Recording..."))
                     .clicked()
@@ -351,6 +374,10 @@ fn menu_bar(
                     commands.push(Command::ToggleMap);
                 }
                 ui.separator();
+                let server_btn = egui::Button::new("Telemetry Server").selected(server.open);
+                if ui.add(server_btn).clicked() {
+                    server.open = !server.open;
+                }
                 let track_btn = egui::Button::new("Track Information").selected(track_info.open);
                 if ui.add(track_btn).clicked() {
                     track_info.open = !track_info.open;

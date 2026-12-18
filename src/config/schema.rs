@@ -18,6 +18,8 @@ use super::types::{
 #[schemars(deny_unknown_fields)]
 pub struct Config {
     #[garde(dive)]
+    pub server: Server,
+    #[garde(dive)]
     pub map: Map,
     #[garde(dive)]
     pub layers: Layers,
@@ -110,6 +112,44 @@ impl Config {
 }
 
 /// The theater map.
+/// Tacview Real-Time Telemetry (TRTT) server settings for live GCI operations.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Validate)]
+#[serde(default)]
+#[schemars(deny_unknown_fields)]
+pub struct Server {
+    /// Hostname or IP address of the Tacview Real-Time Telemetry server.
+    #[garde(length(min = 1))]
+    pub address: String,
+    /// TCP port of the telemetry server (Tacview default: 42674).
+    #[garde(range(min = 1, max = 65535))]
+    pub port: u16,
+    /// Optional password for protected telemetry servers (leave blank if none).
+    #[garde(skip)]
+    pub password: String,
+    /// Client username sent during the Tacview handshake.
+    #[garde(length(min = 1))]
+    pub client_name: String,
+    /// Connection retry attempts after an initial failure (`0` = unlimited retries).
+    #[garde(range(min = 0, max = 100))]
+    pub retries: u32,
+    /// Automatically connect to the server on startup (skipped when `--replay` is used).
+    #[garde(skip)]
+    pub autoconnect: bool,
+}
+
+impl Default for Server {
+    fn default() -> Self {
+        Self {
+            address: "localhost".into(),
+            port: orng_world::DEFAULT_TRTT_PORT,
+            password: String::new(),
+            client_name: "orng".into(),
+            retries: 3,
+            autoconnect: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Validate)]
 #[serde(default)]
 #[schemars(deny_unknown_fields)]
