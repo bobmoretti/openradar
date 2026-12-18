@@ -1,6 +1,7 @@
 //! The interface drawn over the map: menu bar, status/playback bar, HUD, and floating windows.
 
 mod alerts;
+mod contact_menu;
 mod hud;
 mod playback;
 mod server;
@@ -9,6 +10,7 @@ mod track_info;
 
 use std::path::Path;
 
+pub use contact_menu::ContextTarget;
 use orng_world::{LiveStatus, ObjectId};
 use winit::event::{ElementState, WindowEvent};
 use winit::window::Window;
@@ -18,7 +20,7 @@ use crate::config::{
     AlertBeacons, BullseyeLabelMode, BullseyePointer, Color, ColorMode, Config, Server,
 };
 use crate::render::GuiFrame;
-use crate::tactical::TrackSnapshot;
+use crate::tactical::{Affiliation, TrackSnapshot};
 use crate::threats::{GciAlert, ThreatCallout, ThreatTier};
 
 /// User request for the application to execute.
@@ -35,6 +37,19 @@ pub enum Command {
     TogglePause,
     SetPlaybackSpeed(f64),
     SelectTrack(Option<ObjectId>),
+    SetContactCallsign {
+        id: ObjectId,
+        callsign: Option<String>,
+    },
+    SetContactColor {
+        id: ObjectId,
+        color: Option<Color>,
+    },
+    SetContactAffiliation {
+        id: ObjectId,
+        affiliation: Option<Affiliation>,
+    },
+    ClearContactOverrides(ObjectId),
     ZoomToPoint([f32; 2]),
     FocusAlert {
         pos: [f32; 2],
@@ -180,6 +195,7 @@ pub struct Gui {
     settings: settings::Settings,
     track_info: track_info::TrackInfo,
     server: server::ServerWindow,
+    contact_menu: contact_menu::ContactMenu,
     alerts: alerts::Alerts,
     /// Dismissible notice (e.g. failed recording load) shown below the menu bar.
     notice: Option<String>,
@@ -204,6 +220,7 @@ impl Gui {
             settings: settings::Settings::default(),
             track_info: track_info::TrackInfo::default(),
             server: server::ServerWindow::default(),
+            contact_menu: contact_menu::ContactMenu::default(),
             alerts: alerts::Alerts::default(),
             notice: None,
         }
@@ -230,6 +247,10 @@ impl Gui {
         self.track_info.open = true;
     }
 
+    pub fn open_contact_menu(&mut self, target: ContextTarget) {
+        self.contact_menu.open_context(target);
+    }
+
     pub fn toggle_settings(&mut self) {
         self.settings.open = !self.settings.open;
     }
@@ -252,6 +273,7 @@ impl Gui {
         let settings = &mut self.settings;
         let track_info = &mut self.track_info;
         let server = &mut self.server;
+        let contact_menu = &mut self.contact_menu;
         let alerts = &mut self.alerts;
         let notice = &mut self.notice;
         let output = self.ctx.run_ui(input, |ui| {
@@ -260,8 +282,9 @@ impl Gui {
             playback::show(ui, status, server, &mut commands);
             hud::show(ui, status, &mut commands);
             alerts.show(ui, status, &mut commands);
-            track_info.show(ui, status, &mut commands);
+            track_info.show(ui, status, contact_menu, &mut commands);
             server.show(ui, status, &mut commands);
+            contact_menu.show(ui, &mut commands);
             settings.show(ui, status, &mut commands);
         });
         self.winit

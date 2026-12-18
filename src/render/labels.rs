@@ -11,7 +11,7 @@ use super::markers;
 use crate::bms_ini::MissionAnnotations;
 use crate::cluster::{DisplayPicture, GroupKind};
 use crate::config::{Layers, Radar, TextScale};
-use crate::tactical::{self, Category};
+use crate::tactical::{self, Category, ContactOverrides};
 use crate::view::Camera;
 
 /// Space between a marker and the box behind its label, in pixels.
@@ -154,6 +154,7 @@ impl Labels {
         bullseye_grid: Option<&BullseyeGrid>,
         layers: &Layers,
         radar: &Radar,
+        overrides: &ContactOverrides,
         scale_factor: f64,
     ) {
         let viewport = camera.viewport();
@@ -210,12 +211,14 @@ impl Labels {
             primary_color[3],
         ];
 
+        let ids = entities.ids();
         let kinematics = entities.kinematics();
         let visuals = entities.visual();
         let flights = entities.flight();
         let metas = entities.meta();
 
         for &row in &picture.single_rows {
+            let id = ids[row];
             let kin = kinematics[row];
             let vis = visuals[row];
             let flight = flights[row];
@@ -245,7 +248,7 @@ impl Labels {
                 continue;
             }
 
-            let line1 = tactical::display_name(world, &meta);
+            let line1 = tactical::display_name_with(world, id, &meta, overrides);
             if line1.is_empty() {
                 continue;
             }

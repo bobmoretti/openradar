@@ -9,7 +9,7 @@ use orng_world::{ObjectId, World};
 use crate::cluster::angular_diff_deg;
 use crate::config::Threats;
 use crate::tactical::{
-    self, Affiliation, Category, METERS_TO_FT, MPS_TO_KNOTS, NM_TO_METERS,
+    self, Affiliation, Category, ContactOverrides, METERS_TO_FT, MPS_TO_KNOTS, NM_TO_METERS,
 };
 
 const GROUP_MAX_HDG_DEG: f64 = 30.0;
@@ -138,7 +138,11 @@ pub fn estimate_tas_kt(cas_mps: f32, alt_m: f32, tas_mps: f32, mach: f32) -> f64
 }
 
 /// Groups all alive airborne hostile fixed-wing aircraft in world space into tactical flights.
-pub fn collect_hostile_fixed_wing(world: &World, group_radius_nm: f64) -> Vec<HostileGroup> {
+pub fn collect_hostile_fixed_wing(
+    world: &World,
+    group_radius_nm: f64,
+    overrides: &ContactOverrides,
+) -> Vec<HostileGroup> {
     let entities = world.entities();
     let ids = entities.ids();
     let kinematics = entities.kinematics();
@@ -163,10 +167,7 @@ pub fn collect_hostile_fixed_wing(world: &World, group_radius_nm: f64) -> Vec<Ho
         if tactical::classify_kind(vis.kind) != Category::FixedWing {
             continue;
         }
-        let aff = tactical::classify_affiliation(
-            world.str(vis.coalition),
-            world.str(vis.color),
-        );
+        let aff = tactical::resolve_affiliation(world, ids[row], vis, overrides);
         if aff != Affiliation::Hostile {
             continue;
         }
@@ -369,6 +370,7 @@ pub fn evaluate_gci_alerts(
     bullseye_world: Option<DVec2>,
     mag_var_deg: f64,
     cfg: &Threats,
+    overrides: &ContactOverrides,
     is_onscreen: impl Fn([f32; 2]) -> bool,
 ) -> GciAlertSummary {
     if !cfg.alerts_enabled || hostiles.is_empty() {
@@ -399,10 +401,7 @@ pub fn evaluate_gci_alerts(
         if !matches!(cat, Category::FixedWing | Category::RotaryWing) {
             continue;
         }
-        let aff = tactical::classify_affiliation(
-            world.str(vis.coalition),
-            world.str(vis.color),
-        );
+        let aff = tactical::resolve_affiliation(world, ids[row], vis, overrides);
         if aff != Affiliation::Friendly {
             continue;
         }
@@ -503,7 +502,8 @@ pub fn evaluate_gci_alerts(
 
         let friendly_pos = [centroid.x as f32, centroid.y as f32];
         let member_rows: Vec<usize> = members.iter().map(|&m| friendlies[m].row).collect();
-        let friendly_label = format_friendly_group_label(world, metas, &member_rows, &member_ids);
+        let friendly_label =
+            format_friendly_group_label(world, metas, &member_rows, &member_ids, overrides);
 
         alerts.push(GciAlert {
             friendly_label,
@@ -704,9 +704,10 @@ fn format_friendly_group_label(
     metas: &[orng_world::Meta],
     rows: &[usize],
     ids: &[ObjectId],
+    overrides: &ContactOverrides,
 ) -> String {
     if rows.len() == 1 {
-        let name = tactical::display_name(world, &metas[rows[0]]);
+        let name = tactical::display_name_with(world, ids[0], &metas[rows[0]], overrides);
         return if name.is_empty() {
             format!("{}", ids[0])
         } else {
@@ -719,10 +720,14 @@ fn format_friendly_group_label(
     let mut names = Vec::with_capacity(rows.len());
     for (&row, &id) in rows.iter().zip(ids.iter()) {
         let meta = &metas[row];
+        let custom = overrides.get(id).and_then(|ov| ov.callsign.as_deref());
         let callsign = world.str(meta.callsign).trim();
         let pilot = world.str(meta.pilot).trim();
         let ac_name = world.str(meta.name).trim();
-        let label = if !callsign.is_empty() {
+        let label = if let Some(custom) = custom {
+            has_individual_id = true;
+            custom.to_owned()
+        } else if !callsign.is_empty() {
             has_individual_id = true;
             callsign.to_owned()
         } else if !pilot.is_empty() {
@@ -807,7 +812,8 @@ mod tests {
         );
 
         let cfg = Threats::default();
-        let hostiles = collect_hostile_fixed_wing(&world, cfg.group_radius_nm);
+        let ov = ContactOverrides::default();
+        let hostiles = collect_hostile_fixed_wing(&world, cfg.group_radius_nm, &ov);
         assert_eq!(hostiles.len(), 2, "only hostile fixed-wing groups should be collected");
 
         let threats = evaluate_threats(
@@ -835,7 +841,7 @@ mod tests {
         assert!(threats[1].aspect_rel_deg < 3.0 || threats[1].aspect_rel_deg > 357.0);
 
         // Global GCI alerts should catch Viper11!
-        let summary = evaluate_gci_alerts(&world, &hostiles, None, 0.0, &cfg, |_| false);
+        let summary = evaluate_gci_alerts(&world, &hostiles, None, 0.0, &cfg, &ov, |_| false);
         assert_eq!(summary.alerts.len(), 1);
         assert_eq!(summary.total_count, 1);
         assert_eq!(summary.alerts[0].friendly_label, "Viper11");
@@ -869,11 +875,12 @@ mod tests {
             max_alerts: 1,
             ..Threats::default()
         };
-        let hostiles = collect_hostile_fixed_wing(&world, cfg.group_radius_nm);
+        let ov = ContactOverrides::default();
+        let hostiles = collect_hostile_fixed_wing(&world, cfg.group_radius_nm, &ov);
         // Parked An-24 at 85m MSL must be excluded!
         assert_eq!(hostiles.len(), 2);
 
-        let summary = evaluate_gci_alerts(&world, &hostiles, None, 0.0, &cfg, |_| true);
+        let summary = evaluate_gci_alerts(&world, &hostiles, None, 0.0, &cfg, &ov, |_| true);
         assert_eq!(summary.total_count, 2);
         assert_eq!(summary.alerts.len(), 1);
         // Viper11 with 2x MiG-29S 22 NM HOT (unlocked!) MUST outrank Eagle11's distant 60 NM lock.
@@ -890,7 +897,8 @@ mod tests {
             &mut world,
             "#2\n1,T=0|0|7620|0|0|0|500000|500000|180\n",
         );
-        let summary_cold = evaluate_gci_alerts(&world, &hostiles, None, 0.0, &Threats::default(), |_| true);
+        let summary_cold =
+            evaluate_gci_alerts(&world, &hostiles, None, 0.0, &Threats::default(), &ov, |_| true);
         let viper = summary_cold
             .alerts
             .iter()
@@ -931,13 +939,14 @@ mod tests {
         );
 
         let cfg = Threats::default();
-        let hostiles = collect_hostile_fixed_wing(&world, cfg.group_radius_nm);
+        let ov = ContactOverrides::default();
+        let hostiles = collect_hostile_fixed_wing(&world, cfg.group_radius_nm, &ov);
         // Only the MiG-29S should be collected; the A-50 Mainstay is filtered out!
         assert_eq!(hostiles.len(), 1);
         assert_eq!(hostiles[0].type_label, "MiG-29S");
 
         // Neither the A-50 nor a 100 NM MiG-29S lock should trigger a GCI Threat Alert.
-        let summary = evaluate_gci_alerts(&world, &hostiles, None, 0.0, &cfg, |_| true);
+        let summary = evaluate_gci_alerts(&world, &hostiles, None, 0.0, &cfg, &ov, |_| true);
         assert!(
             summary.alerts.is_empty(),
             "expected no alerts for A-50 / 100 NM lock, got {:?}",
@@ -959,8 +968,9 @@ mod tests {
             ),
         );
         let cfg = Threats::default();
-        let hostiles = collect_hostile_fixed_wing(&world, cfg.group_radius_nm);
-        let summary = evaluate_gci_alerts(&world, &hostiles, None, 0.0, &cfg, |_| true);
+        let ov = ContactOverrides::default();
+        let hostiles = collect_hostile_fixed_wing(&world, cfg.group_radius_nm, &ov);
+        let summary = evaluate_gci_alerts(&world, &hostiles, None, 0.0, &cfg, &ov, |_| true);
         assert_eq!(summary.alerts.len(), 1);
         assert_eq!(summary.alerts[0].friendly_label, "Viper11, Viper12");
 
@@ -975,8 +985,8 @@ mod tests {
                  3,T=0|0|8077|0|0|0|500000|{n18}|180,Type=Air+FixedWing,Name=MiG-29S,Coalition=DPRK,Color=Red,CAS=160,Mach=0.77\n"
             ),
         );
-        let hostiles2 = collect_hostile_fixed_wing(&world2, cfg.group_radius_nm);
-        let summary2 = evaluate_gci_alerts(&world2, &hostiles2, None, 0.0, &cfg, |_| true);
+        let hostiles2 = collect_hostile_fixed_wing(&world2, cfg.group_radius_nm, &ov);
+        let summary2 = evaluate_gci_alerts(&world2, &hostiles2, None, 0.0, &cfg, &ov, |_| true);
         assert_eq!(summary2.alerts[0].friendly_label, "Alpha, Bravo");
 
         // AI pair with neither CallSign nor Pilot falls back to "2× F-16CM-50", never "2x Friendly".
@@ -990,8 +1000,16 @@ mod tests {
                  3,T=0|0|8077|0|0|0|500000|{n18}|180,Type=Air+FixedWing,Name=MiG-29S,Coalition=DPRK,Color=Red,CAS=160,Mach=0.77\n"
             ),
         );
-        let hostiles3 = collect_hostile_fixed_wing(&world3, cfg.group_radius_nm);
-        let summary3 = evaluate_gci_alerts(&world3, &hostiles3, None, 0.0, &cfg, |_| true);
+        let hostiles3 = collect_hostile_fixed_wing(&world3, cfg.group_radius_nm, &ov);
+        let summary3 = evaluate_gci_alerts(&world3, &hostiles3, None, 0.0, &cfg, &ov, |_| true);
         assert_eq!(summary3.alerts[0].friendly_label, "2\u{00d7} F-16CM-50");
+
+        // Custom callsign overrides flow through to GCI alerts immediately.
+        let mut ov_custom = ContactOverrides::default();
+        ov_custom.set_callsign(ObjectId(1), Some("Cowboy 1".into()));
+        ov_custom.set_callsign(ObjectId(2), Some("Cowboy 2".into()));
+        let summary_custom =
+            evaluate_gci_alerts(&world3, &hostiles3, None, 0.0, &cfg, &ov_custom, |_| true);
+        assert_eq!(summary_custom.alerts[0].friendly_label, "Cowboy 1, Cowboy 2");
     }
 }

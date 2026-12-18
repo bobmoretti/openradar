@@ -1,6 +1,8 @@
 //! Tactical classification, affiliation, and color mapping shared across rendering, labels,
 //! inspection, and future live GCI overrides.
 
+use std::collections::HashMap;
+
 use glam::DVec2;
 use orng_world::{Flight, Kind, Kinematics, Meta, ObjectId, Visual, World};
 
@@ -185,15 +187,115 @@ pub fn contact_color(
     }
 }
 
-/// Convenience helper resolving category, affiliation, and linear RGBA color for a world entity.
-pub fn resolve_visual(world: &World, visual: Visual, radar: &Radar) -> (Category, Affiliation, [f32; 4]) {
+/// User-applied session-scoped overrides for a single contact (callsign, color, affiliation).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ContactOverride {
+    pub callsign: Option<String>,
+    pub color: Option<Color>,
+    pub affiliation: Option<Affiliation>,
+}
+
+impl ContactOverride {
+    pub fn is_empty(&self) -> bool {
+        self.callsign.is_none() && self.color.is_none() && self.affiliation.is_none()
+    }
+}
+
+/// Session-scoped per-contact tactical overrides keyed by Tacview [`ObjectId`].
+#[derive(Clone, Debug, Default)]
+pub struct ContactOverrides {
+    by_id: HashMap<ObjectId, ContactOverride>,
+}
+
+impl ContactOverrides {
+    pub fn get(&self, id: ObjectId) -> Option<&ContactOverride> {
+        self.by_id.get(&id)
+    }
+
+    pub fn set_callsign(&mut self, id: ObjectId, callsign: Option<String>) {
+        let cleaned = callsign
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let entry = self.by_id.entry(id).or_default();
+        entry.callsign = cleaned;
+        if entry.is_empty() {
+            self.by_id.remove(&id);
+        }
+    }
+
+    pub fn set_color(&mut self, id: ObjectId, color: Option<Color>) {
+        let entry = self.by_id.entry(id).or_default();
+        entry.color = color;
+        if entry.is_empty() {
+            self.by_id.remove(&id);
+        }
+    }
+
+    pub fn set_affiliation(&mut self, id: ObjectId, affiliation: Option<Affiliation>) {
+        let entry = self.by_id.entry(id).or_default();
+        entry.affiliation = affiliation;
+        if entry.is_empty() {
+            self.by_id.remove(&id);
+        }
+    }
+
+    pub fn clear_contact(&mut self, id: ObjectId) {
+        self.by_id.remove(&id);
+    }
+
+    pub fn clear_all(&mut self) {
+        self.by_id.clear();
+    }
+}
+
+/// Resolves effective affiliation for `id`, applying any user declaration override first.
+pub fn resolve_affiliation(
+    world: &World,
+    id: ObjectId,
+    visual: Visual,
+    overrides: &ContactOverrides,
+) -> Affiliation {
+    if let Some(aff) = overrides.get(id).and_then(|ov| ov.affiliation) {
+        return aff;
+    }
+    classify_affiliation(world.str(visual.coalition), world.str(visual.color))
+}
+
+/// Resolves category, effective affiliation, and sRGB display color with user overrides applied.
+pub fn resolve_contact_color(
+    world: &World,
+    id: ObjectId,
+    visual: Visual,
+    radar: &Radar,
+    overrides: &ContactOverrides,
+) -> (Category, Affiliation, Color) {
     let category = classify_kind(visual.kind);
-    let coalition = world.str(visual.coalition);
-    let color_name = world.str(visual.color);
-    let affiliation = classify_affiliation(coalition, color_name);
-    let color = contact_color(category, affiliation, color_name, radar.color_mode, &radar.colors)
-        .to_linear();
+    let affiliation = resolve_affiliation(world, id, visual, overrides);
+    let color = if let Some(custom) = overrides.get(id).and_then(|ov| ov.color) {
+        custom
+    } else {
+        contact_color(
+            category,
+            affiliation,
+            world.str(visual.color),
+            radar.color_mode,
+            &radar.colors,
+        )
+    };
     (category, affiliation, color)
+}
+
+/// Convenience helper resolving category, affiliation, and linear RGBA color with user overrides.
+pub fn resolve_visual_with(
+    world: &World,
+    id: ObjectId,
+    visual: Visual,
+    radar: &Radar,
+    overrides: &ContactOverrides,
+) -> (Category, Affiliation, [f32; 4]) {
+    let (category, affiliation, color) =
+        resolve_contact_color(world, id, visual, radar, overrides);
+    (category, affiliation, color.to_linear())
 }
 
 /// Finds the active bullseye world position, preferring Falcon BMS's canonical ID.
@@ -243,6 +345,19 @@ pub fn world_bearing_deg(from: DVec2, to: DVec2, mag_var_deg: f64) -> f64 {
     let delta = to - from;
     let true_deg = delta.x.atan2(delta.y).to_degrees();
     (true_deg - mag_var_deg).rem_euclid(360.0)
+}
+
+/// Human-readable contact display name, honoring any user callsign override first.
+pub fn display_name_with(
+    world: &World,
+    id: ObjectId,
+    meta: &Meta,
+    overrides: &ContactOverrides,
+) -> String {
+    if let Some(custom) = overrides.get(id).and_then(|ov| ov.callsign.as_deref()) {
+        return custom.to_owned();
+    }
+    display_name(world, meta)
 }
 
 /// Human-readable contact display name matching Falcon BMS / OpenRadar conventions.
@@ -318,6 +433,7 @@ pub struct TrackSnapshot {
     pub lat: f64,
     pub bullseye: Option<(f64, f64)>,
     pub locked_targets: Vec<LockedTargetInfo>,
+    pub overrides: ContactOverride,
 }
 
 /// Builds a [`TrackSnapshot`] for `id` if it is currently alive in `world`.
@@ -326,6 +442,7 @@ pub fn snapshot_track(
     id: ObjectId,
     mag_var_deg: f64,
     radar: &Radar,
+    overrides: &ContactOverrides,
 ) -> Option<TrackSnapshot> {
     let entities = world.entities();
     let row = entities.row_of(id)?;
@@ -334,11 +451,8 @@ pub fn snapshot_track(
     let flight = entities.flight()[row];
     let meta = entities.meta()[row];
 
-    let category = classify_kind(vis.kind);
+    let (category, affiliation, color) = resolve_contact_color(world, id, vis, radar, overrides);
     let coalition_str = world.str(vis.coalition);
-    let color_str = world.str(vis.color);
-    let affiliation = classify_affiliation(coalition_str, color_str);
-    let color = contact_color(category, affiliation, color_str, radar.color_mode, &radar.colors);
 
     let heading_true = (kin.heading as f64).rem_euclid(360.0);
     let heading_mag = (mag_var_deg.abs() > 1e-3).then(|| apply_mag_var(heading_true, mag_var_deg));
@@ -355,7 +469,7 @@ pub fn snapshot_track(
     let mut locked_targets = Vec::new();
     for target_id in entities.locks()[row].iter().copied().filter(|t| t.0 != 0) {
         let label = if let Some(t_row) = entities.row_of(target_id) {
-            let name = display_name(world, &entities.meta()[t_row]);
+            let name = display_name_with(world, target_id, &entities.meta()[t_row], overrides);
             if name.is_empty() {
                 format!("{target_id}")
             } else {
@@ -372,7 +486,7 @@ pub fn snapshot_track(
 
     Some(TrackSnapshot {
         id,
-        display_name: display_name(world, &meta),
+        display_name: display_name_with(world, id, &meta, overrides),
         category,
         affiliation,
         color,
@@ -397,6 +511,7 @@ pub fn snapshot_track(
         lat: flight.lat,
         bullseye,
         locked_targets,
+        overrides: overrides.get(id).cloned().unwrap_or_default(),
     })
 }
 
@@ -538,5 +653,46 @@ mod tests {
             air_telemetry_line(&helo_kin, &helo_flight).as_deref(),
             Some("010 117kt")
         );
+    }
+
+    #[test]
+    fn contact_overrides_update_callsign_color_and_affiliation_and_reset_cleanly() {
+        let mut world = World::new();
+        for line in "#1\n1,T=0|0|7620|0|0|0|500000|500000|90,Type=Air+FixedWing,Name=F-16C,Coalition=Neutral,Color=White\n".lines() {
+            if let Some(rec) = orng_acmi::parse_line(line).unwrap() {
+                world.apply(&rec);
+            }
+        }
+        let id = ObjectId(1);
+        let radar = Radar::default();
+        let mut overrides = ContactOverrides::default();
+
+        // Baseline: Neutral with aircraft name.
+        let base = snapshot_track(&world, id, 0.0, &radar, &overrides).unwrap();
+        assert_eq!(base.display_name, "F-16C");
+        assert_eq!(base.affiliation, Affiliation::Neutral);
+        assert!(base.overrides.is_empty());
+
+        // Apply custom callsign, affiliation, and color.
+        overrides.set_callsign(id, Some("  Bogey 1  ".into()));
+        overrides.set_affiliation(id, Some(Affiliation::Hostile));
+        overrides.set_color(id, Some(Color([0xe8, 0x5c, 0xd8])));
+        let snap = snapshot_track(&world, id, 0.0, &radar, &overrides).unwrap();
+        assert_eq!(snap.display_name, "Bogey 1");
+        assert_eq!(snap.affiliation, Affiliation::Hostile);
+        assert_eq!(snap.color, Color([0xe8, 0x5c, 0xd8]));
+        assert!(!snap.overrides.is_empty());
+
+        // Blank callsign clears only callsign; clearing color falls back to Hostile red.
+        overrides.set_callsign(id, Some("   ".into()));
+        overrides.set_color(id, None);
+        let snap2 = snapshot_track(&world, id, 0.0, &radar, &overrides).unwrap();
+        assert_eq!(snap2.display_name, "F-16C");
+        assert_eq!(snap2.affiliation, Affiliation::Hostile);
+        assert_eq!(snap2.color, radar.colors.red);
+
+        // Full reset removes entry completely.
+        overrides.clear_contact(id);
+        assert!(overrides.get(id).is_none());
     }
 }

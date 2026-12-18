@@ -118,6 +118,7 @@ struct App {
     proxy: EventLoopProxy<UserEvent>,
     file_dialog_open: Arc<AtomicBool>,
     session: Option<ActiveSession>,
+    overrides: tactical::ContactOverrides,
     annotations: Option<bms_ini::MissionAnnotations>,
     /// Preserved across closing/reopening a recording when launched with `--inspector`.
     detached_inspector: Option<orng_inspector::Host>,
@@ -243,6 +244,7 @@ impl App {
     }
 
     fn clear_scope_selection(&mut self) {
+        self.overrides.clear_all();
         if let Some(state) = &mut self.state {
             state.hovered = None;
             state.selected.clear();
@@ -419,6 +421,18 @@ impl App {
                     }
                 }
             }
+            gui::Command::SetContactCallsign { id, callsign } => {
+                self.overrides.set_callsign(id, callsign);
+            }
+            gui::Command::SetContactColor { id, color } => {
+                self.overrides.set_color(id, color);
+            }
+            gui::Command::SetContactAffiliation { id, affiliation } => {
+                self.overrides.set_affiliation(id, affiliation);
+            }
+            gui::Command::ClearContactOverrides(id) => {
+                self.overrides.clear_contact(id);
+            }
             gui::Command::ZoomToPoint(pos) => {
                 if let Some(state) = &mut self.state {
                     let scale_factor = state.window.scale_factor();
@@ -570,6 +584,10 @@ struct Running {
     left_press: Option<(DVec2, DVec2)>,
     /// True once left-button movement exceeds drag threshold (active BRAA ruler).
     ruler_active: bool,
+    /// Right-button press origin (`screen_px`) to distinguish right-click menu from right-drag pan.
+    right_press: Option<DVec2>,
+    /// True once right-button movement exceeds drag threshold.
+    right_dragged: bool,
     /// Brief HUD toast `(text, shown_at)` for hotkey mode switches.
     mode_toast: Option<(String, Instant)>,
 }
@@ -663,6 +681,8 @@ impl ApplicationHandler<UserEvent> for App {
             selected: Vec::new(),
             left_press: None,
             ruler_active: false,
+            right_press: None,
+            right_dragged: false,
             mode_toast: None,
         });
         state.load_map(&self.assets, config);
@@ -795,6 +815,68 @@ impl ApplicationHandler<UserEvent> for App {
                 _ => (),
             }
         }
+        // Right-click (without dragging past pan threshold) opens the per-contact context menu.
+        match &event {
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Right,
+                ..
+            } if !ui_consumed => {
+                state.right_press = state.view.cursor();
+                state.right_dragged = false;
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                if let Some(start_px) = state.right_press {
+                    let cur = DVec2::new(position.x, position.y);
+                    if cur.distance(start_px) >= self.config.camera.drag_threshold {
+                        state.right_dragged = true;
+                    }
+                }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Right,
+                ..
+            } => {
+                if let Some(press_px) = state.right_press.take() {
+                    let was_drag = std::mem::take(&mut state.right_dragged);
+                    if !was_drag && !ui_consumed && let Some(session) = &self.session {
+                        let cursor_px = state.view.cursor().unwrap_or(press_px);
+                        let scale_factor = state.window.scale_factor();
+                        let pos_logical = [
+                            (cursor_px.x / scale_factor) as f32,
+                            (cursor_px.y / scale_factor) as f32,
+                        ];
+                        let world = session.world();
+                        let picked = state.hovered.or_else(|| {
+                            state.last_picture.pick_nearest(
+                                world,
+                                state.view.camera(),
+                                cursor_px,
+                                40.0 * scale_factor,
+                            )
+                        });
+                        if let Some(target) = picked
+                            && let Some(ctx_target) = build_context_target(
+                                world,
+                                &state.last_picture,
+                                target,
+                                pos_logical,
+                                &self.config.radar,
+                                &self.overrides,
+                            )
+                        {
+                            state.gui.open_contact_menu(ctx_target);
+                        }
+                    }
+                }
+            }
+            WindowEvent::Focused(false) => {
+                state.right_press = None;
+                state.right_dragged = false;
+            }
+            _ => (),
+        }
         match event {
             WindowEvent::CloseRequested => {
                 log::info!("Close button pressed; stopping");
@@ -850,6 +932,7 @@ impl ApplicationHandler<UserEvent> for App {
                         &self.config.layers,
                         &self.config.radar,
                         &self.config.clustering,
+                        &self.overrides,
                         scale_factor,
                     ),
                     None => cluster::DisplayPicture::default(),
@@ -938,6 +1021,7 @@ impl ApplicationHandler<UserEvent> for App {
                         threats::collect_hostile_fixed_wing(
                             world,
                             self.config.threats.group_radius_nm,
+                            &self.overrides,
                         )
                     }
                     _ => Vec::new(),
@@ -959,6 +1043,7 @@ impl ApplicationHandler<UserEvent> for App {
                             ],
                             &self.config.radar,
                             &self.config.threats,
+                            &self.overrides,
                         ),
                         _ => (None, None),
                     };
@@ -980,6 +1065,7 @@ impl ApplicationHandler<UserEvent> for App {
                             bullseye_world,
                             mag_var_deg,
                             &self.config.threats,
+                            &self.overrides,
                             is_onscreen,
                         )
                     }
@@ -1034,6 +1120,7 @@ impl ApplicationHandler<UserEvent> for App {
                         state.selected[0],
                         mag_var_deg,
                         &self.config.radar,
+                        &self.overrides,
                     )
                     .map(|t| gui::SelectedInspect::Track(Box::new(t))),
                     Some(world) if state.selected.len() > 1 => build_group_snapshot(
@@ -1041,6 +1128,7 @@ impl ApplicationHandler<UserEvent> for App {
                         &state.selected,
                         mag_var_deg,
                         &self.config.radar,
+                        &self.overrides,
                     )
                     .map(gui::SelectedInspect::Group),
                     _ => None,
@@ -1114,6 +1202,7 @@ impl ApplicationHandler<UserEvent> for App {
                     time_s,
                     hovered: state.hovered,
                     selected_ids: &state.selected,
+                    overrides: &self.overrides,
                     braa_ruler: braa_ruler
                         .map(|(a, b)| (a.as_vec2().to_array(), b.as_vec2().to_array())),
                     gui: Some(gui),
@@ -1284,6 +1373,7 @@ fn main() -> ExitCode {
         proxy,
         file_dialog_open: Arc::new(AtomicBool::new(false)),
         session,
+        overrides: tactical::ContactOverrides::default(),
         annotations,
         detached_inspector: None,
         state: None,
@@ -1416,7 +1506,62 @@ fn is_ini_path(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("ini"))
 }
 
-fn member_row(world: &orng_world::World, id: ObjectId, radar: &config::Radar) -> Option<gui::GroupMemberRow> {
+fn build_context_target(
+    world: &orng_world::World,
+    picture: &cluster::DisplayPicture,
+    target: cluster::PickTarget,
+    pos_logical: [f32; 2],
+    radar: &config::Radar,
+    overrides: &tactical::ContactOverrides,
+) -> Option<gui::ContextTarget> {
+    match target {
+        cluster::PickTarget::Track(id) => {
+            let entities = world.entities();
+            let row = entities.row_of(id)?;
+            let vis = entities.visual()[row];
+            let meta = entities.meta()[row];
+            let (_, affiliation, color) =
+                tactical::resolve_contact_color(world, id, vis, radar, overrides);
+            let display_name = tactical::display_name_with(world, id, &meta, overrides);
+            Some(gui::ContextTarget::Track {
+                id,
+                display_name,
+                color,
+                affiliation,
+                overrides: overrides.get(id).cloned().unwrap_or_default(),
+                pos_logical,
+            })
+        }
+        cluster::PickTarget::Group(idx) => {
+            let group = picture.groups.get(idx)?;
+            let title = match &group.kind {
+                cluster::GroupKind::Kinematic(g) => g.title.clone(),
+                cluster::GroupKind::Summary(s) if s.is_furball => {
+                    format!("Furball ({}F / {}H)", s.counts.friendly, s.counts.hostile)
+                }
+                cluster::GroupKind::Summary(s) => format!("{} Aircraft", s.counts.total()),
+            };
+            let members = group
+                .members
+                .iter()
+                .filter_map(|&id| member_row(world, id, radar, overrides))
+                .collect();
+            Some(gui::ContextTarget::Group {
+                title,
+                center_world: group.pos,
+                members,
+                pos_logical,
+            })
+        }
+    }
+}
+
+fn member_row(
+    world: &orng_world::World,
+    id: ObjectId,
+    radar: &config::Radar,
+    overrides: &tactical::ContactOverrides,
+) -> Option<gui::GroupMemberRow> {
     let entities = world.entities();
     let row = entities.row_of(id)?;
     let kin = entities.kinematics()[row];
@@ -1424,19 +1569,8 @@ fn member_row(world: &orng_world::World, id: ObjectId, radar: &config::Radar) ->
     let flight = entities.flight()[row];
     let meta = entities.meta()[row];
 
-    let category = tactical::classify_kind(vis.kind);
-    let affiliation = tactical::classify_affiliation(
-        world.str(vis.coalition),
-        world.str(vis.color),
-    );
-    let color = tactical::contact_color(
-        category,
-        affiliation,
-        world.str(vis.color),
-        radar.color_mode,
-        &radar.colors,
-    );
-    let name = tactical::display_name(world, &meta);
+    let (_, _, color) = tactical::resolve_contact_color(world, id, vis, radar, overrides);
+    let name = tactical::display_name_with(world, id, &meta, overrides);
     let label = if name.is_empty() {
         format!("{id}")
     } else {
@@ -1464,6 +1598,7 @@ fn build_hover_card(
     cursor_logical: [f32; 2],
     radar: &config::Radar,
     threat_cfg: &config::Threats,
+    overrides: &tactical::ContactOverrides,
 ) -> (Option<gui::HoverCard>, Option<gui::ThreatLinks>) {
     let to_logical = |world_pos: [f32; 2]| {
         let p = camera.world_to_screen(DVec2::new(world_pos[0] as f64, world_pos[1] as f64));
@@ -1503,7 +1638,7 @@ fn build_hover_card(
             const MAX_PREVIEW: usize = 8;
             let mut members = Vec::new();
             for &id in group.members.iter().take(MAX_PREVIEW) {
-                if let Some(row) = member_row(world, id, radar) {
+                if let Some(row) = member_row(world, id, radar, overrides) {
                     members.push(row);
                 }
             }
@@ -1526,10 +1661,7 @@ fn build_hover_card(
                         continue;
                     };
                     let vis = visuals[row];
-                    let aff = tactical::classify_affiliation(
-                        world.str(vis.coalition),
-                        world.str(vis.color),
-                    );
+                    let aff = tactical::resolve_affiliation(world, id, vis, overrides);
                     if aff == tactical::Affiliation::Hostile {
                         continue;
                     }
@@ -1579,10 +1711,7 @@ fn build_hover_card(
                 return (None, None);
             };
             let vis = entities.visual()[row];
-            let aff = tactical::classify_affiliation(
-                world.str(vis.coalition),
-                world.str(vis.color),
-            );
+            let aff = tactical::resolve_affiliation(world, id, vis, overrides);
             if aff == tactical::Affiliation::Hostile {
                 return (None, None);
             }
@@ -1608,7 +1737,7 @@ fn build_hover_card(
                 return (None, None);
             }
 
-            let name = tactical::display_name(world, &meta);
+            let name = tactical::display_name_with(world, id, &meta, overrides);
             let title = if name.is_empty() {
                 format!("{id}")
             } else {
@@ -1634,6 +1763,7 @@ fn build_group_snapshot(
     ids: &[ObjectId],
     mag_var_deg: f64,
     radar: &config::Radar,
+    overrides: &tactical::ContactOverrides,
 ) -> Option<gui::GroupSnapshot> {
     let entities = world.entities();
     let mut members = Vec::new();
@@ -1650,12 +1780,12 @@ fn build_group_snapshot(
         sum_x += pos[0] as f64;
         sum_y += pos[1] as f64;
         let vis = entities.visual()[row];
-        match tactical::classify_affiliation(world.str(vis.coalition), world.str(vis.color)) {
+        match tactical::resolve_affiliation(world, id, vis, overrides) {
             tactical::Affiliation::Friendly => has_friendly = true,
             tactical::Affiliation::Hostile => has_hostile = true,
             _ => (),
         }
-        if let Some(m) = member_row(world, id, radar) {
+        if let Some(m) = member_row(world, id, radar, overrides) {
             members.push(m);
         }
     }

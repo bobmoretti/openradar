@@ -30,7 +30,7 @@ use markers::Markers;
 use crate::bms_ini::MissionAnnotations;
 use crate::cluster::{DisplayPicture, GroupKind, PickTarget};
 use crate::config::{Annotations, Layers, Radar, Vsync};
-use crate::tactical::{self, Category};
+use crate::tactical::{self, Category, ContactOverrides};
 use crate::view::Camera;
 
 /// Content to render in one frame.
@@ -53,6 +53,7 @@ pub struct FrameView<'a> {
     pub time_s: f32,
     pub hovered: Option<PickTarget>,
     pub selected_ids: &'a [ObjectId],
+    pub overrides: &'a ContactOverrides,
     /// Active BRAA ruler endpoints `(start_world_m, end_world_m)`.
     pub braa_ruler: Option<([f32; 2], [f32; 2])>,
     /// Interface overlay.
@@ -206,6 +207,7 @@ impl Renderer {
                 bullseye_grid.as_ref(),
                 &view.layers,
                 &view.radar,
+                view.overrides,
                 view.scale_factor,
                 circle_buf,
                 line_buf,
@@ -217,6 +219,7 @@ impl Renderer {
                 bullseye_grid.as_ref(),
                 &view.layers,
                 &view.radar,
+                view.overrides,
                 view.scale_factor,
             );
         }
@@ -247,6 +250,7 @@ impl Renderer {
                     picture,
                     camera,
                     &view.radar,
+                    view.overrides,
                     view.scale_factor,
                     view.hovered,
                     view.selected_ids,
@@ -318,6 +322,7 @@ fn build_tactical_overlays(
     bullseye_grid: Option<&BullseyeGrid>,
     layers: &Layers,
     radar: &Radar,
+    overrides: &ContactOverrides,
     scale_factor: f64,
     circles: &mut Vec<CircleInstance>,
     lines: &mut Vec<LineInstance>,
@@ -335,6 +340,7 @@ fn build_tactical_overlays(
     if layers.lock_lines {
         let edges: Vec<(u32, u32)> = world.lock_edges().to_vec();
         let entities = world.entities();
+        let ids = entities.ids();
         let visuals = entities.visual();
         let mut seen_pairs: HashSet<([u32; 2], [u32; 2])> = HashSet::new();
         for (src, dst) in edges {
@@ -353,7 +359,8 @@ fn build_tactical_overlays(
             if !seen_pairs.insert(key) {
                 continue;
             }
-            let (_, _, mut color) = tactical::resolve_visual(world, visuals[s], radar);
+            let (_, _, mut color) =
+                tactical::resolve_visual_with(world, ids[s], visuals[s], radar, overrides);
             color[3] = 0.88;
             lines.push(LineInstance {
                 color,
@@ -371,6 +378,7 @@ fn build_tactical_overlays(
     if layers.velocity_vectors {
         let radius_px = markers::base_radius_px(radar, scale_factor);
         let entities = world.entities();
+        let ids = entities.ids();
         let kinematics = entities.kinematics();
         let visuals = entities.visual();
         for &row in &picture.single_rows {
@@ -378,7 +386,8 @@ fn build_tactical_overlays(
             if kin.cas <= 5.0 {
                 continue;
             }
-            let (category, _, mut color) = tactical::resolve_visual(world, visuals[row], radar);
+            let (category, _, mut color) =
+                tactical::resolve_visual_with(world, ids[row], visuals[row], radar, overrides);
             if !matches!(category, Category::FixedWing | Category::RotaryWing) {
                 continue;
             }

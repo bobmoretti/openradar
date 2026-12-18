@@ -8,7 +8,7 @@ use orng_world::{ObjectId, World};
 
 use crate::config::{Clustering, Color, Layers, Radar};
 use crate::tactical::{
-    self, Affiliation, Category, METERS_TO_FT, MPS_TO_KNOTS, NM_TO_METERS,
+    self, Affiliation, Category, ContactOverrides, METERS_TO_FT, MPS_TO_KNOTS, NM_TO_METERS,
 };
 use crate::view::Camera;
 
@@ -205,6 +205,7 @@ impl ClusterState {
         layers: &Layers,
         radar: &Radar,
         cfg: &Clustering,
+        overrides: &ContactOverrides,
         scale_factor: f64,
     ) -> DisplayPicture {
         let entities = world.entities();
@@ -268,7 +269,8 @@ impl ClusterState {
             if !tactical::is_visible(vis.kind, layers) {
                 continue;
             }
-            let (category, affiliation, color) = tactical::resolve_visual(world, vis, radar);
+            let (category, affiliation, color) =
+                tactical::resolve_visual_with(world, ids[row], vis, radar, overrides);
             if matches!(category, Category::FixedWing | Category::RotaryWing) {
                 let kin = kinematics[row];
                 let screen = camera.world_to_screen(DVec2::from(kin.pos.map(f64::from)));
@@ -412,7 +414,7 @@ impl ClusterState {
                         rows.push(c.row);
                     }
                     let heading_rad = sin_sum.atan2(cos_sum) as f32;
-                    let title = format_group_title(world, &rows, seed.affiliation);
+                    let title = format_group_title(world, &rows, seed.affiliation, overrides);
                     GroupKind::Kinematic(KinematicGroup {
                         category: seed.category,
                         affiliation: seed.affiliation,
@@ -483,18 +485,30 @@ pub(crate) fn angular_diff_deg(a: f64, b: f64) -> f64 {
 }
 
 /// Derives a concise tactical label for a kinematic formation (`Viper1 (4)`, `4x F-16C`, etc.).
-fn format_group_title(world: &World, rows: &[usize], affiliation: Affiliation) -> String {
+fn format_group_title(
+    world: &World,
+    rows: &[usize],
+    affiliation: Affiliation,
+    overrides: &ContactOverrides,
+) -> String {
+    let ids = world.entities().ids();
     let metas = world.entities().meta();
     let count = rows.len();
 
     // 1. Check for a shared flight callsign prefix (e.g. Viper11/Viper12 -> "Viper1 (2)").
-    let prefixes: Vec<Option<&str>> = rows
+    let prefixes: Vec<Option<String>> = rows
         .iter()
-        .map(|&r| flight_prefix(world.str(metas[r].callsign)))
+        .map(|&r| {
+            let cs = overrides
+                .get(ids[r])
+                .and_then(|ov| ov.callsign.as_deref())
+                .unwrap_or_else(|| world.str(metas[r].callsign));
+            flight_prefix(cs).map(str::to_owned)
+        })
         .collect();
-    if let Some(first) = prefixes[0]
+    if let Some(first) = prefixes[0].as_deref()
         && !first.is_empty()
-        && prefixes.iter().all(|p| *p == Some(first))
+        && prefixes.iter().all(|p| p.as_deref() == Some(first))
     {
         return format!("{first} ({count})");
     }
@@ -581,7 +595,8 @@ mod tests {
         let cfg = Clustering::default();
         let mut state = ClusterState::default();
 
-        let pic = state.build(&world, &cam, &layers, &radar, &cfg, 1.0);
+        let ov = ContactOverrides::default();
+        let pic = state.build(&world, &cam, &layers, &radar, &cfg, &ov, 1.0);
         assert_eq!(pic.tier, ClusterTier::Kinematic);
         assert_eq!(pic.groups.len(), 1);
         assert_eq!(pic.groups[0].members.len(), 2);
@@ -610,13 +625,14 @@ mod tests {
         let mut cfg = Clustering::default();
         let mut state = ClusterState::default();
 
+        let ov = ContactOverrides::default();
         cfg.split_by_altitude = true;
-        let split = state.build(&world, &cam, &layers, &radar, &cfg, 1.0);
+        let split = state.build(&world, &cam, &layers, &radar, &cfg, &ov, 1.0);
         assert!(split.groups.is_empty());
         assert_eq!(split.single_rows.len(), 2);
 
         cfg.split_by_altitude = false;
-        let stacked = state.build(&world, &cam, &layers, &radar, &cfg, 1.0);
+        let stacked = state.build(&world, &cam, &layers, &radar, &cfg, &ov, 1.0);
         assert_eq!(stacked.groups.len(), 1);
         let GroupKind::Kinematic(g) = &stacked.groups[0].kind else {
             panic!("expected kinematic group");
@@ -641,7 +657,8 @@ mod tests {
         let cfg = Clustering::default();
         let mut state = ClusterState::default();
 
-        let pic = state.build(&world, &cam, &layers, &radar, &cfg, 1.0);
+        let ov = ContactOverrides::default();
+        let pic = state.build(&world, &cam, &layers, &radar, &cfg, &ov, 1.0);
         assert_eq!(pic.tier, ClusterTier::Summary);
         assert_eq!(pic.groups.len(), 1);
         let GroupKind::Summary(s) = &pic.groups[0].kind else {
@@ -667,12 +684,13 @@ mod tests {
         let cfg = Clustering::default();
         let mut state = ClusterState::default();
 
-        let pic1 = state.build(&world, &cam, &layers, &radar, &cfg, 1.0);
+        let ov = ContactOverrides::default();
+        let pic1 = state.build(&world, &cam, &layers, &radar, &cfg, &ov, 1.0);
         assert_eq!(pic1.groups.len(), 1);
 
         // Move contact 2 to ~40 px separation (> 34.2 px merge threshold, < 47.5 px split threshold).
         feed(&mut world, "#2\n2,T=||||||512500|500000|\n");
-        let pic2 = state.build(&world, &cam, &layers, &radar, &cfg, 1.0);
+        let pic2 = state.build(&world, &cam, &layers, &radar, &cfg, &ov, 1.0);
         assert_eq!(pic2.groups.len(), 1, "hysteresis should prevent premature split");
     }
 }

@@ -2,7 +2,7 @@
 
 use egui::{Color32, RichText, Ui};
 
-use super::{Command, GroupSnapshot, SelectedInspect, Status};
+use super::{Command, GroupSnapshot, SelectedInspect, Status, contact_menu::ContactMenu};
 use crate::tactical::{Affiliation, Category, TrackSnapshot};
 
 #[derive(Default)]
@@ -11,7 +11,13 @@ pub struct TrackInfo {
 }
 
 impl TrackInfo {
-    pub fn show(&mut self, ui: &mut Ui, status: &Status, commands: &mut Vec<Command>) {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        status: &Status,
+        contact_menu: &mut ContactMenu,
+        commands: &mut Vec<Command>,
+    ) {
         if !self.open {
             return;
         }
@@ -21,7 +27,9 @@ impl TrackInfo {
             .default_width(280.0)
             .resizable(true)
             .show(ui.ctx(), |ui| match &status.selected {
-                Some(SelectedInspect::Track(track)) => contents(ui, track, commands),
+                Some(SelectedInspect::Track(track)) => {
+                    contents(ui, track, contact_menu, commands)
+                }
                 Some(SelectedInspect::Group(group)) => group_contents(ui, group, commands),
                 None => {
                     ui.weak("Click a contact or cluster on the scope to inspect its telemetry.");
@@ -82,7 +90,12 @@ fn group_contents(ui: &mut Ui, group: &GroupSnapshot, commands: &mut Vec<Command
         });
 }
 
-fn contents(ui: &mut Ui, track: &TrackSnapshot, commands: &mut Vec<Command>) {
+fn contents(
+    ui: &mut Ui,
+    track: &TrackSnapshot,
+    contact_menu: &mut ContactMenu,
+    commands: &mut Vec<Command>,
+) {
     let [r, g, b] = track.color.0;
     let color = Color32::from_rgb(r, g, b);
     let title = if track.display_name.is_empty() {
@@ -92,7 +105,7 @@ fn contents(ui: &mut Ui, track: &TrackSnapshot, commands: &mut Vec<Command>) {
     };
 
     ui.horizontal(|ui| {
-        ui.label(RichText::new(title).strong().size(15.0).color(color));
+        ui.label(RichText::new(&title).strong().size(15.0).color(color));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.weak(format!(
                 "{} {}",
@@ -100,6 +113,63 @@ fn contents(ui: &mut Ui, track: &TrackSnapshot, commands: &mut Vec<Command>) {
                 category_label(track.category)
             ));
         });
+    });
+
+    // Quick per-contact override bar (same actions available via right-click on the scope).
+    ui.horizontal(|ui| {
+        if ui
+            .small_button("Rename")
+            .on_hover_text("Override callsign for this contact")
+            .clicked()
+        {
+            contact_menu.open_callsign_editor(track.id, title.clone(), &track.overrides);
+        }
+        if ui
+            .small_button("Color")
+            .on_hover_text("Override color for this contact")
+            .clicked()
+        {
+            contact_menu.open_color_editor(track.id, title.clone(), track.color, &track.overrides);
+        }
+        ui.menu_button("Declare", |ui| {
+            for (aff, label) in [
+                (Affiliation::Friendly, "Friendly"),
+                (Affiliation::Hostile, "Hostile"),
+                (Affiliation::Neutral, "Neutral"),
+                (Affiliation::Unknown, "Unknown"),
+            ] {
+                let selected = track.overrides.affiliation == Some(aff);
+                if ui.selectable_label(selected, label).clicked() {
+                    commands.push(Command::SetContactAffiliation {
+                        id: track.id,
+                        affiliation: Some(aff),
+                    });
+                    ui.close();
+                }
+            }
+            ui.separator();
+            if ui
+                .add_enabled(
+                    track.overrides.affiliation.is_some(),
+                    egui::Button::new("Auto (Reset)"),
+                )
+                .clicked()
+            {
+                commands.push(Command::SetContactAffiliation {
+                    id: track.id,
+                    affiliation: None,
+                });
+                ui.close();
+            }
+        });
+        if !track.overrides.is_empty()
+            && ui
+                .small_button("Reset")
+                .on_hover_text("Clear callsign, color, and affiliation overrides")
+                .clicked()
+        {
+            commands.push(Command::ClearContactOverrides(track.id));
+        }
     });
     ui.separator();
 
