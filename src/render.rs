@@ -29,7 +29,7 @@ use markers::Markers;
 
 use crate::bms_ini::MissionAnnotations;
 use crate::cluster::{DisplayPicture, GroupKind, PickTarget};
-use crate::config::{Annotations, Layers, Radar, Vsync};
+use crate::config::{Annotations, Controller, Layers, Radar, Vsync};
 use crate::tactical::{self, Category, ContactOverrides};
 use crate::view::Camera;
 
@@ -46,6 +46,7 @@ pub struct FrameView<'a> {
     pub camera: Camera,
     pub layers: Layers,
     pub radar: Radar,
+    pub controller: &'a Controller,
     /// Effective magnetic variation in degrees (positive East, negative West; 0 for true north).
     pub mag_var_deg: f64,
     pub scale_factor: f64,
@@ -207,6 +208,7 @@ impl Renderer {
                 bullseye_grid.as_ref(),
                 &view.layers,
                 &view.radar,
+                view.controller,
                 view.overrides,
                 view.scale_factor,
                 circle_buf,
@@ -250,6 +252,7 @@ impl Renderer {
                     picture,
                     camera,
                     &view.radar,
+                    view.controller,
                     view.overrides,
                     view.scale_factor,
                     view.hovered,
@@ -322,6 +325,7 @@ fn build_tactical_overlays(
     bullseye_grid: Option<&BullseyeGrid>,
     layers: &Layers,
     radar: &Radar,
+    controller: &Controller,
     overrides: &ContactOverrides,
     scale_factor: f64,
     circles: &mut Vec<CircleInstance>,
@@ -359,8 +363,14 @@ fn build_tactical_overlays(
             if !seen_pairs.insert(key) {
                 continue;
             }
-            let (_, _, mut color) =
-                tactical::resolve_visual_with(world, ids[s], visuals[s], radar, overrides);
+            let (_, _, mut color) = tactical::resolve_visual_with(
+                world,
+                ids[s],
+                visuals[s],
+                radar,
+                controller,
+                overrides,
+            );
             color[3] = 0.88;
             lines.push(LineInstance {
                 color,
@@ -386,8 +396,14 @@ fn build_tactical_overlays(
             if kin.cas <= 5.0 {
                 continue;
             }
-            let (category, _, mut color) =
-                tactical::resolve_visual_with(world, ids[row], visuals[row], radar, overrides);
+            let (category, _, mut color) = tactical::resolve_visual_with(
+                world,
+                ids[row],
+                visuals[row],
+                radar,
+                controller,
+                overrides,
+            );
             if !matches!(category, Category::FixedWing | Category::RotaryWing) {
                 continue;
             }

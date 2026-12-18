@@ -413,6 +413,7 @@ mod tests {
             world_time: None,
             replay: None,
             live: None,
+            active_coalitions: Vec::new(),
             has_annotations: false,
             selected: None,
             summary_pills: Vec::new(),

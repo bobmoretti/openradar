@@ -18,10 +18,10 @@ use winit::window::Window;
 
 use crate::cluster::AffiliationCounts;
 use crate::config::{
-    AlertBeacons, BullseyeLabelMode, BullseyePointer, Color, ColorMode, Config, Server,
+    AlertBeacons, BullseyeLabelMode, BullseyePointer, Color, ColorMode, Config, Controller, Server,
 };
 use crate::render::GuiFrame;
-use crate::tactical::{Affiliation, TrackSnapshot};
+use crate::tactical::{self, Affiliation, TrackSnapshot};
 use crate::threats::{GciAlert, ThreatCallout, ThreatTier};
 
 /// User request for the application to execute.
@@ -172,6 +172,8 @@ pub struct Status<'a> {
     pub world_time: Option<WorldTime<'a>>,
     pub replay: Option<ReplayStatus<'a>>,
     pub live: Option<&'a LiveStatus>,
+    /// Non-empty coalitions present in the active world `(name, entity_count)`.
+    pub active_coalitions: Vec<(String, usize)>,
     pub has_annotations: bool,
     pub selected: Option<SelectedInspect>,
     pub summary_pills: Vec<SummaryPill>,
@@ -511,9 +513,139 @@ fn menu_bar(
                     commands.push(Command::SetConfig(Box::new(next)));
                 }
             });
+            menu::submenu(ui, "Controller", |ui| {
+                let mut ctrl = status.config.controller.clone();
+                let mut changed = false;
+                let ctrl_norm = tactical::normalize_coalition(&ctrl.coalition);
+
+                if menu::radio_row(ui, ctrl_norm == "blufor" || ctrl_norm.is_empty(), "Blufor (Auto)")
+                    .clicked()
+                {
+                    ctrl.coalition = "blufor".into();
+                    changed = true;
+                    ui.close();
+                }
+                if menu::radio_row(ui, ctrl_norm == "redfor", "Redfor (Auto)").clicked() {
+                    ctrl.coalition = "redfor".into();
+                    changed = true;
+                    ui.close();
+                }
+
+                if !status.active_coalitions.is_empty() {
+                    ui.separator();
+                    for (name, count) in &status.active_coalitions {
+                        let norm = tactical::normalize_coalition(name);
+                        let label = format!("{name} ({count})");
+                        if menu::radio_row(ui, ctrl_norm == norm, &label).clicked() {
+                            ctrl.coalition = name.clone();
+                            // Ensure the newly controlled coalition isn't stuck in hostiles.
+                            ctrl.hostiles
+                                .retain(|h| tactical::normalize_coalition(h) != norm);
+                            changed = true;
+                            ui.close();
+                        }
+                    }
+
+                    ui.separator();
+                    menu::submenu_indented(ui, "Coalition Allegiances", |ui| {
+                        for (name, _) in &status.active_coalitions {
+                            let norm = tactical::normalize_coalition(name);
+                            let in_allies = ctrl
+                                .allies
+                                .iter()
+                                .any(|a| tactical::normalize_coalition(a) == norm);
+                            let in_hostiles = ctrl
+                                .hostiles
+                                .iter()
+                                .any(|h| tactical::normalize_coalition(h) == norm);
+                            let tag = if in_allies {
+                                format!("{name} [Ally]")
+                            } else if in_hostiles {
+                                format!("{name} [Hostile]")
+                            } else {
+                                name.clone()
+                            };
+                            menu::submenu(ui, tag, |ui| {
+                                if menu::radio_row(ui, !in_allies && !in_hostiles, "Auto").clicked()
+                                {
+                                    ctrl.allies
+                                        .retain(|a| tactical::normalize_coalition(a) != norm);
+                                    ctrl.hostiles
+                                        .retain(|h| tactical::normalize_coalition(h) != norm);
+                                    changed = true;
+                                    ui.close();
+                                }
+                                if menu::radio_row(ui, in_allies, "Friendly (Ally)").clicked() {
+                                    ctrl.hostiles
+                                        .retain(|h| tactical::normalize_coalition(h) != norm);
+                                    if !in_allies {
+                                        ctrl.allies.push(name.clone());
+                                    }
+                                    changed = true;
+                                    ui.close();
+                                }
+                                if menu::radio_row(ui, in_hostiles, "Hostile").clicked() {
+                                    ctrl.allies
+                                        .retain(|a| tactical::normalize_coalition(a) != norm);
+                                    if !in_hostiles {
+                                        ctrl.hostiles.push(name.clone());
+                                    }
+                                    changed = true;
+                                    ui.close();
+                                }
+                            });
+                        }
+                        if !ctrl.allies.is_empty() || !ctrl.hostiles.is_empty() {
+                            ui.separator();
+                            if menu::item(ui, "Reset Allegiances").clicked() {
+                                ctrl.allies.clear();
+                                ctrl.hostiles.clear();
+                                changed = true;
+                                ui.close();
+                            }
+                        }
+                    });
+                }
+
+                if changed {
+                    let mut next = status.config.clone();
+                    next.controller = ctrl;
+                    commands.push(Command::SetConfig(Box::new(next)));
+                }
+            });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.weak(format!("{:.0} fps", status.fps));
+                ui.separator();
+                let (side_text, side_color) = controller_badge(&status.config.controller);
+                ui.label(egui::RichText::new(side_text).monospace().strong().color(side_color))
+                    .on_hover_text("Controlled GCI side (change in Controller menu)");
             });
         });
     });
+}
+
+fn controller_badge(ctrl: &Controller) -> (String, egui::Color32) {
+    let blue = egui::Color32::from_rgb(0x64, 0xb0, 0xff);
+    let red = egui::Color32::from_rgb(0xff, 0x64, 0x64);
+    let custom = egui::Color32::from_rgb(0x58, 0xd8, 0xc8);
+
+    let norm = tactical::normalize_coalition(&ctrl.coalition);
+    let (base, color) = match norm.as_str() {
+        "" | "blufor" => ("BLUFOR".to_owned(), blue),
+        "redfor" => ("REDFOR".to_owned(), red),
+        _ => {
+            let color = match tactical::classify_affiliation(&ctrl.coalition, "") {
+                Affiliation::Friendly => blue,
+                Affiliation::Hostile => red,
+                Affiliation::Neutral | Affiliation::Unknown => custom,
+            };
+            (ctrl.coalition.trim().to_owned(), color)
+        }
+    };
+
+    if ctrl.allies.is_empty() && ctrl.hostiles.is_empty() {
+        (base, color)
+    } else {
+        (format!("{base}*"), color)
+    }
 }

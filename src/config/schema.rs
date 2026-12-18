@@ -20,6 +20,8 @@ pub struct Config {
     #[garde(dive)]
     pub server: Server,
     #[garde(dive)]
+    pub controller: Controller,
+    #[garde(dive)]
     pub map: Map,
     #[garde(dive)]
     pub layers: Layers,
@@ -146,6 +148,33 @@ impl Default for Server {
             client_name: "orng".into(),
             retries: 3,
             autoconnect: false,
+        }
+    }
+}
+
+/// GCI controller side and coalition allegiance rules.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Validate)]
+#[serde(default)]
+#[schemars(deny_unknown_fields)]
+pub struct Controller {
+    /// Controlled coalition or side: "blufor" (Western/Allies), "redfor" (Opfor/Red),
+    /// or a specific Tacview coalition name (e.g. "U.S.", "DPRK", "Russia", "Greece").
+    #[garde(length(min = 1))]
+    pub coalition: String,
+    /// Additional coalition names treated as Friendly alongside `coalition` (e.g. ["ROK", "Japan"]).
+    #[garde(skip)]
+    pub allies: Vec<String>,
+    /// Coalition names explicitly treated as Hostile (overrides built-in bloc defaults).
+    #[garde(skip)]
+    pub hostiles: Vec<String>,
+}
+
+impl Default for Controller {
+    fn default() -> Self {
+        Self {
+            coalition: "blufor".into(),
+            allies: Vec::new(),
+            hostiles: Vec::new(),
         }
     }
 }

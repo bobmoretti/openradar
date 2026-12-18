@@ -1,12 +1,12 @@
 //! Tactical classification, affiliation, and color mapping shared across rendering, labels,
 //! inspection, and future live GCI overrides.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use glam::DVec2;
 use orng_world::{Flight, Kind, Kinematics, Meta, ObjectId, Visual, World};
 
-use crate::config::{Color, ColorMode, Layers, NorthMode, Radar, RadarColors};
+use crate::config::{Color, ColorMode, Controller, Layers, NorthMode, Radar, RadarColors};
 
 pub const NM_TO_METERS: f64 = 1852.0;
 pub const METERS_TO_FT: f64 = 3.28084;
@@ -78,80 +78,182 @@ pub fn is_air_defense(kind: Kind) -> bool {
     kind.intersects(Kind::ANTI_AIRCRAFT | Kind::SENSOR)
 }
 
-/// Infers tactical affiliation from Tacview's `Coalition` string, falling back to `Color`.
-/// Handles Falcon BMS theater coalition names (such as `"U.S."`, `"ROK"`, `"Japan"`, `"DPRK"`)
-/// and BMS team color conventions (where Green is Team 2 / U.S. Friendly).
-pub fn classify_affiliation(coalition: &str, color: &str) -> Affiliation {
-    if !coalition.is_empty() {
-        let normalized: String = coalition
-            .trim()
-            .chars()
-            .filter(|&c| c != '.')
-            .map(|c| c.to_ascii_lowercase())
-            .collect();
-        if matches!(
-            normalized.as_str(),
-            "blue"
-                | "allies"
-                | "allied"
-                | "friendly"
-                | "us"
-                | "usa"
-                | "united states"
-                | "nato"
-                | "rok"
-                | "south korea"
-                | "korea"
-                | "japan"
-                | "israel"
-                | "idf"
-                | "greece"
-                | "hellas"
-                | "turkey"
-                | "uk"
-                | "coalition"
-                | "un"
-                | "eu"
-        ) {
-            return Affiliation::Friendly;
-        }
-        if matches!(
-            normalized.as_str(),
-            "red"
-                | "enemies"
-                | "enemy"
-                | "hostile"
-                | "opfor"
-                | "dprk"
-                | "north korea"
-                | "cis"
-                | "russia"
-                | "ussr"
-                | "china"
-                | "prc"
-                | "axis"
-                | "serbia"
-                | "yugoslavia"
-                | "syria"
-                | "iran"
-                | "iraq"
-                | "egypt"
-                | "libya"
-                | "terrorist"
-                | "rebel"
-        ) {
+/// Normalizes a coalition name for case- and punctuation-insensitive comparison
+/// (e.g. `"U.S."` -> `"us"`).
+pub fn normalize_coalition(name: &str) -> String {
+    name.trim()
+        .chars()
+        .filter(|&c| c != '.')
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// Built-in default side (`Some(true)` = Blufor/Allies, `Some(false)` = Redfor/Opfor, `None` = other).
+fn default_coalition_bloc(normalized: &str) -> Option<bool> {
+    if matches!(
+        normalized,
+        "blufor"
+            | "blue"
+            | "allies"
+            | "allied"
+            | "friendly"
+            | "us"
+            | "usa"
+            | "united states"
+            | "nato"
+            | "rok"
+            | "south korea"
+            | "korea"
+            | "japan"
+            | "israel"
+            | "idf"
+            | "greece"
+            | "hellas"
+            | "turkey"
+            | "uk"
+            | "coalition"
+            | "un"
+            | "eu"
+    ) {
+        Some(true)
+    } else if matches!(
+        normalized,
+        "redfor"
+            | "red"
+            | "enemies"
+            | "enemy"
+            | "hostile"
+            | "opfor"
+            | "dprk"
+            | "north korea"
+            | "cis"
+            | "russia"
+            | "ussr"
+            | "china"
+            | "prc"
+            | "axis"
+            | "serbia"
+            | "yugoslavia"
+            | "syria"
+            | "iran"
+            | "iraq"
+            | "egypt"
+            | "libya"
+            | "terrorist"
+            | "rebel"
+    ) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn is_neutral_coalition(normalized: &str) -> bool {
+    matches!(normalized, "neutral" | "civilian" | "civilians" | "none")
+}
+
+/// Infers tactical affiliation from Tacview's `Coalition` and `Color` relative to the configured
+/// [`Controller`] side (`"blufor"`, `"redfor"`, or a specific coalition name + optional `allies`/`hostiles`).
+pub fn classify_affiliation_for(
+    coalition: &str,
+    color: &str,
+    controller: &Controller,
+) -> Affiliation {
+    let ctrl_norm = normalize_coalition(&controller.coalition);
+    let ent_norm = normalize_coalition(coalition);
+
+    // 1. Explicit per-coalition ally / hostile lists always take priority over heuristics.
+    if !ent_norm.is_empty() {
+        if controller
+            .hostiles
+            .iter()
+            .any(|h| normalize_coalition(h) == ent_norm)
+        {
             return Affiliation::Hostile;
         }
-        if matches!(normalized.as_str(), "neutral" | "civilian" | "civilians" | "none") {
-            return Affiliation::Neutral;
+        if controller
+            .allies
+            .iter()
+            .any(|a| normalize_coalition(a) == ent_norm)
+        {
+            return Affiliation::Friendly;
         }
     }
+
+    // 2. Direct match with a specific controlled coalition name (e.g. "DPRK", "U.S.", "TeamAlpha").
+    let is_generic_side = matches!(ctrl_norm.as_str(), "" | "blufor" | "redfor");
+    if !is_generic_side && !ent_norm.is_empty() && ent_norm == ctrl_norm {
+        return Affiliation::Friendly;
+    }
+
+    // 3. Neutral / civilian contacts stay Neutral unless explicitly claimed above.
+    if !ent_norm.is_empty() && is_neutral_coalition(&ent_norm) {
+        return Affiliation::Neutral;
+    }
+
+    // 4. Determine whether controller perspective is Blufor (true), Redfor (false), or Custom (None).
+    let ctrl_bloc = if ctrl_norm.is_empty() || ctrl_norm == "blufor" {
+        Some(true)
+    } else if ctrl_norm == "redfor" {
+        Some(false)
+    } else {
+        default_coalition_bloc(&ctrl_norm)
+    };
+
+    if !ent_norm.is_empty() {
+        match (ctrl_bloc, default_coalition_bloc(&ent_norm)) {
+            (Some(cb), Some(eb)) => {
+                return if cb == eb {
+                    Affiliation::Friendly
+                } else {
+                    Affiliation::Hostile
+                };
+            }
+            // Custom unknown controller coalition: any other named non-neutral coalition is Hostile.
+            (None, _) => return Affiliation::Hostile,
+            (Some(_), None) => (),
+        }
+    }
+
+    // 5. Fallback to Tacview team Color (inverted when controlling Redfor).
+    let invert = ctrl_bloc == Some(false);
     match color.trim().to_ascii_lowercase().as_str() {
-        "blue" | "cyan" | "green" => Affiliation::Friendly,
-        "red" | "orange" | "brown" => Affiliation::Hostile,
+        "blue" | "cyan" | "green" => {
+            if invert {
+                Affiliation::Hostile
+            } else {
+                Affiliation::Friendly
+            }
+        }
+        "red" | "orange" | "brown" => {
+            if invert {
+                Affiliation::Friendly
+            } else {
+                Affiliation::Hostile
+            }
+        }
         "white" => Affiliation::Neutral,
         _ => Affiliation::Unknown,
     }
+}
+
+/// Infers tactical affiliation under the default Blufor controller perspective.
+pub fn classify_affiliation(coalition: &str, color: &str) -> Affiliation {
+    classify_affiliation_for(coalition, color, &Controller::default())
+}
+
+/// Returns the non-empty coalitions currently present in `world`, sorted by descending entity count.
+pub fn list_world_coalitions(world: &World) -> Vec<(String, usize)> {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for vis in world.entities().visual() {
+        let name = world.str(vis.coalition).trim();
+        if !name.is_empty() {
+            *counts.entry(name.to_owned()).or_insert(0) += 1;
+        }
+    }
+    let mut list: Vec<(String, usize)> = counts.into_iter().collect();
+    list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    list
 }
 
 /// Resolves the sRGB display color for a contact from its `Affiliation`, Tacview `Color`, and
@@ -253,12 +355,17 @@ pub fn resolve_affiliation(
     world: &World,
     id: ObjectId,
     visual: Visual,
+    controller: &Controller,
     overrides: &ContactOverrides,
 ) -> Affiliation {
     if let Some(aff) = overrides.get(id).and_then(|ov| ov.affiliation) {
         return aff;
     }
-    classify_affiliation(world.str(visual.coalition), world.str(visual.color))
+    classify_affiliation_for(
+        world.str(visual.coalition),
+        world.str(visual.color),
+        controller,
+    )
 }
 
 /// Resolves category, effective affiliation, and sRGB display color with user overrides applied.
@@ -267,10 +374,11 @@ pub fn resolve_contact_color(
     id: ObjectId,
     visual: Visual,
     radar: &Radar,
+    controller: &Controller,
     overrides: &ContactOverrides,
 ) -> (Category, Affiliation, Color) {
     let category = classify_kind(visual.kind);
-    let affiliation = resolve_affiliation(world, id, visual, overrides);
+    let affiliation = resolve_affiliation(world, id, visual, controller, overrides);
     let color = if let Some(custom) = overrides.get(id).and_then(|ov| ov.color) {
         custom
     } else {
@@ -291,10 +399,11 @@ pub fn resolve_visual_with(
     id: ObjectId,
     visual: Visual,
     radar: &Radar,
+    controller: &Controller,
     overrides: &ContactOverrides,
 ) -> (Category, Affiliation, [f32; 4]) {
     let (category, affiliation, color) =
-        resolve_contact_color(world, id, visual, radar, overrides);
+        resolve_contact_color(world, id, visual, radar, controller, overrides);
     (category, affiliation, color.to_linear())
 }
 
@@ -442,6 +551,7 @@ pub fn snapshot_track(
     id: ObjectId,
     mag_var_deg: f64,
     radar: &Radar,
+    controller: &Controller,
     overrides: &ContactOverrides,
 ) -> Option<TrackSnapshot> {
     let entities = world.entities();
@@ -451,7 +561,8 @@ pub fn snapshot_track(
     let flight = entities.flight()[row];
     let meta = entities.meta()[row];
 
-    let (category, affiliation, color) = resolve_contact_color(world, id, vis, radar, overrides);
+    let (category, affiliation, color) =
+        resolve_contact_color(world, id, vis, radar, controller, overrides);
     let coalition_str = world.str(vis.coalition);
 
     let heading_true = (kin.heading as f64).rem_euclid(360.0);
@@ -665,10 +776,11 @@ mod tests {
         }
         let id = ObjectId(1);
         let radar = Radar::default();
+        let ctrl = Controller::default();
         let mut overrides = ContactOverrides::default();
 
         // Baseline: Neutral with aircraft name.
-        let base = snapshot_track(&world, id, 0.0, &radar, &overrides).unwrap();
+        let base = snapshot_track(&world, id, 0.0, &radar, &ctrl, &overrides).unwrap();
         assert_eq!(base.display_name, "F-16C");
         assert_eq!(base.affiliation, Affiliation::Neutral);
         assert!(base.overrides.is_empty());
@@ -677,7 +789,7 @@ mod tests {
         overrides.set_callsign(id, Some("  Bogey 1  ".into()));
         overrides.set_affiliation(id, Some(Affiliation::Hostile));
         overrides.set_color(id, Some(Color([0xe8, 0x5c, 0xd8])));
-        let snap = snapshot_track(&world, id, 0.0, &radar, &overrides).unwrap();
+        let snap = snapshot_track(&world, id, 0.0, &radar, &ctrl, &overrides).unwrap();
         assert_eq!(snap.display_name, "Bogey 1");
         assert_eq!(snap.affiliation, Affiliation::Hostile);
         assert_eq!(snap.color, Color([0xe8, 0x5c, 0xd8]));
@@ -686,7 +798,7 @@ mod tests {
         // Blank callsign clears only callsign; clearing color falls back to Hostile red.
         overrides.set_callsign(id, Some("   ".into()));
         overrides.set_color(id, None);
-        let snap2 = snapshot_track(&world, id, 0.0, &radar, &overrides).unwrap();
+        let snap2 = snapshot_track(&world, id, 0.0, &radar, &ctrl, &overrides).unwrap();
         assert_eq!(snap2.display_name, "F-16C");
         assert_eq!(snap2.affiliation, Affiliation::Hostile);
         assert_eq!(snap2.color, radar.colors.red);
@@ -694,5 +806,47 @@ mod tests {
         // Full reset removes entry completely.
         overrides.clear_contact(id);
         assert!(overrides.get(id).is_none());
+    }
+
+    #[test]
+    fn controller_coalition_supports_redfor_specific_and_custom_allegiances() {
+        // Redfor inverts Blufor/Redfor and team color fallbacks.
+        let redfor = Controller {
+            coalition: "redfor".into(),
+            ..Default::default()
+        };
+        assert_eq!(classify_affiliation_for("DPRK", "Red", &redfor), Affiliation::Friendly);
+        assert_eq!(classify_affiliation_for("Russia", "Red", &redfor), Affiliation::Friendly);
+        assert_eq!(classify_affiliation_for("U.S.", "Green", &redfor), Affiliation::Hostile);
+        assert_eq!(classify_affiliation_for("", "Red", &redfor), Affiliation::Friendly);
+        assert_eq!(classify_affiliation_for("", "Blue", &redfor), Affiliation::Hostile);
+        assert_eq!(classify_affiliation_for("Neutral", "White", &redfor), Affiliation::Neutral);
+
+        // Selecting a specific Redfor coalition ("DPRK") treats DPRK & Red bloc as Friendly, U.S. as Hostile.
+        let dprk = Controller {
+            coalition: "DPRK".into(),
+            ..Default::default()
+        };
+        assert_eq!(classify_affiliation_for("DPRK", "Red", &dprk), Affiliation::Friendly);
+        assert_eq!(classify_affiliation_for("U.S.", "Green", &dprk), Affiliation::Hostile);
+
+        // Same-bloc theater rivalry (e.g. Hellas: Greece vs Turkey) via explicit hostiles list.
+        let hellas = Controller {
+            coalition: "Greece".into(),
+            allies: vec![],
+            hostiles: vec!["Turkey".into()],
+        };
+        assert_eq!(classify_affiliation_for("Greece", "Blue", &hellas), Affiliation::Friendly);
+        assert_eq!(classify_affiliation_for("Turkey", "Red", &hellas), Affiliation::Hostile);
+
+        // Custom unknown PvP coalition names work without hardcoding.
+        let alpha = Controller {
+            coalition: "TeamAlpha".into(),
+            allies: vec!["TeamCharlie".into()],
+            hostiles: vec![],
+        };
+        assert_eq!(classify_affiliation_for("TeamAlpha", "", &alpha), Affiliation::Friendly);
+        assert_eq!(classify_affiliation_for("TeamCharlie", "", &alpha), Affiliation::Friendly);
+        assert_eq!(classify_affiliation_for("TeamBravo", "", &alpha), Affiliation::Hostile);
     }
 }

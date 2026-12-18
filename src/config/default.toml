@@ -17,6 +17,14 @@ retries = 3
 # Automatically connect on startup (skipped when --replay is used).
 autoconnect = false
 
+[controller]
+# Controlled side or coalition: "blufor", "redfor", or a specific Tacview coalition name (e.g. "U.S.", "DPRK").
+coalition = "blufor"
+# Extra coalition names treated as Friendly alongside the controlled coalition.
+allies = []
+# Coalition names explicitly treated as Hostile (e.g. ["Turkey"] when controlling "Greece").
+hostiles = []
+
 [map]
 # Asset path of the map to show.
 current = "maps/Korea_Blue_AWACS_Map_8k.png"

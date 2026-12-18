@@ -863,6 +863,7 @@ impl ApplicationHandler<UserEvent> for App {
                                 target,
                                 pos_logical,
                                 &self.config.radar,
+                                &self.config.controller,
                                 &self.overrides,
                             )
                         {
@@ -932,6 +933,7 @@ impl ApplicationHandler<UserEvent> for App {
                         &self.config.layers,
                         &self.config.radar,
                         &self.config.clustering,
+                        &self.config.controller,
                         &self.overrides,
                         scale_factor,
                     ),
@@ -1021,6 +1023,7 @@ impl ApplicationHandler<UserEvent> for App {
                         threats::collect_hostile_fixed_wing(
                             world,
                             self.config.threats.group_radius_nm,
+                            &self.config.controller,
                             &self.overrides,
                         )
                     }
@@ -1043,6 +1046,7 @@ impl ApplicationHandler<UserEvent> for App {
                             ],
                             &self.config.radar,
                             &self.config.threats,
+                            &self.config.controller,
                             &self.overrides,
                         ),
                         _ => (None, None),
@@ -1065,6 +1069,7 @@ impl ApplicationHandler<UserEvent> for App {
                             bullseye_world,
                             mag_var_deg,
                             &self.config.threats,
+                            &self.config.controller,
                             &self.overrides,
                             is_onscreen,
                         )
@@ -1120,6 +1125,7 @@ impl ApplicationHandler<UserEvent> for App {
                         state.selected[0],
                         mag_var_deg,
                         &self.config.radar,
+                        &self.config.controller,
                         &self.overrides,
                     )
                     .map(|t| gui::SelectedInspect::Track(Box::new(t))),
@@ -1128,11 +1134,15 @@ impl ApplicationHandler<UserEvent> for App {
                         &state.selected,
                         mag_var_deg,
                         &self.config.radar,
+                        &self.config.controller,
                         &self.overrides,
                     )
                     .map(gui::SelectedInspect::Group),
                     _ => None,
                 };
+                let active_coalitions = world
+                    .map(tactical::list_world_coalitions)
+                    .unwrap_or_default();
 
                 let world_time = world.map(|world| gui::WorldTime {
                     reference_time: world.str(world.globals().reference_time),
@@ -1161,6 +1171,7 @@ impl ApplicationHandler<UserEvent> for App {
                     world_time,
                     replay: replay_status,
                     live: live_status.as_ref(),
+                    active_coalitions,
                     has_annotations: self.annotations.is_some(),
                     selected,
                     summary_pills,
@@ -1197,6 +1208,7 @@ impl ApplicationHandler<UserEvent> for App {
                     camera,
                     layers: self.config.layers,
                     radar: self.config.radar,
+                    controller: &self.config.controller,
                     mag_var_deg,
                     scale_factor,
                     time_s,
@@ -1506,12 +1518,14 @@ fn is_ini_path(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("ini"))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_context_target(
     world: &orng_world::World,
     picture: &cluster::DisplayPicture,
     target: cluster::PickTarget,
     pos_logical: [f32; 2],
     radar: &config::Radar,
+    controller: &config::Controller,
     overrides: &tactical::ContactOverrides,
 ) -> Option<gui::ContextTarget> {
     match target {
@@ -1521,7 +1535,7 @@ fn build_context_target(
             let vis = entities.visual()[row];
             let meta = entities.meta()[row];
             let (_, affiliation, color) =
-                tactical::resolve_contact_color(world, id, vis, radar, overrides);
+                tactical::resolve_contact_color(world, id, vis, radar, controller, overrides);
             let display_name = tactical::display_name_with(world, id, &meta, overrides);
             Some(gui::ContextTarget::Track {
                 id,
@@ -1544,7 +1558,7 @@ fn build_context_target(
             let members = group
                 .members
                 .iter()
-                .filter_map(|&id| member_row(world, id, radar, overrides))
+                .filter_map(|&id| member_row(world, id, radar, controller, overrides))
                 .collect();
             Some(gui::ContextTarget::Group {
                 title,
@@ -1560,6 +1574,7 @@ fn member_row(
     world: &orng_world::World,
     id: ObjectId,
     radar: &config::Radar,
+    controller: &config::Controller,
     overrides: &tactical::ContactOverrides,
 ) -> Option<gui::GroupMemberRow> {
     let entities = world.entities();
@@ -1569,7 +1584,8 @@ fn member_row(
     let flight = entities.flight()[row];
     let meta = entities.meta()[row];
 
-    let (_, _, color) = tactical::resolve_contact_color(world, id, vis, radar, overrides);
+    let (_, _, color) =
+        tactical::resolve_contact_color(world, id, vis, radar, controller, overrides);
     let name = tactical::display_name_with(world, id, &meta, overrides);
     let label = if name.is_empty() {
         format!("{id}")
@@ -1598,6 +1614,7 @@ fn build_hover_card(
     cursor_logical: [f32; 2],
     radar: &config::Radar,
     threat_cfg: &config::Threats,
+    controller: &config::Controller,
     overrides: &tactical::ContactOverrides,
 ) -> (Option<gui::HoverCard>, Option<gui::ThreatLinks>) {
     let to_logical = |world_pos: [f32; 2]| {
@@ -1638,7 +1655,7 @@ fn build_hover_card(
             const MAX_PREVIEW: usize = 8;
             let mut members = Vec::new();
             for &id in group.members.iter().take(MAX_PREVIEW) {
-                if let Some(row) = member_row(world, id, radar, overrides) {
+                if let Some(row) = member_row(world, id, radar, controller, overrides) {
                     members.push(row);
                 }
             }
@@ -1661,7 +1678,7 @@ fn build_hover_card(
                         continue;
                     };
                     let vis = visuals[row];
-                    let aff = tactical::resolve_affiliation(world, id, vis, overrides);
+                    let aff = tactical::resolve_affiliation(world, id, vis, controller, overrides);
                     if aff == tactical::Affiliation::Hostile {
                         continue;
                     }
@@ -1711,7 +1728,7 @@ fn build_hover_card(
                 return (None, None);
             };
             let vis = entities.visual()[row];
-            let aff = tactical::resolve_affiliation(world, id, vis, overrides);
+            let aff = tactical::resolve_affiliation(world, id, vis, controller, overrides);
             if aff == tactical::Affiliation::Hostile {
                 return (None, None);
             }
@@ -1763,6 +1780,7 @@ fn build_group_snapshot(
     ids: &[ObjectId],
     mag_var_deg: f64,
     radar: &config::Radar,
+    controller: &config::Controller,
     overrides: &tactical::ContactOverrides,
 ) -> Option<gui::GroupSnapshot> {
     let entities = world.entities();
@@ -1780,12 +1798,12 @@ fn build_group_snapshot(
         sum_x += pos[0] as f64;
         sum_y += pos[1] as f64;
         let vis = entities.visual()[row];
-        match tactical::resolve_affiliation(world, id, vis, overrides) {
+        match tactical::resolve_affiliation(world, id, vis, controller, overrides) {
             tactical::Affiliation::Friendly => has_friendly = true,
             tactical::Affiliation::Hostile => has_hostile = true,
             _ => (),
         }
-        if let Some(m) = member_row(world, id, radar, overrides) {
+        if let Some(m) = member_row(world, id, radar, controller, overrides) {
             members.push(m);
         }
     }

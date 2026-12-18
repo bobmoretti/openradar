@@ -7,7 +7,7 @@ use orng_gpu::{Blend, GpuSlice, Pass, PipelineDesc, PipelineHandle, VulkanCore, 
 use orng_world::{ObjectId, World};
 
 use crate::cluster::{DisplayPicture, GroupKind, PickTarget};
-use crate::config::Radar;
+use crate::config::{Controller, Radar};
 use crate::tactical::{self, Category, ContactOverrides};
 use crate::view::Camera;
 
@@ -89,6 +89,7 @@ impl Markers {
         picture: &DisplayPicture,
         camera: &Camera,
         radar: &Radar,
+        controller: &Controller,
         overrides: &ContactOverrides,
         scale_factor: f64,
         hovered: Option<PickTarget>,
@@ -116,8 +117,14 @@ impl Markers {
                 let id = ids[row];
                 let kin = kinematics[row];
                 let vis = visuals[row];
-                let (category, affiliation, color) =
-                    tactical::resolve_visual_with(world, id, vis, radar, overrides);
+                let (category, affiliation, color) = tactical::resolve_visual_with(
+                    world,
+                    id,
+                    vis,
+                    radar,
+                    controller,
+                    overrides,
+                );
                 let is_hovered = hovered == Some(PickTarget::Track(id));
                 let is_selected = selected_ids.len() == 1 && selected_ids[0] == id;
                 let is_foreground = matches!(
