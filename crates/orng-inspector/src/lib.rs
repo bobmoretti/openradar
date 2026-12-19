@@ -45,6 +45,7 @@ pub struct Host {
     thread: Option<JoinHandle<io::Result<()>>>,
     stop: Arc<AtomicBool>,
     selected: Option<ObjectId>,
+    title: Option<String>,
     quit: bool,
     last_publish: Instant,
     ticks: view::TickWindow,
@@ -66,6 +67,7 @@ pub fn spawn() -> io::Result<Host> {
         thread: Some(thread),
         stop,
         selected: None,
+        title: None,
         quit: false,
         last_publish: Instant::now() - PUBLISH_INTERVAL,
         ticks: view::TickWindow::default(),
@@ -73,6 +75,12 @@ pub fn spawn() -> io::Result<Host> {
 }
 
 impl Host {
+    /// Sets a custom border title for the top status box (e.g. TRTT server address & clients).
+    /// When `None`, defaults to `"orng replay: <path>"`.
+    pub fn set_title(&mut self, title: Option<String>) {
+        self.title = title;
+    }
+
     /// Applies pending commands to the session and publishes a view when one is due. Call once
     /// per tick, after [`Session::tick`] and before clearing dirty bits. Returns false once the
     /// inspector asked to quit or has exited.
@@ -89,7 +97,9 @@ impl Host {
         self.ticks.record(tick, session.world().entities().dirty());
         if self.last_publish.elapsed() >= PUBLISH_INTERVAL {
             let window = self.last_publish.elapsed();
-            view::fill(self.views.input_buffer_mut(), session, self.selected, &self.ticks, window);
+            let buf = self.views.input_buffer_mut();
+            view::fill(buf, session, self.selected, &self.ticks, window);
+            buf.title = self.title.clone();
             self.views.publish();
             self.ticks = view::TickWindow::default();
             self.last_publish = Instant::now();

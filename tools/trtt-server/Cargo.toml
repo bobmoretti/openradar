@@ -7,4 +7,5 @@ edition = "2024"
 clap = { version = "4.6.4", features = ["derive"] }
 orng-acmi = { version = "0.1.0", path = "../../crates/orng-acmi" }
 orng-assets = { version = "0.1.0", path = "../../crates/orng-assets" }
+orng-inspector = { version = "0.1.0", path = "../../crates/orng-inspector" }
 orng-world = { version = "0.1.0", path = "../../crates/orng-world" }

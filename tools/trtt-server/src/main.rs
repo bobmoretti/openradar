@@ -1,9 +1,9 @@
-//! Standalone Tacview Real-Time Telemetry (TRTT) server for testing live network clients.
+//! Standalone Tacview Real-Time Telemetry (TRTT) server with the `orng-inspector` TUI.
 //!
 //! ```text
-//! cargo trtt-server                              # serves the recording in assets.toml on :42674
-//! cargo trtt-server mission.zip.acmi --speed 4   # 4x real-time playback
-//! cargo trtt-server --password secret --loop     # authenticated looping stream
+//! cargo run -p trtt-server                              # TUI + TRTT server on :42674
+//! cargo run -p trtt-server -- mission.zip.acmi --speed 4
+//! cargo run -p trtt-server -- --no-tui --password secret --loop
 //! ```
 
 mod server;
@@ -11,19 +11,22 @@ mod server;
 use std::{
     path::{Path, PathBuf},
     process::ExitCode,
-    time::Duration,
+    sync::Arc,
+    time::{Duration, Instant},
 };
 
 use clap::Parser;
 use orng_assets::{Progress, Store};
-use orng_world::DEFAULT_TRTT_PORT;
+use orng_world::{DEFAULT_TRTT_PORT, Playback, Session};
 
-use server::{ServerConfig, TrttServer};
+use server::{LiveClock, ServerConfig, TrttServer};
+
+const FRAME: Duration = Duration::from_micros(16_667);
 
 #[derive(Parser)]
 #[command(
     name = "trtt-server",
-    about = "Standalone Tacview Real-Time Telemetry (TRTT) replay server for testing network clients"
+    about = "Standalone Tacview Real-Time Telemetry (TRTT) replay server with live inspector TUI"
 )]
 struct Cli {
     /// ACMI recording (.txt.acmi or .zip.acmi), or part of a recording's path in assets.toml.
@@ -38,7 +41,7 @@ struct Cli {
     #[arg(short, long, default_value_t = DEFAULT_TRTT_PORT)]
     port: u16,
 
-    /// Playback speed multiplier (1.0 = real time, 0 = full-speed unthrottled burst).
+    /// Playback speed multiplier (1.0 = real time; 0 = unthrottled burst, implies --no-tui).
     #[arg(short, long, default_value_t = 1.0)]
     speed: f64,
 
@@ -61,6 +64,10 @@ struct Cli {
     /// Drop each client socket after this many wall-clock seconds (for reconnect testing).
     #[arg(long)]
     disconnect_after: Option<f64>,
+
+    /// Disable the interactive terminal inspector TUI and log connection events to stderr.
+    #[arg(long)]
+    no_tui: bool,
 }
 
 fn main() -> ExitCode {
@@ -91,25 +98,161 @@ fn main() -> ExitCode {
         }
     };
 
-    // Validate the recording opens cleanly before listening so path/zip errors surface immediately.
+    let bind_addr = format!("{}:{}", cli.bind, cli.port);
+    if cli.no_tui || cli.speed == 0.0 {
+        run_headless(&cli, recording, &bind_addr, disconnect_after)
+    } else {
+        run_tui(&cli, recording, &bind_addr, disconnect_after)
+    }
+}
+
+fn run_tui(
+    cli: &Cli,
+    recording: PathBuf,
+    bind_addr: &str,
+    disconnect_after: Option<Duration>,
+) -> ExitCode {
+    let mut session = match Session::open(&recording) {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("trtt-server: cannot open {}: {err}", recording.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    session.set_speed(cli.speed);
+
+    let clock = Arc::new(LiveClock::new());
+    let server = match TrttServer::bind(
+        bind_addr,
+        ServerConfig {
+            recording: recording.clone(),
+            host_name: cli.host_name.clone(),
+            password: cli.password.clone(),
+            speed: cli.speed,
+            start_at: cli.start_at,
+            loop_playback: cli.loop_playback,
+            disconnect_after,
+            live_clock: Some(Arc::clone(&clock)),
+            verbose: false,
+        },
+    ) {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("trtt-server: failed to bind {bind_addr}: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let handle = match server.spawn_background() {
+        Ok(h) => h,
+        Err(err) => {
+            eprintln!("trtt-server: failed to start server thread: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let addr = handle.addr();
+
+    let mut inspector = match orng_inspector::spawn() {
+        Ok(i) => i,
+        Err(err) => {
+            handle.shutdown();
+            eprintln!("trtt-server: inspector: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let file_label = recording
+        .file_name()
+        .map_or_else(|| recording.display().to_string(), |n| n.to_string_lossy().into_owned());
+    let auth_tag = if cli.password.is_empty() { "" } else { " [auth]" };
+    let mut pending_start_seek = cli.start_at > 0.0;
+    let mut last = Instant::now();
+
+    loop {
+        let now = Instant::now();
+        let tick = session.tick(now - last);
+        last = now;
+
+        if pending_start_seek && session.seek(cli.start_at) {
+            pending_start_seek = false;
+        }
+
+        let status = session.status();
+        match status.playback {
+            Playback::Playing | Playback::Paused => {
+                clock.set_sim_time(status.sim_time);
+                clock.set_ended(false);
+            }
+            Playback::Ended => {
+                clock.set_sim_time(status.sim_time);
+                if cli.loop_playback {
+                    let speed = session.speed();
+                    let paused = session.is_paused();
+                    if let Ok(mut next) = Session::open(&recording) {
+                        next.set_speed(speed);
+                        next.set_paused(paused);
+                        session = next;
+                        pending_start_seek = cli.start_at > 0.0;
+                        clock.restart();
+                    }
+                } else {
+                    clock.set_ended(true);
+                }
+            }
+            Playback::Starting | Playback::Failed(_) => {}
+        }
+
+        let clients = clock.connected_clients();
+        let noun = if clients == 1 { "client" } else { "clients" };
+        inspector.set_title(Some(format!(
+            "TRTT {addr}{auth_tag} · {clients} {noun} · {file_label}"
+        )));
+
+        if !inspector.pump(&mut session, tick) {
+            break;
+        }
+        session.world_mut().clear_dirty();
+        let _ = session.world_mut().lock_edges();
+
+        if let Some(rest) = FRAME.checked_sub(now.elapsed()) {
+            std::thread::sleep(rest);
+        }
+    }
+
+    handle.shutdown();
+    match inspector.finish() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("trtt-server: inspector: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_headless(
+    cli: &Cli,
+    recording: PathBuf,
+    bind_addr: &str,
+    disconnect_after: Option<Duration>,
+) -> ExitCode {
     if let Err(err) = orng_world::source::open(&recording) {
         eprintln!("trtt-server: cannot open {}: {err}", recording.display());
         return ExitCode::FAILURE;
     }
 
-    let bind_addr = format!("{}:{}", cli.bind, cli.port);
-    let config = ServerConfig {
-        recording: recording.clone(),
-        host_name: cli.host_name,
-        password: cli.password.clone(),
-        speed: cli.speed,
-        start_at: cli.start_at,
-        loop_playback: cli.loop_playback,
-        disconnect_after,
-        verbose: true,
-    };
-
-    let server = match TrttServer::bind(&bind_addr, config) {
+    let server = match TrttServer::bind(
+        bind_addr,
+        ServerConfig {
+            recording: recording.clone(),
+            host_name: cli.host_name.clone(),
+            password: cli.password.clone(),
+            speed: cli.speed,
+            start_at: cli.start_at,
+            loop_playback: cli.loop_playback,
+            disconnect_after,
+            live_clock: None,
+            verbose: true,
+        },
+    ) {
         Ok(s) => s,
         Err(err) => {
             eprintln!("trtt-server: failed to bind {bind_addr}: {err}");
@@ -119,7 +262,7 @@ fn main() -> ExitCode {
 
     let addr = server
         .local_addr()
-        .map_or(bind_addr, |a| a.to_string());
+        .map_or_else(|_| bind_addr.to_owned(), |a| a.to_string());
     let speed_desc = if cli.speed == 0.0 {
         "unthrottled".to_owned()
     } else {
@@ -130,7 +273,7 @@ fn main() -> ExitCode {
     } else {
         "password required"
     };
-    eprintln!("trtt-server listening on {addr}");
+    eprintln!("trtt-server listening on {addr} (headless)");
     eprintln!("  recording : {}", recording.display());
     eprintln!(
         "  playback  : {speed_desc}, start_at={}s, loop={}, auth={auth_desc}",

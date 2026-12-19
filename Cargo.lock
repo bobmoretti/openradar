@@ -4620,6 +4620,7 @@ dependencies = [
  "clap",
  "orng-acmi",
  "orng-assets",
+ "orng-inspector",
  "orng-world",
 ]
 

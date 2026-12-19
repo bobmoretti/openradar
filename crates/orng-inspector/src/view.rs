@@ -12,6 +12,8 @@ const KNOTS_PER_MPS: f32 = 1.943_844;
 #[derive(Debug, Clone, Default)]
 pub struct View {
     pub path: String,
+    /// Optional custom status box title overriding `"orng replay: <path>"`.
+    pub title: Option<String>,
     pub status: Option<Status>,
     pub stats: Stats,
     pub objects: usize,

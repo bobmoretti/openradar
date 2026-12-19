@@ -311,7 +311,11 @@ fn status_widget(view: &View) -> Paragraph<'_> {
             ]
         }
     };
-    Paragraph::new(lines).block(Block::bordered().title(format!(" orng replay: {} ", view.path)))
+    let heading = match &view.title {
+        Some(title) => format!(" {title} "),
+        None => format!(" orng replay: {} ", view.path),
+    };
+    Paragraph::new(lines).block(Block::bordered().title(heading))
 }
 
 fn draw_table(frame: &mut Frame, app: &mut App, view: &View, area: ratatui::layout::Rect) {
