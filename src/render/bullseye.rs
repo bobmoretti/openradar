@@ -228,143 +228,170 @@ impl BullseyeGrid {
             return None;
         }
 
-        let eval = |dir: DVec2| -> Option<(usize, f64, f64)> {
-            let (t_enter, t_exit) = ray_aabb_interval(self.center, dir, min_w, max_w)?;
-            let count = major_radii
-                .iter()
-                .filter(|&&r| r >= t_enter && r <= t_exit)
-                .count();
-            (count > 0).then_some((count, t_enter, t_exit))
-        };
-
-        let mag_dir = |deg: u32| -> DVec2 {
-            let (s, c) = (deg as f64 + self.mag_var_deg).to_radians().sin_cos();
-            DVec2::new(s, c)
-        };
-
         match mode {
             BullseyeLabelMode::North => {
-                let dir = mag_dir(0);
-                let (_, t_enter, t_exit) = eval(dir)?;
+                let dir = self.mag_dir(0);
+                let (_, t_enter, t_exit) = self.eval_label_ray(dir, min_w, max_w, &major_radii)?;
                 Some((dir, t_enter, t_exit))
             }
             BullseyeLabelMode::Dynamic => {
-                let mut candidates: Vec<DVec2> = Vec::with_capacity(18);
-                for deg in [0u32, 90, 180, 270] {
-                    candidates.push(mag_dir(deg));
-                }
-                if layers.bullseye_spokes {
-                    for deg in [60u32, 30, 300, 330, 120, 150, 240, 210] {
-                        candidates.push(mag_dir(deg));
-                    }
-                }
-                let view_center = (min_w + max_w) * 0.5;
-                for pt in [
-                    view_center,
-                    DVec2::new(max_w.x, max_w.y),
-                    DVec2::new(min_w.x, max_w.y),
-                    DVec2::new(max_w.x, min_w.y),
-                    DVec2::new(min_w.x, min_w.y),
-                ] {
-                    let dir = (pt - self.center).normalize_or_zero();
-                    if dir.length_squared() > 0.5 {
-                        candidates.push(dir);
-                    }
-                }
-
-                let mut best: Option<(usize, DVec2, f64, f64)> = None;
-                for dir in candidates {
-                    let Some((count, t_enter, t_exit)) = eval(dir) else {
-                        continue;
-                    };
-                    if best.is_none_or(|(best_count, ..)| count > best_count) {
-                        best = Some((count, dir, t_enter, t_exit));
-                        if count == major_radii.len() {
-                            break;
-                        }
-                    }
-                }
-                best.map(|(_, dir, t_enter, t_exit)| (dir, t_enter, t_exit))
+                self.pick_dynamic_label_ray(min_w, max_w, &major_radii, layers.bullseye_spokes)
             }
             BullseyeLabelMode::Sticky => {
-                let current = sticky_mag_deg.and_then(|deg| {
-                    let dir = mag_dir(deg);
-                    eval(dir).map(|(count, t_enter, t_exit)| (deg, dir, count, t_enter, t_exit))
-                });
+                self.pick_sticky_label_ray(min_w, max_w, &major_radii, sticky_mag_deg)
+            }
+        }
+    }
 
-                // Evaluate discrete world radials in priority order: cardinals first, then 30°
-                // radials, falling back to 10° and then snapped 1° only when zoomed deep into an
-                // off-axis sector that no coarser radial intersects.
-                let mut best: Option<(u32, DVec2, usize, f64, f64)> = None;
-                let consider =
-                    |best: &mut Option<(u32, DVec2, usize, f64, f64)>, deg: u32| {
-                        let dir = mag_dir(deg);
-                        let Some((count, t_enter, t_exit)) = eval(dir) else {
-                            return;
-                        };
-                        let span = t_exit - t_enter;
-                        let better = match *best {
-                            None => true,
-                            Some((_, _, b_count, b_enter, b_exit)) => {
-                                count > b_count
-                                    || (count == b_count && span > (b_exit - b_enter) * 1.15)
-                            }
-                        };
-                        if better {
-                            *best = Some((deg, dir, count, t_enter, t_exit));
-                        }
-                    };
+    fn mag_dir(&self, deg: u32) -> DVec2 {
+        let (s, c) = (deg as f64 + self.mag_var_deg).to_radians().sin_cos();
+        DVec2::new(s, c)
+    }
 
-                for deg in [0u32, 90, 180, 270] {
-                    consider(&mut best, deg);
-                }
-                for deg in [60u32, 30, 300, 330, 120, 150, 240, 210] {
-                    consider(&mut best, deg);
-                }
-                if best.is_none() {
-                    for step in 0..36u32 {
-                        consider(&mut best, step * 10);
-                    }
-                }
-                if best.is_none() {
-                    let view_center = (min_w + max_w) * 0.5;
-                    let delta = view_center - self.center;
-                    if delta.length_squared() > 1.0 {
-                        let true_deg = delta.x.atan2(delta.y).to_degrees();
-                        let mag = (true_deg - self.mag_var_deg).rem_euclid(360.0).round() as u32
-                            % 360;
-                        consider(&mut best, mag);
-                    }
-                }
+    fn eval_label_ray(
+        &self,
+        dir: DVec2,
+        min_w: DVec2,
+        max_w: DVec2,
+        major_radii: &[f64],
+    ) -> Option<(usize, f64, f64)> {
+        let (t_enter, t_exit) = ray_aabb_interval(self.center, dir, min_w, max_w)?;
+        let count = major_radii
+            .iter()
+            .filter(|&&r| r >= t_enter && r <= t_exit)
+            .count();
+        (count > 0).then_some((count, t_enter, t_exit))
+    }
 
-                match (current, best) {
-                    (Some((cur_deg, cur_dir, cur_count, cur_enter, cur_exit)), Some((best_deg, best_dir, best_count, best_enter, best_exit))) => {
-                        let cur_span = (cur_exit - cur_enter).max(0.0);
-                        let best_span = (best_exit - best_enter).max(0.0);
-                        let should_switch = best_deg != cur_deg
-                            && (best_count >= cur_count + 2
-                                || (cur_count == 1
-                                    && best_count >= 2
-                                    && best_span > cur_span * 1.4));
-                        if should_switch {
-                            *sticky_mag_deg = Some(best_deg);
-                            Some((best_dir, best_enter, best_exit))
-                        } else {
-                            Some((cur_dir, cur_enter, cur_exit))
-                        }
-                    }
-                    (Some((_, cur_dir, _, cur_enter, cur_exit)), None) => {
-                        Some((cur_dir, cur_enter, cur_exit))
-                    }
-                    (None, Some((best_deg, best_dir, _, best_enter, best_exit))) => {
-                        *sticky_mag_deg = Some(best_deg);
-                        Some((best_dir, best_enter, best_exit))
-                    }
-                    (None, None) => {
-                        *sticky_mag_deg = None;
-                        None
-                    }
+    fn pick_dynamic_label_ray(
+        &self,
+        min_w: DVec2,
+        max_w: DVec2,
+        major_radii: &[f64],
+        include_spokes: bool,
+    ) -> Option<(DVec2, f64, f64)> {
+        let mut candidates: Vec<DVec2> = Vec::with_capacity(18);
+        for deg in [0u32, 90, 180, 270] {
+            candidates.push(self.mag_dir(deg));
+        }
+        if include_spokes {
+            for deg in [60u32, 30, 300, 330, 120, 150, 240, 210] {
+                candidates.push(self.mag_dir(deg));
+            }
+        }
+        let view_center = (min_w + max_w) * 0.5;
+        for pt in [
+            view_center,
+            DVec2::new(max_w.x, max_w.y),
+            DVec2::new(min_w.x, max_w.y),
+            DVec2::new(max_w.x, min_w.y),
+            DVec2::new(min_w.x, min_w.y),
+        ] {
+            let dir = (pt - self.center).normalize_or_zero();
+            if dir.length_squared() > 0.5 {
+                candidates.push(dir);
+            }
+        }
+
+        let mut best: Option<(usize, DVec2, f64, f64)> = None;
+        for dir in candidates {
+            let Some((count, t_enter, t_exit)) = self.eval_label_ray(dir, min_w, max_w, major_radii)
+            else {
+                continue;
+            };
+            if best.is_some_and(|(best_count, ..)| count <= best_count) {
+                continue;
+            }
+            best = Some((count, dir, t_enter, t_exit));
+            if count == major_radii.len() {
+                break;
+            }
+        }
+        best.map(|(_, dir, t_enter, t_exit)| (dir, t_enter, t_exit))
+    }
+
+    fn pick_sticky_label_ray(
+        &self,
+        min_w: DVec2,
+        max_w: DVec2,
+        major_radii: &[f64],
+        sticky_mag_deg: &mut Option<u32>,
+    ) -> Option<(DVec2, f64, f64)> {
+        let current = sticky_mag_deg.and_then(|deg| {
+            let dir = self.mag_dir(deg);
+            self.eval_label_ray(dir, min_w, max_w, major_radii)
+                .map(|(count, t_enter, t_exit)| (deg, dir, count, t_enter, t_exit))
+        });
+
+        // Evaluate discrete world radials in priority order: cardinals first, then 30°
+        // radials, falling back to 10° and then snapped 1° only when zoomed deep into an
+        // off-axis sector that no coarser radial intersects.
+        let mut best: Option<(u32, DVec2, usize, f64, f64)> = None;
+        let consider = |best: &mut Option<(u32, DVec2, usize, f64, f64)>, deg: u32| {
+            let dir = self.mag_dir(deg);
+            let Some((count, t_enter, t_exit)) = self.eval_label_ray(dir, min_w, max_w, major_radii)
+            else {
+                return;
+            };
+            let span = t_exit - t_enter;
+            let better = match *best {
+                None => true,
+                Some((_, _, b_count, b_enter, b_exit)) => {
+                    count > b_count || (count == b_count && span > (b_exit - b_enter) * 1.15)
                 }
+            };
+            if better {
+                *best = Some((deg, dir, count, t_enter, t_exit));
+            }
+        };
+
+        for deg in [0u32, 90, 180, 270] {
+            consider(&mut best, deg);
+        }
+        for deg in [60u32, 30, 300, 330, 120, 150, 240, 210] {
+            consider(&mut best, deg);
+        }
+        if best.is_none() {
+            for step in 0..36u32 {
+                consider(&mut best, step * 10);
+            }
+        }
+        if best.is_none() {
+            let delta = (min_w + max_w) * 0.5 - self.center;
+            if delta.length_squared() > 1.0 {
+                let true_deg = delta.x.atan2(delta.y).to_degrees();
+                let mag = (true_deg - self.mag_var_deg).rem_euclid(360.0).round() as u32 % 360;
+                consider(&mut best, mag);
+            }
+        }
+
+        match (current, best) {
+            (
+                Some((cur_deg, cur_dir, cur_count, cur_enter, cur_exit)),
+                Some((best_deg, best_dir, best_count, best_enter, best_exit)),
+            ) => {
+                let cur_span = (cur_exit - cur_enter).max(0.0);
+                let best_span = (best_exit - best_enter).max(0.0);
+                let should_switch = best_deg != cur_deg
+                    && (best_count >= cur_count + 2
+                        || (cur_count == 1 && best_count >= 2 && best_span > cur_span * 1.4));
+                if should_switch {
+                    *sticky_mag_deg = Some(best_deg);
+                    Some((best_dir, best_enter, best_exit))
+                } else {
+                    Some((cur_dir, cur_enter, cur_exit))
+                }
+            }
+            (Some((_, cur_dir, _, cur_enter, cur_exit)), None) => {
+                Some((cur_dir, cur_enter, cur_exit))
+            }
+            (None, Some((best_deg, best_dir, _, best_enter, best_exit))) => {
+                *sticky_mag_deg = Some(best_deg);
+                Some((best_dir, best_enter, best_exit))
+            }
+            (None, None) => {
+                *sticky_mag_deg = None;
+                None
             }
         }
     }

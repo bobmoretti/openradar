@@ -149,120 +149,31 @@ impl ContactMenu {
                                 affiliation,
                                 overrides,
                                 ..
-                            } => {
-                                let [r, g, b] = color.0;
-                                let title = if display_name.is_empty() {
-                                    format!("{id}")
-                                } else {
-                                    display_name.clone()
-                                };
-                                ui.horizontal(|ui| {
-                                    ui.add_space(10.0);
-                                    ui.label(
-                                        RichText::new(&title)
-                                            .strong()
-                                            .color(Color32::from_rgb(r, g, b)),
-                                    );
-                                    ui.weak(affiliation_short(*affiliation));
-                                });
-                                ui.separator();
-
-                                if menu::item(ui, "Change Callsign...").clicked() {
-                                    open_callsign = Some((*id, title.clone(), overrides.clone()));
-                                    keep_open = false;
-                                }
-                                if menu::item(ui, "Change Color...").clicked() {
-                                    open_color =
-                                        Some((*id, title.clone(), *color, overrides.clone()));
-                                    keep_open = false;
-                                }
-
-                                menu::submenu(ui, "Declare Affiliation", |ui| {
-                                    for (aff, label) in [
-                                        (Affiliation::Friendly, "Friendly"),
-                                        (Affiliation::Hostile, "Hostile"),
-                                        (Affiliation::Neutral, "Neutral"),
-                                        (Affiliation::Unknown, "Unknown"),
-                                    ] {
-                                        let selected = overrides.affiliation == Some(aff);
-                                        if menu::radio_row(ui, selected, label).clicked() {
-                                            commands.push(Command::SetContactAffiliation {
-                                                id: *id,
-                                                affiliation: Some(aff),
-                                            });
-                                            keep_open = false;
-                                            ui.close();
-                                        }
-                                    }
-                                    ui.separator();
-                                    if menu::item_indented(
-                                        ui,
-                                        overrides.affiliation.is_some(),
-                                        "Auto (Reset)",
-                                    )
-                                    .clicked()
-                                    {
-                                        commands.push(Command::SetContactAffiliation {
-                                            id: *id,
-                                            affiliation: None,
-                                        });
-                                        keep_open = false;
-                                        ui.close();
-                                    }
-                                });
-
-                                ui.separator();
-                                if menu::item(ui, "Inspect Track").clicked() {
-                                    commands.push(Command::SelectTrack(Some(*id)));
-                                    keep_open = false;
-                                }
-                                if menu::item_enabled(
-                                    ui,
-                                    !overrides.is_empty(),
-                                    "Reset All Overrides",
-                                )
-                                .clicked()
-                                {
-                                    commands.push(Command::ClearContactOverrides(*id));
-                                    keep_open = false;
-                                }
-                            }
+                            } => draw_track_context_menu(
+                                ui,
+                                *id,
+                                display_name,
+                                *color,
+                                *affiliation,
+                                overrides,
+                                commands,
+                                &mut keep_open,
+                                &mut open_callsign,
+                                &mut open_color,
+                            ),
                             ContextTarget::Group {
                                 title,
                                 center_world,
                                 members,
                                 ..
-                            } => {
-                                ui.horizontal(|ui| {
-                                    ui.add_space(10.0);
-                                    ui.label(RichText::new(title).strong());
-                                });
-                                ui.separator();
-                                if menu::item(ui, "Zoom to Split").clicked() {
-                                    commands.push(Command::ZoomToPoint(*center_world));
-                                    keep_open = false;
-                                }
-                                if !members.is_empty() {
-                                    ui.separator();
-                                    ui.horizontal(|ui| {
-                                        ui.add_space(10.0);
-                                        ui.weak("Inspect member:");
-                                    });
-                                    for member in members.iter().take(8) {
-                                        let [r, g, b] = member.color.0;
-                                        if menu::item_colored(
-                                            ui,
-                                            &member.label,
-                                            Color32::from_rgb(r, g, b),
-                                        )
-                                        .clicked()
-                                        {
-                                            commands.push(Command::SelectTrack(Some(member.id)));
-                                            keep_open = false;
-                                        }
-                                    }
-                                }
-                            }
+                            } => draw_group_context_menu(
+                                ui,
+                                title,
+                                *center_world,
+                                members,
+                                commands,
+                                &mut keep_open,
+                            ),
                         }
                     });
                 });
@@ -472,5 +383,113 @@ fn affiliation_short(aff: Affiliation) -> &'static str {
         Affiliation::Hostile => "HST",
         Affiliation::Neutral => "NEU",
         Affiliation::Unknown => "UNK",
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_track_context_menu(
+    ui: &mut Ui,
+    id: ObjectId,
+    display_name: &str,
+    color: Color,
+    affiliation: Affiliation,
+    overrides: &ContactOverride,
+    commands: &mut Vec<Command>,
+    keep_open: &mut bool,
+    open_callsign: &mut Option<(ObjectId, String, ContactOverride)>,
+    open_color: &mut Option<(ObjectId, String, Color, ContactOverride)>,
+) {
+    let [r, g, b] = color.0;
+    let title = if display_name.is_empty() {
+        format!("{id}")
+    } else {
+        display_name.to_owned()
+    };
+    ui.horizontal(|ui| {
+        ui.add_space(10.0);
+        ui.label(RichText::new(&title).strong().color(Color32::from_rgb(r, g, b)));
+        ui.weak(affiliation_short(affiliation));
+    });
+    ui.separator();
+
+    if menu::item(ui, "Change Callsign...").clicked() {
+        *open_callsign = Some((id, title.clone(), overrides.clone()));
+        *keep_open = false;
+    }
+    if menu::item(ui, "Change Color...").clicked() {
+        *open_color = Some((id, title, color, overrides.clone()));
+        *keep_open = false;
+    }
+
+    menu::submenu(ui, "Declare Affiliation", |ui| {
+        for (aff, label) in [
+            (Affiliation::Friendly, "Friendly"),
+            (Affiliation::Hostile, "Hostile"),
+            (Affiliation::Neutral, "Neutral"),
+            (Affiliation::Unknown, "Unknown"),
+        ] {
+            let selected = overrides.affiliation == Some(aff);
+            if menu::radio_row(ui, selected, label).clicked() {
+                commands.push(Command::SetContactAffiliation {
+                    id,
+                    affiliation: Some(aff),
+                });
+                *keep_open = false;
+                ui.close();
+            }
+        }
+        ui.separator();
+        if menu::item_indented(ui, overrides.affiliation.is_some(), "Auto (Reset)").clicked() {
+            commands.push(Command::SetContactAffiliation {
+                id,
+                affiliation: None,
+            });
+            *keep_open = false;
+            ui.close();
+        }
+    });
+
+    ui.separator();
+    if menu::item(ui, "Inspect Track").clicked() {
+        commands.push(Command::SelectTrack(Some(id)));
+        *keep_open = false;
+    }
+    if menu::item_enabled(ui, !overrides.is_empty(), "Reset All Overrides").clicked() {
+        commands.push(Command::ClearContactOverrides(id));
+        *keep_open = false;
+    }
+}
+
+fn draw_group_context_menu(
+    ui: &mut Ui,
+    title: &str,
+    center_world: [f32; 2],
+    members: &[GroupMemberRow],
+    commands: &mut Vec<Command>,
+    keep_open: &mut bool,
+) {
+    ui.horizontal(|ui| {
+        ui.add_space(10.0);
+        ui.label(RichText::new(title).strong());
+    });
+    ui.separator();
+    if menu::item(ui, "Zoom to Split").clicked() {
+        commands.push(Command::ZoomToPoint(center_world));
+        *keep_open = false;
+    }
+    if members.is_empty() {
+        return;
+    }
+    ui.separator();
+    ui.horizontal(|ui| {
+        ui.add_space(10.0);
+        ui.weak("Inspect member:");
+    });
+    for member in members.iter().take(8) {
+        let [r, g, b] = member.color.0;
+        if menu::item_colored(ui, &member.label, Color32::from_rgb(r, g, b)).clicked() {
+            commands.push(Command::SelectTrack(Some(member.id)));
+            *keep_open = false;
+        }
     }
 }

@@ -277,25 +277,28 @@ impl Session {
         let mut line = String::new();
         loop {
             line.clear();
-            match reader.read_line(&mut line) {
-                Ok(0) => break,
-                Ok(_) => {
-                    let trimmed = line.trim_end_matches(['\r', '\n']);
-                    if let Ok(Some(record)) = parse_line(trimmed) {
-                        if let Record::Frame(t) = record {
-                            if t > target {
-                                resume_line = Some(line_idx);
-                                break;
-                            }
-                            cur_time = t;
-                        }
-                        if cur_time <= target {
-                            world.apply(&record);
-                        }
-                    }
-                    line_idx += 1;
+            let Ok(n) = reader.read_line(&mut line) else {
+                break;
+            };
+            if n == 0 {
+                break;
+            }
+            let cur_idx = line_idx;
+            line_idx += 1;
+
+            let trimmed = line.trim_end_matches(['\r', '\n']);
+            let Ok(Some(record)) = parse_line(trimmed) else {
+                continue;
+            };
+            if let Record::Frame(t) = record {
+                if t > target {
+                    resume_line = Some(cur_idx);
+                    break;
                 }
-                Err(_) => break,
+                cur_time = t;
+            }
+            if cur_time <= target {
+                world.apply(&record);
             }
         }
 
@@ -523,23 +526,9 @@ fn read_from_index(
                 return;
             }
             line.clear();
-            match reader.read_line(&mut line) {
+            let read_len = match reader.read_line(&mut line) {
                 Ok(0) => break,
-                Ok(_) => {
-                    let trimmed = line.trim_end_matches(['\r', '\n']);
-                    if let Ok(Some(record)) = parse_line(trimmed) {
-                        if let Record::Frame(t) = record {
-                            time = t;
-                        }
-                        if line_idx >= skip_lines {
-                            let item = Item::Record(time, record.to_owned());
-                            if !push(&mut queue, item, shared) {
-                                return;
-                            }
-                        }
-                    }
-                    line_idx += 1;
-                }
+                Ok(n) => n,
                 Err(e) => {
                     let _ = push(
                         &mut queue,
@@ -548,6 +537,24 @@ fn read_from_index(
                     );
                     return;
                 }
+            };
+            let _ = read_len;
+            let cur_idx = line_idx;
+            line_idx += 1;
+
+            let trimmed = line.trim_end_matches(['\r', '\n']);
+            let Ok(Some(record)) = parse_line(trimmed) else {
+                continue;
+            };
+            if let Record::Frame(t) = record {
+                time = t;
+            }
+            if cur_idx < skip_lines {
+                continue;
+            }
+            let item = Item::Record(time, record.to_owned());
+            if !push(&mut queue, item, shared) {
+                return;
             }
         }
     }

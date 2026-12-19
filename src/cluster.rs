@@ -248,22 +248,6 @@ impl ClusterState {
 
         // Separate visible airborne candidates (FixedWing / RotaryWing) from everything else.
         // Missiles, ground, sea, bullseye, and other contacts always stay unclustered.
-        struct AirCand {
-            row: usize,
-            id: ObjectId,
-            category: Category,
-            affiliation: Affiliation,
-            color: [f32; 4],
-            pos: [f32; 2],
-            screen_logical: DVec2,
-            heading_deg: f64,
-            cas_kt: f64,
-            cas_mps: f32,
-            alt_ft: f64,
-            alt_m: f32,
-            mach: f32,
-        }
-
         let mut air: Vec<AirCand> = Vec::new();
         for row in 0..len {
             let vis = visuals[row];
@@ -335,41 +319,12 @@ impl ClusterState {
                 let cand = &air[j];
                 let sticky = were_together(seed.id, cand.id);
                 let centroid_screen = sum_screen / members.len() as f64;
-
-                let compatible = match tier {
-                    ClusterTier::Kinematic => {
-                        if seed.affiliation != cand.affiliation || seed.category != cand.category {
-                            false
-                        } else {
-                            let r_lim = cfg.radius_px * if sticky { 1.25 } else { 0.90 };
-                            let h_lim = cfg.max_heading_diff_deg * if sticky { 1.35 } else { 1.0 };
-                            let s_lim = cfg.max_speed_diff_kt * if sticky { 1.35 } else { 1.0 };
-                            let a_lim = cfg.max_altitude_diff_ft * if sticky { 1.35 } else { 1.0 };
-
-                            let within_radius = seed.screen_logical.distance(cand.screen_logical)
-                                <= r_lim
-                                && centroid_screen.distance(cand.screen_logical) <= r_lim;
-                            let within_hdg =
-                                angular_diff_deg(seed.heading_deg, cand.heading_deg) <= h_lim;
-                            let within_spd = (seed.cas_kt - cand.cas_kt).abs() <= s_lim;
-                            let within_alt = !cfg.split_by_altitude
-                                || (seed.alt_ft - cand.alt_ft).abs() <= a_lim;
-                            within_radius && within_hdg && within_spd && within_alt
-                        }
-                    }
-                    ClusterTier::Summary => {
-                        let r_lim = cfg.summary_radius_px * if sticky { 1.25 } else { 0.92 };
-                        seed.screen_logical.distance(cand.screen_logical) <= r_lim
-                            && centroid_screen.distance(cand.screen_logical) <= r_lim
-                    }
-                    ClusterTier::None => false,
-                };
-
-                if compatible {
-                    used[j] = true;
-                    sum_screen += cand.screen_logical;
-                    members.push(j);
+                if !is_cluster_compatible(tier, cfg, seed, cand, centroid_screen, sticky) {
+                    continue;
                 }
+                used[j] = true;
+                sum_screen += cand.screen_logical;
+                members.push(j);
             }
 
             if members.len() == 1 {
@@ -486,6 +441,61 @@ impl ClusterState {
 }
 
 /// Shortest angular difference in degrees `[0, 180]`.
+pub(crate) struct AirCand {
+    row: usize,
+    id: ObjectId,
+    category: Category,
+    affiliation: Affiliation,
+    color: [f32; 4],
+    pos: [f32; 2],
+    screen_logical: DVec2,
+    heading_deg: f64,
+    cas_kt: f64,
+    cas_mps: f32,
+    alt_ft: f64,
+    alt_m: f32,
+    mach: f32,
+}
+
+fn is_cluster_compatible(
+    tier: ClusterTier,
+    cfg: &Clustering,
+    seed: &AirCand,
+    cand: &AirCand,
+    centroid_screen: DVec2,
+    sticky: bool,
+) -> bool {
+    match tier {
+        ClusterTier::None => false,
+        ClusterTier::Summary => {
+            let r_lim = cfg.summary_radius_px * if sticky { 1.25 } else { 0.92 };
+            seed.screen_logical.distance(cand.screen_logical) <= r_lim
+                && centroid_screen.distance(cand.screen_logical) <= r_lim
+        }
+        ClusterTier::Kinematic => {
+            if seed.affiliation != cand.affiliation || seed.category != cand.category {
+                return false;
+            }
+            let r_lim = cfg.radius_px * if sticky { 1.25 } else { 0.90 };
+            if seed.screen_logical.distance(cand.screen_logical) > r_lim
+                || centroid_screen.distance(cand.screen_logical) > r_lim
+            {
+                return false;
+            }
+            let h_lim = cfg.max_heading_diff_deg * if sticky { 1.35 } else { 1.0 };
+            if angular_diff_deg(seed.heading_deg, cand.heading_deg) > h_lim {
+                return false;
+            }
+            let s_lim = cfg.max_speed_diff_kt * if sticky { 1.35 } else { 1.0 };
+            if (seed.cas_kt - cand.cas_kt).abs() > s_lim {
+                return false;
+            }
+            let a_lim = cfg.max_altitude_diff_ft * if sticky { 1.35 } else { 1.0 };
+            !cfg.split_by_altitude || (seed.alt_ft - cand.alt_ft).abs() <= a_lim
+        }
+    }
+}
+
 pub(crate) fn angular_diff_deg(a: f64, b: f64) -> f64 {
     let d = (a - b).rem_euclid(360.0);
     if d > 180.0 { 360.0 - d } else { d }

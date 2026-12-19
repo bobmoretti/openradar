@@ -166,131 +166,9 @@ fn draw_alert_card(ui: &mut Ui, alert: &GciAlert, show_bullseye: bool) -> bool {
                     .corner_radius(CornerRadius::same(4))
                     .inner_margin(Margin::symmetric(7, 5))
                     .show(ui, |ui| {
-                        // Line 1: tier pill + optional LOCK + friendly flight name + OFFSCREEN tag.
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 5.0;
-                            Frame::NONE
-                                .fill(pill_bg)
-                                .stroke(Stroke::new(0.8, tier_fg))
-                                .corner_radius(CornerRadius::same(3))
-                                .inner_margin(Margin::symmetric(4, 1))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new(format!("{} {:>2}", t.tier.label(), t.score))
-                                            .monospace()
-                                            .size(10.5)
-                                            .color(tier_fg),
-                                    );
-                                });
-                            if t.locked_on_ref {
-                                Frame::NONE
-                                    .fill(Color32::from_rgb(0xc8, 0x22, 0x22))
-                                    .corner_radius(CornerRadius::same(3))
-                                    .inner_margin(Margin::symmetric(4, 1))
-                                    .show(ui, |ui| {
-                                        ui.label(
-                                            RichText::new("LCK")
-                                                .monospace()
-                                                .strong()
-                                                .size(10.0)
-                                                .color(Color32::from_rgb(0xff, 0xee, 0xee)),
-                                        );
-                                    });
-                            }
-                            ui.label(
-                                RichText::new(&alert.friendly_label)
-                                    .strong()
-                                    .size(12.0)
-                                    .color(Color32::from_rgb(0xf0, 0xf6, 0xff)),
-                            );
-                            if alert.offscreen {
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    Frame::NONE
-                                        .fill(Color32::from_rgba_unmultiplied(92, 62, 16, 200))
-                                        .stroke(Stroke::new(
-                                            0.8,
-                                            Color32::from_rgb(0xff, 0xb8, 0x48),
-                                        ))
-                                        .corner_radius(CornerRadius::same(3))
-                                        .inner_margin(Margin::symmetric(4, 1))
-                                        .show(ui, |ui| {
-                                            ui.label(
-                                                RichText::new("OFFSCREEN")
-                                                    .monospace()
-                                                    .size(9.2)
-                                                    .color(Color32::from_rgb(0xff, 0xd2, 0x78)),
-                                            );
-                                        });
-                                });
-                            }
-                        });
-
+                        draw_alert_header(ui, alert, tier_fg, pill_bg);
                         ui.add_space(2.0);
-
-                        // Line 2: compact radio-ready threat callout + 360° aspect arrow.
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            let grp = if t.count > 1 {
-                                format!("{}\u{00d7} {}", t.count, t.type_label)
-                            } else {
-                                t.type_label.clone()
-                            };
-                            ui.label(
-                                RichText::new(grp)
-                                    .monospace()
-                                    .size(11.0)
-                                    .color(Color32::from_rgb(0xe2, 0xec, 0xf8)),
-                            );
-                            let brg = t.braa.0.round().rem_euclid(360.0);
-                            let braa = if t.braa.1 < 10.0 {
-                                format!("{brg:03.0}\u{00b0}/{:.1}", t.braa.1)
-                            } else {
-                                format!("{brg:03.0}\u{00b0}/{:.0}", t.braa.1)
-                            };
-                            ui.label(
-                                RichText::new(braa)
-                                    .monospace()
-                                    .size(11.0)
-                                    .color(Color32::from_rgb(0xf4, 0xd8, 0x9c)),
-                            );
-                            ui.label(
-                                RichText::new(format!("FL{}", t.alt_str))
-                                    .monospace()
-                                    .size(11.0)
-                                    .color(Color32::from_rgb(0xb8, 0xc8, 0xdc)),
-                            );
-
-                            // Mini 360° aspect arrow + brevity.
-                            let asp_c = aspect_color(t.aspect_brevity);
-                            let (arrow_rect, _) =
-                                ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
-                            draw_aspect_arrow(
-                                ui.painter(),
-                                arrow_rect.center(),
-                                6.2,
-                                t.aspect_rel_deg,
-                                asp_c,
-                            );
-                            ui.label(
-                                RichText::new(t.aspect_brevity)
-                                    .monospace()
-                                    .size(11.0)
-                                    .color(asp_c),
-                            );
-
-                            if show_bullseye && let Some((be_b, be_r)) = t.bullseye {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "BE {:03.0}\u{00b0}/{:.0}",
-                                        be_b.round().rem_euclid(360.0),
-                                        be_r
-                                    ))
-                                    .monospace()
-                                    .size(10.5)
-                                    .color(Color32::from_rgb(0x88, 0x9e, 0xb6)),
-                                );
-                            }
-                        });
+                        draw_alert_threat_line(ui, &alert.threat, show_bullseye);
                     });
             },
         )
@@ -300,6 +178,146 @@ fn draw_alert_card(ui: &mut Ui, alert: &GciAlert, show_bullseye: bool) -> bool {
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text("Click to jump camera to this flight and inspect")
         .clicked()
+}
+
+fn draw_badge(
+    ui: &mut Ui,
+    text: impl Into<String>,
+    size: f32,
+    bold: bool,
+    fg: Color32,
+    bg: Color32,
+    stroke: Stroke,
+) {
+    let mut rt = RichText::new(text.into()).monospace().size(size).color(fg);
+    if bold {
+        rt = rt.strong();
+    }
+    Frame::NONE
+        .fill(bg)
+        .stroke(stroke)
+        .corner_radius(CornerRadius::same(3))
+        .inner_margin(Margin::symmetric(4, 1))
+        .show(ui, |ui| {
+            ui.label(rt);
+        });
+}
+
+fn draw_alert_header(ui: &mut Ui, alert: &GciAlert, tier_fg: Color32, pill_bg: Color32) {
+    let t = &alert.threat;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 5.0;
+        draw_badge(
+            ui,
+            format!("{} {:>2}", t.tier.label(), t.score),
+            10.5,
+            false,
+            tier_fg,
+            pill_bg,
+            Stroke::new(0.8, tier_fg),
+        );
+        if t.locked_on_ref {
+            draw_badge(
+                ui,
+                "LCK",
+                10.0,
+                true,
+                Color32::from_rgb(0xff, 0xee, 0xee),
+                Color32::from_rgb(0xc8, 0x22, 0x22),
+                Stroke::NONE,
+            );
+        }
+        ui.label(
+            RichText::new(&alert.friendly_label)
+                .strong()
+                .size(12.0)
+                .color(Color32::from_rgb(0xf0, 0xf6, 0xff)),
+        );
+        if !alert.offscreen {
+            return;
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            draw_badge(
+                ui,
+                "OFFSCREEN",
+                9.2,
+                false,
+                Color32::from_rgb(0xff, 0xd2, 0x78),
+                Color32::from_rgba_unmultiplied(92, 62, 16, 200),
+                Stroke::new(0.8, Color32::from_rgb(0xff, 0xb8, 0x48)),
+            );
+        });
+    });
+}
+
+fn draw_alert_threat_line(
+    ui: &mut Ui,
+    t: &crate::threats::ThreatCallout,
+    show_bullseye: bool,
+) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let grp = if t.count > 1 {
+            format!("{}\u{00d7} {}", t.count, t.type_label)
+        } else {
+            t.type_label.clone()
+        };
+        ui.label(
+            RichText::new(grp)
+                .monospace()
+                .size(11.0)
+                .color(Color32::from_rgb(0xe2, 0xec, 0xf8)),
+        );
+        let brg = t.braa.0.round().rem_euclid(360.0);
+        let braa = if t.braa.1 < 10.0 {
+            format!("{brg:03.0}\u{00b0}/{:.1}", t.braa.1)
+        } else {
+            format!("{brg:03.0}\u{00b0}/{:.0}", t.braa.1)
+        };
+        ui.label(
+            RichText::new(braa)
+                .monospace()
+                .size(11.0)
+                .color(Color32::from_rgb(0xf4, 0xd8, 0x9c)),
+        );
+        ui.label(
+            RichText::new(format!("FL{}", t.alt_str))
+                .monospace()
+                .size(11.0)
+                .color(Color32::from_rgb(0xb8, 0xc8, 0xdc)),
+        );
+
+        let asp_c = aspect_color(t.aspect_brevity);
+        let (arrow_rect, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+        draw_aspect_arrow(
+            ui.painter(),
+            arrow_rect.center(),
+            6.2,
+            t.aspect_rel_deg,
+            asp_c,
+        );
+        ui.label(
+            RichText::new(t.aspect_brevity)
+                .monospace()
+                .size(11.0)
+                .color(asp_c),
+        );
+
+        if show_bullseye
+            && let Some((be_b, be_r)) = t.bullseye
+        {
+            ui.label(
+                RichText::new(format!(
+                    "BE {:03.0}\u{00b0}/{:.0}",
+                    be_b.round().rem_euclid(360.0),
+                    be_r
+                ))
+                .monospace()
+                .size(10.5)
+                .color(Color32::from_rgb(0x88, 0x9e, 0xb6)),
+            );
+        }
+    });
 }
 
 fn idx_key(alert: &GciAlert) -> u64 {
