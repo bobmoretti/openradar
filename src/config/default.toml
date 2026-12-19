@@ -150,7 +150,7 @@ bullseye = 0.9
 annotations = 1.15
 hud = 1.0
 
-# Custom per-category contact label templates (edited visually in View -> Track Labels).
+# Custom per-category contact label templates (edited visually in View -> Label Editor).
 # Slots: top_left, top, top_right, left, right, bottom_left, bottom, bottom_right.
 [labels.fixed_wing_friendly.right]
 format = "{name}\n{fl} {spd}"
@@ -228,6 +228,7 @@ fit_theater = ["Home"]
 toggle_map = ["KeyT"]
 toggle_settings = ["F1"]
 toggle_notepad = ["KeyN"]
+toggle_label_editor = ["KeyL"]
 toggle_pause = ["Space"]
 toggle_clustering = ["KeyC"]
 toggle_trails = ["KeyH"]

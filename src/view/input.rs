@@ -96,6 +96,7 @@ impl Held {
             | Action::ToggleMap
             | Action::ToggleSettings
             | Action::ToggleNotepad
+            | Action::ToggleLabelEditor
             | Action::TogglePause
             | Action::ToggleClustering
             | Action::ToggleTrails

@@ -1,4 +1,4 @@
-//! Visual 3x3 Track Labels editor with live sample preview, presets, Copy From..., Undo history,
+//! Visual 3x3 Label Editor with live sample preview, presets, Copy From..., Undo history,
 //! syntax diagnostics, and clickable token chips.
 
 use egui::{
@@ -59,7 +59,7 @@ impl TrackLabelsWindow {
         let mut edited = original.clone();
         let mut changed = false;
 
-        egui::Window::new("Track Labels")
+        egui::Window::new("Label Editor")
             .open(&mut open)
             .resizable(true)
             .default_size(Vec2::new(580.0, 610.0))
@@ -515,7 +515,7 @@ impl TrackLabelsWindow {
         let mut changed = false;
         ui.horizontal(|ui| {
             ui.label(RichText::new("Insert Token").strong());
-            ui.weak("(also supports Python specs like {hdg:03}, {mach:.2}, {be_rng:.1f})");
+            ui.weak("(format specs supported: {hdg:03}, {mach:.2}, {be_rng:.1f})");
         });
         ui.add_space(2.0);
 

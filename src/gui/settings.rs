@@ -96,7 +96,7 @@ impl Settings {
                                 ui.weak(text);
                             }
                             if name == "labels" {
-                                ui.label("Edited visually in View -> Track Labels.");
+                                ui.label("Edited visually in View -> Label Editor.");
                             } else {
                                 edit(
                                     ui,

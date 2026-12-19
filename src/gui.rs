@@ -283,6 +283,10 @@ impl Gui {
         self.notepad.open = !self.notepad.open;
     }
 
+    pub fn toggle_label_editor(&mut self) {
+        self.track_labels.open = !self.track_labels.open;
+    }
+
     /// Opens the Custom Map dialog pre-populated with a picked or drag-and-dropped image file.
     pub fn set_picked_map_path(&mut self, path: &Path, overrides: &BTreeMap<String, MapInfo>) {
         self.custom_map.set_picked_path(path, overrides);
@@ -501,7 +505,14 @@ fn view_menu(
         track_info.open = !track_info.open;
         ui.close();
     }
-    if menu::toggle_item(ui, track_labels.open, "Track Labels", "").clicked() {
+    if menu::toggle_item(
+        ui,
+        track_labels.open,
+        "Label Editor",
+        &first_shortcut(&keys.toggle_label_editor),
+    )
+    .clicked()
+    {
         track_labels.open = !track_labels.open;
         ui.close();
     }
@@ -681,7 +692,13 @@ fn layers_menu(
     });
     changed |= menu::checkbox(ui, &mut layers.lock_lines, "Lock Lines").changed();
     changed |= menu::checkbox(ui, &mut layers.surface_labels, "Ground / Sea Labels").changed();
-    if menu::item_indented(ui, true, "Track Labels...").clicked() {
+    if menu::item_shortcut_indented(
+        ui,
+        "Label Editor...",
+        &first_shortcut(&keys.toggle_label_editor),
+    )
+    .clicked()
+    {
         track_labels.open = true;
         ui.close();
     }

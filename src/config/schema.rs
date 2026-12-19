@@ -1073,6 +1073,7 @@ pub enum Action {
     ToggleMap,
     ToggleSettings,
     ToggleNotepad,
+    ToggleLabelEditor,
     TogglePause,
     ToggleClustering,
     ToggleTrails,
@@ -1115,6 +1116,9 @@ pub struct Keys {
     /// Show or hide the GCI scratchpad window.
     #[garde(skip)]
     pub toggle_notepad: Vec<KeyChord>,
+    /// Show or hide the label editor window.
+    #[garde(skip)]
+    pub toggle_label_editor: Vec<KeyChord>,
     /// Pause or resume replay playback.
     #[garde(skip)]
     pub toggle_pause: Vec<KeyChord>,
@@ -1154,6 +1158,7 @@ impl Keys {
             (&self.toggle_map, Action::ToggleMap),
             (&self.toggle_settings, Action::ToggleSettings),
             (&self.toggle_notepad, Action::ToggleNotepad),
+            (&self.toggle_label_editor, Action::ToggleLabelEditor),
             (&self.toggle_pause, Action::TogglePause),
             (&self.toggle_clustering, Action::ToggleClustering),
             (&self.toggle_trails, Action::ToggleTrails),
@@ -1196,6 +1201,7 @@ impl Default for Keys {
             toggle_map: keys(&[KeyCode::KeyT]),
             toggle_settings: keys(&[KeyCode::F1]),
             toggle_notepad: keys(&[KeyCode::KeyN]),
+            toggle_label_editor: keys(&[KeyCode::KeyL]),
             toggle_pause: keys(&[KeyCode::Space]),
             toggle_clustering: keys(&[KeyCode::KeyC]),
             toggle_trails: keys(&[KeyCode::KeyH]),

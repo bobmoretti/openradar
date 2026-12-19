@@ -1,5 +1,5 @@
-//! Pre-compiled custom track label templates supporting plain tokens, Python-style numeric
-//! format specifiers (`{hdg:03}`, `{mach:.2}`, `{be_rng:.1}`), and `{?token:...}` conditionals.
+//! Pre-compiled custom track label templates supporting plain tokens, numeric format
+//! specifiers (`{hdg:03}`, `{mach:.2}`, `{be_rng:.1}`), and `{?token:...}` conditionals.
 
 use std::fmt::Write;
 
@@ -12,7 +12,7 @@ use crate::tactical::{
 };
 use crate::threats;
 
-/// One built-in named template preset in the Track Labels editor.
+/// One built-in named template preset in the Label Editor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LabelPreset {
     DefaultGci,
@@ -115,7 +115,7 @@ impl LabelPreset {
     }
 }
 
-/// Documentation entry for clickable token chips in the Track Labels editor.
+/// Documentation entry for clickable token chips in the Label Editor.
 pub struct TokenDoc {
     pub category: &'static str,
     pub snippet: &'static str,
@@ -213,7 +213,7 @@ impl FieldKey {
     }
 }
 
-/// Optional Python-style numeric format specifier (e.g. `:03`, `:.2`, `:05.1f`, `:d`).
+/// Optional numeric format specifier (e.g. `:03`, `:.2`, `:05.1f`, `:d`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct NumFmt {
     zero_pad: bool,
@@ -536,7 +536,7 @@ impl<'a> LabelContext<'a> {
         }
     }
 
-    /// Realistic sample contact used for live preview inside the 3x3 Track Labels editor.
+    /// Realistic sample contact used for live preview inside the 3x3 Label Editor.
     pub fn sample(group: LabelGroup) -> Self {
         match group {
             LabelGroup::FixedWingFriendly => Self {
@@ -912,7 +912,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn renders_tokens_python_format_specifiers_and_conditionals() {
+    fn renders_tokens_format_specifiers_and_conditionals() {
         let ctx = LabelContext::sample(LabelGroup::FixedWingFriendly);
 
         let tpl = CompiledTemplate::parse("{name}\n{fl} {spd} {hdg:03}").unwrap();
