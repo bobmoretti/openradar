@@ -408,15 +408,15 @@ impl TrackLabelsWindow {
         paint_sample_symbol(&painter, sym_center, self.active_group);
 
         // Compact hover-preview toggle pinned at bottom of center cell.
+        // Use `new_child` so this overlay doesn't mutate the parent horizontal row's cursor.
         let toggle_rect = Rect::from_min_max(
             Pos2::new(rect.left() + 8.0, rect.bottom() - 22.0),
             Pos2::new(rect.right() - 8.0, rect.bottom() - 3.0),
         );
-        ui.scope_builder(egui::UiBuilder::new().max_rect(toggle_rect), |ui| {
-            ui.centered_and_justified(|ui| {
-                ui.toggle_value(&mut self.preview_hover, "Preview Hover")
-                    .on_hover_text("Toggle Hover / Selected preview for hover-only slots");
-            });
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(toggle_rect));
+        child.centered_and_justified(|ui| {
+            ui.toggle_value(&mut self.preview_hover, "Preview Hover")
+                .on_hover_text("Toggle Hover / Selected preview for hover-only slots");
         });
     }
 

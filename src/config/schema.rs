@@ -704,14 +704,14 @@ impl LabelSlot {
     /// Returns `(dx_sign, dy_sign, align_x, align_y)` relative to the contact marker center.
     pub fn anchor_layout(self) -> (f32, f32, f32, f32) {
         match self {
-            Self::TopLeft => (-0.85, -0.85, 1.0, 1.0),
+            Self::TopLeft => (-1.0, -0.85, 1.0, 1.0),
             Self::Top => (0.0, -1.0, 0.5, 1.0),
-            Self::TopRight => (0.85, -0.85, 0.0, 1.0),
+            Self::TopRight => (1.0, -0.85, 0.0, 1.0),
             Self::Left => (-1.0, 0.0, 1.0, 0.5),
             Self::Right => (1.0, 0.0, 0.0, 0.5),
-            Self::BottomLeft => (-0.85, 0.85, 1.0, 0.0),
+            Self::BottomLeft => (-1.0, 0.85, 1.0, 0.0),
             Self::Bottom => (0.0, 1.0, 0.5, 0.0),
-            Self::BottomRight => (0.85, 0.85, 0.0, 0.0),
+            Self::BottomRight => (1.0, 0.85, 0.0, 0.0),
         }
     }
 }
