@@ -10,6 +10,7 @@ pub mod live;
 mod projection;
 pub mod session;
 pub mod source;
+pub mod trails;
 mod world;
 
 pub use entities::{Dirty, Entities, Flight, Handle, Kinematics, LockTargets, Meta, Visual};
@@ -18,5 +19,6 @@ pub use kind::Kind;
 pub use live::{DEFAULT_TRTT_PORT, LiveConfig, LiveSession, LiveState, LiveStatus};
 pub use orng_acmi::ObjectId;
 pub use projection::Projection;
-pub use session::{Playback, Session, Status, TickStats};
+pub use session::{Playback, Session, Status, TickStats, TimelineEvent, TimelineEventKind};
+pub use trails::{MAX_TRAIL_RETENTION_S, TrailHistory, TrailSample, sample_position_at};
 pub use world::{EventLog, Globals, Stats, World};

@@ -43,6 +43,7 @@ sea = true
 bullseye = true
 bullseye_spokes = true
 velocity_vectors = true
+trails = true
 lock_lines = true
 surface_labels = false
 annotations = true
@@ -76,6 +77,17 @@ orange = "#ff8c38"
 white = "#e8eef5"
 brown = "#c48f65"
 black = "#8a93a6"
+
+[trails]
+# Track history trail style ("line" or "dots"), scope ("all_air_and_missiles", "all_air", "selected_only"),
+# duration in seconds (10 to 600), line/dot geometry, and head opacity.
+style = "line"
+scope = "all_air_and_missiles"
+duration_s = 60.0
+line_width = 1.6
+dot_interval_s = 5.0
+dot_size = 3.0
+opacity = 0.75
 
 [clustering]
 # Zoom thresholds (logical px/NM) for kinematic formation clustering and theater summary/furball pills.
@@ -190,7 +202,12 @@ toggle_map = ["KeyT"]
 toggle_settings = ["F1"]
 toggle_pause = ["Space"]
 toggle_clustering = ["KeyC"]
+toggle_trails = ["KeyH"]
 cycle_alert_beacons = ["KeyB"]
+seek_back = ["BracketLeft"]
+seek_forward = ["BracketRight"]
+seek_back_large = ["Shift+BracketLeft"]
+seek_forward_large = ["Shift+BracketRight"]
 
 [mouse]
 # Buttons that drag the map: "left", "right", "middle", "back", "forward".

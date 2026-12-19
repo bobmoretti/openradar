@@ -1,22 +1,26 @@
-//! Playback with background parsing. A reader thread sends owned records through a
-//! single-producer/single-consumer ring. The owner thread manages the [`World`] and playback
-//! clock. Each [`Session::tick`] applies records whose timestamps are due.
+//! Playback with background parsing, single-pass keyframe indexing, and fast timeline seeking.
+//!
+//! A reader thread sends owned records through a single-producer/single-consumer ring while a
+//! parallel indexer thread builds sparse [`World`] keyframes (including rolling trail history)
+//! and compressed segment chunks in a single pass. Once indexed, [`Session::seek`] jumps to any
+//! timestamp forward or backward in milliseconds without re-reading disk.
 
 use std::{
-    io::{self, BufRead},
+    io::{self, BufRead, BufReader, Write},
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread::JoinHandle,
     time::{Duration, Instant},
 };
 
+use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
 use orng_acmi::{Lines, OwnedRecord, Record, parse_line};
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 
-use crate::{World, source};
+use crate::{Kind, World, source};
 
 /// Records the reader may parse ahead of the clock (~1.8 MB; about 4 s of a busy recording at
 /// 16x). When full, the reader waits; records are never dropped.
@@ -24,6 +28,11 @@ pub const QUEUE_CAPACITY: usize = 16 * 1024;
 
 pub const MIN_SPEED: f64 = 0.25;
 pub const MAX_SPEED: f64 = 64.0;
+
+/// Initial simulation-time span per keyframe segment during background indexing.
+const INITIAL_SEGMENT_INTERVAL_S: f64 = 30.0;
+/// Cap on keyframes before widening segment duration so multi-hour missions stay memory-bounded.
+const MAX_SEGMENTS_BEFORE_WIDEN: usize = 120;
 
 enum Item {
     /// Record with its recording timestamp.
@@ -37,6 +46,57 @@ struct ReaderStats {
     stop: AtomicBool,
     lines: AtomicU64,
     parse_errors: AtomicU64,
+}
+
+#[derive(Default)]
+struct IndexShared {
+    stop: AtomicBool,
+    /// `f64::to_bits` of the latest timestamp scanned so far (`NaN` until first frame).
+    scanned_end_bits: AtomicU64,
+    result: Mutex<Option<Arc<TimelineIndex>>>,
+}
+
+impl IndexShared {
+    fn new() -> Self {
+        Self {
+            stop: AtomicBool::new(false),
+            scanned_end_bits: AtomicU64::new(f64::NAN.to_bits()),
+            result: Mutex::new(None),
+        }
+    }
+}
+
+/// Kind of tactical event highlighted on the replay timeline scrubber.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimelineEventKind {
+    /// A missile entered the recording.
+    Launch,
+    /// A non-munition tactical unit was destroyed.
+    Kill,
+}
+
+/// One notable combat event positioned on the replay timeline.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TimelineEvent {
+    pub time: f64,
+    pub kind: TimelineEventKind,
+    pub label: String,
+}
+
+struct Segment {
+    start_time: f64,
+    /// World state (including rolling trail history) right before this segment's first frame.
+    keyframe: World,
+    /// Fast-deflated logical ACMI lines (one `\n`-terminated record per line) in this segment.
+    compressed_lines: Vec<u8>,
+}
+
+/// Completed single-pass index of a recording enabling instant seeking and timeline event markers.
+struct TimelineIndex {
+    start_time: Option<f64>,
+    end_time: Option<f64>,
+    segments: Vec<Segment>,
+    events: Vec<TimelineEvent>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +116,12 @@ pub struct Status {
     pub playback: Playback,
     /// Recording time, seconds.
     pub sim_time: f64,
+    /// Earliest frame timestamp in the recording, once indexed.
+    pub start_time: Option<f64>,
+    /// Final frame timestamp in the recording, once indexed.
+    pub end_time: Option<f64>,
+    /// True once background indexing has completed and seeking is available.
+    pub indexed: bool,
     pub speed: f64,
     /// Records parsed but not yet due.
     pub queued: usize,
@@ -70,12 +136,23 @@ pub struct TickStats {
     pub apply_time: Duration,
 }
 
+/// Position inside [`TimelineIndex`] where streaming should resume lazily after a seek.
+#[derive(Clone, Copy)]
+struct ResumeCursor {
+    seg_idx: usize,
+    line_idx: usize,
+}
+
 pub struct Session {
     path: PathBuf,
     world: World,
     queue: Consumer<Item>,
     reader: Option<JoinHandle<()>>,
-    shared: Arc<ReaderStats>,
+    reader_shared: Arc<ReaderStats>,
+    indexer: Option<JoinHandle<()>>,
+    index_shared: Arc<IndexShared>,
+    index: Option<Arc<TimelineIndex>>,
+    resume_cursor: Option<ResumeCursor>,
     sim_now: Option<f64>,
     speed: f64,
     paused: bool,
@@ -83,23 +160,36 @@ pub struct Session {
 }
 
 impl Session {
-    /// Opens a recording (plain or zipped ACMI) and starts parsing it in the background.
-    /// `paused` selects whether playback pauses at the first frame.
+    /// Opens a recording (plain or zipped ACMI) and starts parsing and indexing it in the
+    /// background.
     pub fn open(path: impl Into<PathBuf>) -> io::Result<Self> {
         let path = path.into();
         let source = source::open(&path)?;
         let (producer, queue) = RingBuffer::new(QUEUE_CAPACITY);
-        let shared = Arc::new(ReaderStats::default());
-        let reader_shared = Arc::clone(&shared);
+        let reader_shared = Arc::new(ReaderStats::default());
+        let rs = Arc::clone(&reader_shared);
         let reader = std::thread::Builder::new()
             .name("acmi-reader".into())
-            .spawn(move || read(source, producer, &reader_shared))?;
+            .spawn(move || read(source, producer, &rs))?;
+
+        let index_shared = Arc::new(IndexShared::new());
+        let is = Arc::clone(&index_shared);
+        let index_path = path.clone();
+        let indexer = std::thread::Builder::new()
+            .name("acmi-indexer".into())
+            .spawn(move || build_index(&index_path, &is))
+            .ok();
+
         Ok(Self {
             path,
             world: World::new(),
             queue,
             reader: Some(reader),
-            shared,
+            reader_shared,
+            indexer,
+            index_shared,
+            index: None,
+            resume_cursor: None,
             sim_now: None,
             speed: 1.0,
             paused: false,
@@ -140,10 +230,117 @@ impl Session {
         self.speed = speed.clamp(MIN_SPEED, MAX_SPEED);
     }
 
+    /// Returns true once the background indexer has finished and seeking is ready.
+    pub fn is_indexed(&mut self) -> bool {
+        self.poll_index();
+        self.index.is_some()
+    }
+
+    /// Notable combat events (missile launches and destructions) extracted during indexing.
+    pub fn timeline_events(&self) -> &[TimelineEvent] {
+        self.index.as_deref().map_or(&[], |idx| &idx.events)
+    }
+
+    /// Jumps directly to `target_time` (clamped to the recording's span), restoring exact
+    /// [`World`] state and rolling trail history from the nearest keyframe.
+    ///
+    /// Returns `false` if the recording has not finished indexing yet or contains no frames.
+    pub fn seek(&mut self, target_time: f64) -> bool {
+        self.poll_index();
+        let Some(index) = self.index.clone() else {
+            return false;
+        };
+        let (Some(start), Some(end)) = (index.start_time, index.end_time) else {
+            return false;
+        };
+        if index.segments.is_empty() {
+            return false;
+        }
+
+        let target = target_time.clamp(start, end);
+        self.stop_reader();
+
+        // Find the latest segment whose start_time <= target.
+        let seg_idx = index
+            .segments
+            .partition_point(|s| s.start_time <= target)
+            .saturating_sub(1);
+        let seg = &index.segments[seg_idx];
+
+        let mut world = seg.keyframe.clone();
+        let mut resume_line: Option<usize> = None;
+        let mut line_idx = 0usize;
+        let mut cur_time = seg.start_time;
+
+        let decoder = DeflateDecoder::new(&seg.compressed_lines[..]);
+        let mut reader = BufReader::new(decoder);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) => break,
+                Ok(_) => {
+                    let trimmed = line.trim_end_matches(['\r', '\n']);
+                    if let Ok(Some(record)) = parse_line(trimmed) {
+                        if let Record::Frame(t) = record {
+                            if t > target {
+                                resume_line = Some(line_idx);
+                                break;
+                            }
+                            cur_time = t;
+                        }
+                        if cur_time <= target {
+                            world.apply(&record);
+                        }
+                    }
+                    line_idx += 1;
+                }
+                Err(_) => break,
+            }
+        }
+
+        self.world = world;
+        self.sim_now = Some(target);
+
+        let next_cursor = if let Some(line) = resume_line {
+            Some(ResumeCursor {
+                seg_idx,
+                line_idx: line,
+            })
+        } else if seg_idx + 1 < index.segments.len() {
+            Some(ResumeCursor {
+                seg_idx: seg_idx + 1,
+                line_idx: 0,
+            })
+        } else {
+            None
+        };
+
+        self.resume_cursor = next_cursor;
+        if next_cursor.is_none() {
+            self.finished = Some(Playback::Ended);
+        } else {
+            self.finished = None;
+        }
+        true
+    }
+
     /// Advances the clock by `dt` of wall time (scaled by speed, unless paused or finished) and
     /// applies every queued record that is now due.
     pub fn tick(&mut self, dt: Duration) -> TickStats {
         let start = Instant::now();
+        self.poll_index();
+
+        // Lazily spawn the segment reader once playback resumes after a seek, avoiding thread
+        // churn during live scrubber dragging or paused stepping.
+        if !self.paused
+            && self.finished.is_none()
+            && let Some(cursor) = self.resume_cursor.take()
+            && let Some(index) = self.index.clone()
+        {
+            self.spawn_index_reader(index, cursor);
+        }
+
         if let Some(now) = &mut self.sim_now
             && self.finished.is_none()
             && !self.paused
@@ -192,22 +389,81 @@ impl Session {
             (None, Some(_)) if self.paused => Playback::Paused,
             (None, Some(_)) => Playback::Playing,
         };
+        let (start_time, end_time, indexed) = if let Some(idx) = &self.index {
+            (idx.start_time, idx.end_time, true)
+        } else {
+            let scanned = f64::from_bits(self.index_shared.scanned_end_bits.load(Ordering::Relaxed));
+            (None, scanned.is_finite().then_some(scanned), false)
+        };
         Status {
             playback,
             sim_time: self.sim_now.unwrap_or(0.0),
+            start_time,
+            end_time,
+            indexed,
             speed: self.speed,
             queued: self.queue.slots(),
-            lines_read: self.shared.lines.load(Ordering::Relaxed),
-            parse_errors: self.shared.parse_errors.load(Ordering::Relaxed),
+            lines_read: self.reader_shared.lines.load(Ordering::Relaxed),
+            parse_errors: self.reader_shared.parse_errors.load(Ordering::Relaxed),
         }
+    }
+
+    fn poll_index(&mut self) {
+        if self.index.is_some() {
+            return;
+        }
+        if let Ok(guard) = self.index_shared.result.try_lock()
+            && let Some(idx) = guard.as_ref()
+        {
+            self.index = Some(Arc::clone(idx));
+            if let Some(handle) = self.indexer.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    fn stop_reader(&mut self) {
+        self.reader_shared.stop.store(true, Ordering::Relaxed);
+        let (_dummy_p, dummy_c) = RingBuffer::new(1);
+        // Dropping the old consumer immediately unblocks a full ring-buffer producer.
+        self.queue = dummy_c;
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+    }
+
+    fn spawn_index_reader(&mut self, index: Arc<TimelineIndex>, cursor: ResumeCursor) {
+        self.stop_reader();
+        let (producer, queue) = RingBuffer::new(QUEUE_CAPACITY);
+        let prev_lines = self.reader_shared.lines.load(Ordering::Relaxed);
+        let prev_errors = self.reader_shared.parse_errors.load(Ordering::Relaxed);
+        let reader_shared = Arc::new(ReaderStats {
+            stop: AtomicBool::new(false),
+            lines: AtomicU64::new(prev_lines),
+            parse_errors: AtomicU64::new(prev_errors),
+        });
+        let rs = Arc::clone(&reader_shared);
+        let reader = std::thread::Builder::new()
+            .name("acmi-index-reader".into())
+            .spawn(move || read_from_index(&index, cursor, producer, &rs))
+            .ok();
+        self.queue = queue;
+        self.reader_shared = reader_shared;
+        self.reader = reader;
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        self.shared.stop.store(true, Ordering::Relaxed);
+        self.reader_shared.stop.store(true, Ordering::Relaxed);
+        self.index_shared.stop.store(true, Ordering::Relaxed);
+        let (_dummy_p, dummy_c) = RingBuffer::new(1);
+        self.queue = dummy_c;
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
+        }
+        if let Some(indexer) = self.indexer.take() {
+            let _ = indexer.join();
         }
     }
 }
@@ -217,6 +473,9 @@ fn read(source: Box<dyn BufRead + Send>, mut queue: Producer<Item>, shared: &Rea
     let mut lines = Lines::new(source);
     let mut time = f64::NEG_INFINITY;
     loop {
+        if shared.stop.load(Ordering::Relaxed) {
+            return;
+        }
         let item = match lines.next_line() {
             Ok(Some(line)) => {
                 shared.lines.fetch_add(1, Ordering::Relaxed);
@@ -244,6 +503,254 @@ fn read(source: Box<dyn BufRead + Send>, mut queue: Producer<Item>, shared: &Rea
     }
 }
 
+/// Reader thread after a seek: streams directly from in-memory compressed segments without disk I/O.
+fn read_from_index(
+    index: &TimelineIndex,
+    cursor: ResumeCursor,
+    mut queue: Producer<Item>,
+    shared: &ReaderStats,
+) {
+    for (offset, seg) in index.segments[cursor.seg_idx..].iter().enumerate() {
+        let skip_lines = if offset == 0 { cursor.line_idx } else { 0 };
+        let decoder = DeflateDecoder::new(&seg.compressed_lines[..]);
+        let mut reader = BufReader::new(decoder);
+        let mut line = String::new();
+        let mut line_idx = 0usize;
+        let mut time = seg.start_time;
+
+        loop {
+            if shared.stop.load(Ordering::Relaxed) {
+                return;
+            }
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) => break,
+                Ok(_) => {
+                    let trimmed = line.trim_end_matches(['\r', '\n']);
+                    if let Ok(Some(record)) = parse_line(trimmed) {
+                        if let Record::Frame(t) = record {
+                            time = t;
+                        }
+                        if line_idx >= skip_lines {
+                            let item = Item::Record(time, record.to_owned());
+                            if !push(&mut queue, item, shared) {
+                                return;
+                            }
+                        }
+                    }
+                    line_idx += 1;
+                }
+                Err(e) => {
+                    let _ = push(
+                        &mut queue,
+                        Item::Failed(format!("decompressing timeline segment: {e}")),
+                        shared,
+                    );
+                    return;
+                }
+            }
+        }
+    }
+    let _ = push(&mut queue, Item::End, shared);
+}
+
+/// Background single-pass indexer: scans the recording once to capture full duration, sparse
+/// [`World`] keyframes (including trail history), compressed segment chunks, and combat events.
+fn build_index(path: &Path, shared: &IndexShared) {
+    let Ok(source) = source::open(path) else {
+        return;
+    };
+    let mut lines = Lines::new(source);
+    let mut world = World::new();
+    let mut segments: Vec<Segment> = Vec::new();
+    let mut events: Vec<TimelineEvent> = Vec::new();
+
+    let mut start_time: Option<f64> = None;
+    let mut end_time: Option<f64> = None;
+    let mut cur_time = 0.0_f64;
+
+    let mut seg_interval = INITIAL_SEGMENT_INTERVAL_S;
+    let mut seg_start: Option<f64> = None;
+    let mut seg_keyframe: Option<World> = None;
+    let mut seg_encoder: Option<DeflateEncoder<Vec<u8>>> = None;
+
+    let mut line_count = 0u64;
+    loop {
+        if line_count & 0x3ff == 0 && shared.stop.load(Ordering::Relaxed) {
+            return;
+        }
+        line_count += 1;
+
+        let line = match lines.next_line() {
+            Ok(Some(line)) => line,
+            Ok(None) => break,
+            Err(_) => return,
+        };
+        let Ok(Some(record)) = parse_line(line) else {
+            continue;
+        };
+
+        if let Record::Frame(t) = record {
+            if start_time.is_none() {
+                start_time = Some(t);
+            }
+            end_time = Some(t);
+            cur_time = t;
+            shared
+                .scanned_end_bits
+                .store(t.to_bits(), Ordering::Relaxed);
+
+            let should_split = match seg_start {
+                None => true,
+                Some(s0) => t - s0 >= seg_interval,
+            };
+            if should_split {
+                if let (Some(s0), Some(kf), Some(enc)) =
+                    (seg_start.take(), seg_keyframe.take(), seg_encoder.take())
+                {
+                    if let Ok(compressed_lines) = enc.finish() {
+                        segments.push(Segment {
+                            start_time: s0,
+                            keyframe: kf,
+                            compressed_lines,
+                        });
+                    }
+                    if segments.len() >= MAX_SEGMENTS_BEFORE_WIDEN {
+                        seg_interval *= 2.0;
+                    }
+                }
+                seg_start = Some(t);
+                seg_keyframe = Some(world.clone());
+                seg_encoder = Some(DeflateEncoder::new(Vec::new(), Compression::fast()));
+            }
+        }
+
+        // Write every logical line after the first frame into the active compressed segment.
+        if let Some(enc) = seg_encoder.as_mut() {
+            let _ = enc.write_all(line.as_bytes());
+            let _ = enc.write_all(b"\n");
+        }
+
+        // Capture combat timeline events before/after applying to the indexing world.
+        match &record {
+            Record::Global(g) => {
+                if let Some(ev) = &g.event
+                    && (ev.name.eq_ignore_ascii_case("Destroyed")
+                        || ev.name.eq_ignore_ascii_case("HasBeenDestroyed"))
+                {
+                    maybe_push_kill_event(&world, cur_time, ev, &mut events);
+                }
+                world.apply(&record);
+            }
+            Record::Update(id, _) => {
+                let prev_was_missile = world
+                    .entities()
+                    .row_of(*id)
+                    .is_some_and(|r| world.entities().visual()[r].kind.contains(Kind::MISSILE));
+                world.apply(&record);
+                if !prev_was_missile
+                    && let Some(row) = world.entities().row_of(*id)
+                    && world.entities().visual()[row].kind.contains(Kind::MISSILE)
+                {
+                    let m = world.entities().meta()[row];
+                    let v = world.entities().visual()[row];
+                    let name = first_non_empty(&[world.str(m.name), world.str(m.callsign)])
+                        .unwrap_or("Missile");
+                    let coal = world.str(v.coalition);
+                    let label = if coal.is_empty() {
+                        format!("Launch: {name}")
+                    } else {
+                        format!("Launch: {name} ({coal})")
+                    };
+                    events.push(TimelineEvent {
+                        time: cur_time,
+                        kind: TimelineEventKind::Launch,
+                        label,
+                    });
+                }
+            }
+            _ => world.apply(&record),
+        }
+    }
+
+    if shared.stop.load(Ordering::Relaxed) {
+        return;
+    }
+
+    if let (Some(s0), Some(kf), Some(enc)) = (seg_start, seg_keyframe, seg_encoder)
+        && let Ok(compressed_lines) = enc.finish()
+    {
+        segments.push(Segment {
+            start_time: s0,
+            keyframe: kf,
+            compressed_lines,
+        });
+    }
+
+    let index = Arc::new(TimelineIndex {
+        start_time,
+        end_time,
+        segments,
+        events,
+    });
+    if let Ok(mut guard) = shared.result.lock() {
+        *guard = Some(index);
+    }
+}
+
+fn maybe_push_kill_event(
+    world: &World,
+    time: f64,
+    ev: &orng_acmi::Event<&str>,
+    out: &mut Vec<TimelineEvent>,
+) {
+    let primary_id = ev.object_ids().next();
+    let target_label = if let Some(id) = primary_id
+        && let Some(row) = world.entities().row_of(id)
+    {
+        let kind = world.entities().visual()[row].kind;
+        // Skip munition / decoy self-destructions so red kill ticks reflect tactical losses.
+        if kind.intersects(
+            Kind::MISSILE
+                | Kind::ROCKET
+                | Kind::BOMB
+                | Kind::CHAFF
+                | Kind::FLARE
+                | Kind::DECOY
+                | Kind::PROJECTILE
+                | Kind::EXPLOSION,
+        ) {
+            return;
+        }
+        let m = world.entities().meta()[row];
+        let v = world.entities().visual()[row];
+        let name = first_non_empty(&[world.str(m.callsign), world.str(m.name), world.str(m.pilot)])
+            .unwrap_or("Contact");
+        let coal = world.str(v.coalition);
+        if coal.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{name} ({coal})")
+        }
+    } else if !ev.text.is_empty() {
+        ev.text.to_owned()
+    } else if let Some(id) = primary_id {
+        format!("{id}")
+    } else {
+        "Contact".to_owned()
+    };
+
+    out.push(TimelineEvent {
+        time,
+        kind: TimelineEventKind::Kill,
+        label: format!("Destroyed: {target_label}"),
+    });
+}
+
+fn first_non_empty<'a>(candidates: &[&'a str]) -> Option<&'a str> {
+    candidates.iter().copied().find(|s| !s.trim().is_empty())
+}
+
 /// Waits for queue capacity. Returns false if the consumer has disconnected.
 fn push(queue: &mut Producer<Item>, mut item: Item, shared: &ReaderStats) -> bool {
     loop {
@@ -263,15 +770,19 @@ fn push(queue: &mut Producer<Item>, mut item: Item, shared: &ReaderStats) -> boo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ObjectId;
 
     fn recording(name: &str, text: &str) -> PathBuf {
-        let path = std::env::temp_dir().join(format!("orng-session-{name}-{}.acmi", std::process::id()));
+        let path = std::env::temp_dir().join(format!(
+            "orng-session-{name}-{}.acmi",
+            std::process::id()
+        ));
         std::fs::write(&path, text).unwrap();
         path
     }
 
     /// Ticks until `done` holds, failing after a few seconds instead of hanging.
-    fn tick_until(s: &mut Session, dt: Duration, done: impl Fn(&Session) -> bool) {
+    fn tick_until(s: &mut Session, dt: Duration, done: impl Fn(&mut Session) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(10);
         while !done(s) {
             assert!(Instant::now() < deadline, "timed out: {:?}", s.status());
@@ -297,7 +808,11 @@ mod tests {
         assert_eq!(s.world().entities().kinematics()[0].pos, [4.0, 5.0]);
 
         s.tick(Duration::from_millis(500));
-        assert_eq!(s.world().entities().kinematics()[0].pos[0], 4.0, "#11 not due yet");
+        assert_eq!(
+            s.world().entities().kinematics()[0].pos[0],
+            4.0,
+            "#11 not due yet"
+        );
         s.set_speed(2.0);
         s.tick(Duration::from_millis(250));
         assert_eq!(s.world().entities().kinematics()[0].pos[0], 40.0);
@@ -310,7 +825,9 @@ mod tests {
         s.set_paused(false);
         s.set_speed(1000.0);
         assert_eq!(s.speed(), MAX_SPEED);
-        tick_until(&mut s, Duration::from_secs(1), |s| s.status().playback == Playback::Ended);
+        tick_until(&mut s, Duration::from_secs(1), |s| {
+            s.status().playback == Playback::Ended
+        });
         assert!(s.world().entities().is_empty());
         assert_eq!(s.status().sim_time, 20.0, "clock stops at the end");
         assert_eq!(s.status().lines_read, 9);
@@ -319,10 +836,91 @@ mod tests {
     }
 
     #[test]
+    fn seeks_forward_and_backward_with_trails_and_timeline_events() {
+        let mut text = String::from(
+            "FileType=text/acmi/tacview\nFileVersion=2.1\n\
+             0,ReferenceLongitude=0,ReferenceLatitude=0\n",
+        );
+        // 80 seconds of flight so multiple 30s segments are created.
+        for t in (0..=80).step_by(2) {
+            text.push_str(&format!("#{t}\n"));
+            if t == 0 {
+                text.push_str(
+                    "a1,T=1|2|5000|0|0,Type=Air+FixedWing,CallSign=Viper11,Coalition=U.S.\n",
+                );
+            } else {
+                text.push_str(&format!("a1,T=|||{}|0\n", t * 200));
+            }
+            if t == 20 {
+                text.push_str(
+                    "b2,T=1|2|5000|4000|0,Type=Weapon+Missile,Name=AIM-120C,Coalition=U.S.\n",
+                );
+            }
+            if t == 50 {
+                text.push_str("0,Event=Destroyed|a1|hit\n");
+            }
+        }
+        let path = recording("seek", &text);
+        let mut s = Session::open(&path).unwrap();
+        tick_until(&mut s, Duration::ZERO, |s| s.is_indexed());
+
+        let st = s.status();
+        assert_eq!(st.start_time, Some(0.0));
+        assert_eq!(st.end_time, Some(80.0));
+
+        // Timeline events captured launch + kill.
+        let events = s.timeline_events();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].kind, TimelineEventKind::Launch);
+        assert_eq!(events[0].time, 20.0);
+        assert!(events[0].label.contains("AIM-120C"));
+        assert_eq!(events[1].kind, TimelineEventKind::Kill);
+        assert_eq!(events[1].time, 50.0);
+        assert!(events[1].label.contains("Viper11"));
+
+        // Seek forward to t = 64s (segment 2): position & rolling trail immediately populated.
+        assert!(s.seek(64.0));
+        assert_eq!(s.status().sim_time, 64.0);
+        let row = s.world().entities().row_of(ObjectId(0xa1)).unwrap();
+        assert_eq!(s.world().entities().kinematics()[row].pos[0], 12_800.0);
+        let trail = s.world().trails().get(ObjectId(0xa1)).unwrap();
+        assert!(
+            trail.len() >= 25,
+            "expected full trail history populated on seek, got {} samples",
+            trail.len()
+        );
+        assert_eq!(trail.back().unwrap().time, 64.0);
+
+        // Seek backward to t = 12s (before missile launch at t=20s): missile must be absent.
+        assert!(s.seek(12.0));
+        assert_eq!(s.status().sim_time, 12.0);
+        assert!(s.world().entities().row_of(ObjectId(0xb2)).is_none());
+        let row = s.world().entities().row_of(ObjectId(0xa1)).unwrap();
+        assert_eq!(s.world().entities().kinematics()[row].pos[0], 2_400.0);
+        assert_eq!(
+            s.world().trails().get(ObjectId(0xa1)).unwrap().back().unwrap().time,
+            12.0
+        );
+
+        // Resume playback from t = 12s and advance to t = 22s -> missile appears cleanly.
+        s.set_paused(false);
+        s.set_speed(10.0);
+        tick_until(&mut s, Duration::from_millis(200), |s| {
+            s.status().sim_time >= 22.0 && s.world().entities().row_of(ObjectId(0xb2)).is_some()
+        });
+        assert!(s.world().entities().row_of(ObjectId(0xb2)).is_some());
+
+        drop(s);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn counts_parse_errors_and_keeps_going() {
         let path = recording("errors", "#1\nzz,T=1|2|3\n#oops\na1,T=1|2|3|4|5\n");
         let mut s = Session::open(&path).unwrap();
-        tick_until(&mut s, Duration::from_secs(1), |s| s.status().playback == Playback::Ended);
+        tick_until(&mut s, Duration::from_secs(1), |s| {
+            s.status().playback == Playback::Ended
+        });
         assert_eq!(s.status().parse_errors, 2);
         assert_eq!(s.world().entities().len(), 1);
         drop(s);

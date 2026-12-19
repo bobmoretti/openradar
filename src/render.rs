@@ -29,7 +29,9 @@ use markers::Markers;
 
 use crate::bms_ini::MissionAnnotations;
 use crate::cluster::{DisplayPicture, GroupKind, PickTarget};
-use crate::config::{Annotations, Controller, Layers, Radar, Vsync};
+use crate::config::{
+    Annotations, Controller, Layers, Radar, TrailScope, TrailStyle, Trails, Vsync,
+};
 use crate::tactical::{self, Category, ContactOverrides};
 use crate::view::Camera;
 
@@ -46,6 +48,7 @@ pub struct FrameView<'a> {
     pub camera: Camera,
     pub layers: Layers,
     pub radar: Radar,
+    pub trails: Trails,
     pub controller: &'a Controller,
     /// Effective magnetic variation in degrees (positive East, negative West; 0 for true north).
     pub mag_var_deg: f64,
@@ -205,11 +208,15 @@ impl Renderer {
             build_tactical_overlays(
                 world,
                 picture,
+                camera,
                 bullseye_grid.as_ref(),
                 &view.layers,
                 &view.radar,
+                &view.trails,
                 view.controller,
                 view.overrides,
+                view.hovered,
+                view.selected_ids,
                 view.scale_factor,
                 circle_buf,
                 line_buf,
@@ -317,16 +324,20 @@ fn build_annotations(
     }
 }
 
-/// Populates bullseye grid, radar lock lines, and airborne velocity vectors.
+/// Populates bullseye grid, track history trails, radar lock lines, and airborne velocity vectors.
 #[allow(clippy::too_many_arguments)]
 fn build_tactical_overlays(
     world: &mut World,
     picture: &DisplayPicture,
+    camera: &Camera,
     bullseye_grid: Option<&BullseyeGrid>,
     layers: &Layers,
     radar: &Radar,
+    trails: &Trails,
     controller: &Controller,
     overrides: &ContactOverrides,
+    hovered: Option<PickTarget>,
+    selected_ids: &[ObjectId],
     scale_factor: f64,
     circles: &mut Vec<CircleInstance>,
     lines: &mut Vec<LineInstance>,
@@ -336,6 +347,24 @@ fn build_tactical_overlays(
     // 1. Dynamic bullseye range rings and magnetic radial spokes.
     if let Some(grid) = bullseye_grid {
         grid.emit_geometry(scale_factor, circles, lines);
+    }
+
+    // 1b. Historical flight trails (fading polyline or timed radar breadcrumb dots).
+    if layers.trails {
+        emit_track_trails(
+            world,
+            picture,
+            camera,
+            radar,
+            trails,
+            controller,
+            overrides,
+            hovered,
+            selected_ids,
+            scale_factor,
+            circles,
+            lines,
+        );
     }
 
     // 2. Radar lock lines (animated pulse routed cleanly through displayed cluster positions).
@@ -442,6 +471,213 @@ fn build_tactical_overlays(
                 stroke_alpha: contact_stroke_alpha,
             });
         }
+    }
+}
+
+/// Emits fading line or timed radar breadcrumb trails behind eligible airborne/missile contacts.
+#[allow(clippy::too_many_arguments)]
+fn emit_track_trails(
+    world: &World,
+    picture: &DisplayPicture,
+    camera: &Camera,
+    radar: &Radar,
+    trails: &Trails,
+    controller: &Controller,
+    overrides: &ContactOverrides,
+    hovered: Option<PickTarget>,
+    selected_ids: &[ObjectId],
+    scale_factor: f64,
+    circles: &mut Vec<CircleInstance>,
+    lines: &mut Vec<LineInstance>,
+) {
+    let now = world.time();
+    if !now.is_finite() {
+        return;
+    }
+    let duration = trails.duration_s.clamp(10.0, 600.0);
+    let cutoff = now - duration;
+    let px = scale_factor as f32;
+    let scale = camera.scale();
+    if scale <= 0.0 {
+        return;
+    }
+
+    let entities = world.entities();
+    let ids = entities.ids();
+    let kinematics = entities.kinematics();
+    let visuals = entities.visual();
+
+    let mut emit_for = |id: ObjectId,
+                        live_pos: [f32; 2],
+                        offset: [f32; 2],
+                        color: [f32; 4],
+                        is_missile: bool,
+                        emphasized: bool| {
+        let Some(samples) = world.trails().get(id) else {
+            return;
+        };
+        if samples.is_empty() {
+            return;
+        }
+        let max_alpha = if emphasized {
+            (trails.opacity as f32 * 1.2).min(1.0)
+        } else if is_missile {
+            (trails.opacity as f32 * 1.05).min(0.95)
+        } else {
+            trails.opacity as f32
+        };
+
+        match trails.style {
+            TrailStyle::Line => {
+                let base_width = (trails.line_width as f32)
+                    * px
+                    * if is_missile { 0.82 } else { 1.0 }
+                    * if emphasized { 1.25 } else { 1.0 };
+
+                let mut prev: Option<(f64, [f32; 2])> = None;
+                if let Some(first) = samples.front()
+                    && first.time < cutoff
+                    && let Some(tail) = orng_world::sample_position_at(samples, live_pos, now, cutoff)
+                {
+                    prev = Some((cutoff, [tail[0] + offset[0], tail[1] + offset[1]]));
+                }
+
+                let mut push_seg = |t0: f64, p0: [f32; 2], t1: f64, p1: [f32; 2]| {
+                    let mid_t = 0.5 * (t0 + t1);
+                    let freshness = ((mid_t - cutoff) / duration).clamp(0.0, 1.0) as f32;
+                    let alpha = max_alpha * freshness.powf(1.35);
+                    if alpha < 0.02 {
+                        return;
+                    }
+                    let mut seg_color = color;
+                    seg_color[3] = alpha;
+                    lines.push(LineInstance {
+                        color: seg_color,
+                        a: p0,
+                        b: p1,
+                        width_px: base_width * (0.45 + 0.55 * freshness),
+                        flags: 0,
+                        stroke_px: 0.0,
+                        stroke_alpha: 0.0,
+                    });
+                };
+
+                for s in samples {
+                    if s.time < cutoff {
+                        continue;
+                    }
+                    if s.time > now {
+                        break;
+                    }
+                    let pt = [s.pos[0] + offset[0], s.pos[1] + offset[1]];
+                    if let Some((t0, p0)) = prev {
+                        push_seg(t0, p0, s.time, pt);
+                    }
+                    prev = Some((s.time, pt));
+                }
+
+                let head = [live_pos[0] + offset[0], live_pos[1] + offset[1]];
+                if let Some((t0, p0)) = prev {
+                    push_seg(t0, p0, now, head);
+                }
+            }
+            TrailStyle::Dots => {
+                let step = if is_missile {
+                    trails.dot_interval_s.clamp(0.5, 2.0)
+                } else {
+                    trails.dot_interval_s.max(1.0)
+                };
+                let base_radius_px = (trails.dot_size as f32 * 0.5)
+                    * px
+                    * if is_missile { 0.85 } else { 1.0 }
+                    * if emphasized { 1.2 } else { 1.0 };
+
+                let mut t = now - step;
+                let max_dots = 256;
+                for _ in 0..max_dots {
+                    if t < cutoff {
+                        break;
+                    }
+                    let Some(pos) = orng_world::sample_position_at(samples, live_pos, now, t) else {
+                        break;
+                    };
+                    let freshness = ((t - cutoff) / duration).clamp(0.0, 1.0) as f32;
+                    let alpha = max_alpha * (0.15 + 0.85 * freshness.powf(1.2));
+                    if alpha >= 0.03 {
+                        let radius_px = (base_radius_px * (0.65 + 0.35 * freshness)).max(0.75);
+                        let radius_m = (radius_px as f64 / scale) as f32;
+                        circles.push(CircleInstance {
+                            color: [color[0], color[1], color[2], 0.0],
+                            center: [pos[0] + offset[0], pos[1] + offset[1]],
+                            radius_m,
+                            width_px: 0.0,
+                            halo_alpha: alpha * 0.5,
+                            fill_alpha: alpha,
+                            stroke_px: 0.85 * px,
+                            padding: 0,
+                        });
+                    }
+                    t -= step;
+                }
+            }
+        }
+    };
+
+    // Individual unclustered contacts (air + missiles).
+    for &row in &picture.single_rows {
+        let id = ids[row];
+        let (category, _, color) = tactical::resolve_visual_with(
+            world,
+            id,
+            visuals[row],
+            radar,
+            controller,
+            overrides,
+        );
+        let is_missile = matches!(category, Category::Missile);
+        let is_air = matches!(category, Category::FixedWing | Category::RotaryWing);
+        if !is_air && !is_missile {
+            continue;
+        }
+        let is_focused = selected_ids.contains(&id)
+            || matches!(hovered, Some(PickTarget::Track(h)) if h == id);
+        let eligible = match trails.scope {
+            TrailScope::AllAirAndMissiles => true,
+            TrailScope::AllAir => is_air || is_focused,
+            TrailScope::SelectedOnly => is_focused,
+        };
+        if !eligible {
+            continue;
+        }
+        emit_for(id, kinematics[row].pos, [0.0, 0.0], color, is_missile, is_focused);
+    }
+
+    // Clustered kinematic formations: draw a single lead trail aligned to the group centroid.
+    // Theater summary / furball pills intentionally omit trails to keep low-zoom scopes clean.
+    for (group_idx, group) in picture.groups.iter().enumerate() {
+        let GroupKind::Kinematic(g) = &group.kind else {
+            continue;
+        };
+        let is_focused = matches!(hovered, Some(PickTarget::Group(idx)) if idx == group_idx)
+            || group.members.iter().any(|id| selected_ids.contains(id));
+        if trails.scope == TrailScope::SelectedOnly && !is_focused {
+            continue;
+        }
+        let lead_id = group
+            .members
+            .iter()
+            .copied()
+            .find(|id| selected_ids.contains(id))
+            .or_else(|| group.members.first().copied());
+        let Some(lead_id) = lead_id else {
+            continue;
+        };
+        let Some(lead_row) = entities.row_of(lead_id) else {
+            continue;
+        };
+        let lead_pos = kinematics[lead_row].pos;
+        let offset = [group.pos[0] - lead_pos[0], group.pos[1] - lead_pos[1]];
+        emit_for(lead_id, lead_pos, offset, g.color, false, is_focused);
     }
 }
 

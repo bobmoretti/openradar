@@ -1,11 +1,15 @@
 //! Bottom status bar: mission clock, entity count, and replay playback controls.
 
-use egui::{Color32, RichText, Ui};
-use orng_world::{LiveState, Playback};
+use egui::{Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
+use orng_world::{LiveState, Playback, TimelineEvent, TimelineEventKind};
 
-use super::{Command, Status, server::ServerWindow};
+use super::{Command, ReplayStatus, Status, server::ServerWindow};
 
 const SPEED_STEPS: &[f64] = &[0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0];
+const LAUNCH_TICK_COLOR: Color32 = Color32::from_rgb(0xf2, 0xb2, 0x38);
+const KILL_TICK_COLOR: Color32 = Color32::from_rgb(0xef, 0x53, 0x50);
+const PLAYED_FILL_COLOR: Color32 = Color32::from_rgb(0x4a, 0x9e, 0xff);
+const RAIL_BG_COLOR: Color32 = Color32::from_rgba_unmultiplied_const(160, 178, 204, 48);
 
 pub fn show(
     ui: &mut Ui,
@@ -158,6 +162,302 @@ pub fn show(
             });
         });
     });
+
+    // Slim replay timeline scrubber strip docked just above the bottom status bar.
+    if let Some(replay) = &status.replay {
+        let reference_time = status
+            .world_time
+            .as_ref()
+            .map_or("", |wt| wt.reference_time);
+        show_timeline_bar(ui, replay, reference_time, commands);
+    }
+}
+
+fn show_timeline_bar(
+    ui: &mut Ui,
+    replay: &ReplayStatus,
+    reference_time: &str,
+    commands: &mut Vec<Command>,
+) {
+    let frame = egui::Frame::side_top_panel(ui.style())
+        .inner_margin(egui::Margin::symmetric(10, 3));
+    egui::Panel::bottom("timeline bar").frame(frame).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            let st = &replay.status;
+            let start = st.start_time.unwrap_or(0.0);
+            let end = st.end_time.unwrap_or(st.sim_time);
+            let span = (end - start).max(0.0);
+            let can_scrub = st.indexed && span > 1e-3;
+
+            let cur_label = format_elapsed(st.sim_time);
+            let end_label = if st.indexed {
+                format_elapsed(end)
+            } else if let Some(scanned) = st.end_time {
+                format!("{}...", format_elapsed(scanned))
+            } else {
+                "--:--".to_owned()
+            };
+
+            ui.label(RichText::new(cur_label).monospace().small())
+                .on_hover_text("Current replay time ([ / ] ±10s, Shift+[ / Shift+] ±60s)");
+
+            // Reserve space on the right for the total duration timestamp.
+            let right_reserve = ui
+                .painter()
+                .layout_no_wrap(
+                    end_label.clone(),
+                    egui::TextStyle::Small.resolve(ui.style()),
+                    Color32::WHITE,
+                )
+                .size()
+                .x
+                + 14.0;
+            let track_w = (ui.available_width() - right_reserve).max(60.0);
+            let (rect, response) =
+                ui.allocate_exact_size(Vec2::new(track_w, 20.0), Sense::click_and_drag());
+
+            let painter = ui.painter();
+            let rail_h = 5.0;
+            let rail_rect = Rect::from_min_max(
+                Pos2::new(rect.left() + 6.0, rect.center().y - rail_h * 0.5),
+                Pos2::new(rect.right() - 6.0, rect.center().y + rail_h * 0.5),
+            );
+            let rail_w = rail_rect.width().max(1.0);
+
+            // Base rail.
+            painter.rect_filled(rail_rect, CornerRadius::same(3), RAIL_BG_COLOR);
+
+            if !st.indexed {
+                // Subtle scanning hint while background indexing finishes.
+                painter.text(
+                    rail_rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "Indexing timeline...",
+                    egui::FontId::proportional(10.5),
+                    Color32::from_rgb(0xa8, 0xb8, 0xcc),
+                );
+            } else if can_scrub {
+                let frac = ((st.sim_time - start) / span).clamp(0.0, 1.0) as f32;
+                let thumb_x = rail_rect.left() + frac * rail_w;
+
+                // Played portion fill.
+                let filled = Rect::from_min_max(
+                    rail_rect.min,
+                    Pos2::new(thumb_x, rail_rect.max.y),
+                );
+                painter.rect_filled(filled, CornerRadius::same(3), PLAYED_FILL_COLOR);
+
+                // Combat event ticks: draw launches (amber) first, then kills (red) on top.
+                draw_event_ticks(
+                    painter,
+                    rail_rect,
+                    replay.events,
+                    start,
+                    span,
+                    TimelineEventKind::Launch,
+                    LAUNCH_TICK_COLOR,
+                    4.5,
+                    1.4,
+                );
+                draw_event_ticks(
+                    painter,
+                    rail_rect,
+                    replay.events,
+                    start,
+                    span,
+                    TimelineEventKind::Kill,
+                    KILL_TICK_COLOR,
+                    6.5,
+                    1.8,
+                );
+
+                // Hover hairline and interactive seeking.
+                let pointer_x = response
+                    .hover_pos()
+                    .or_else(|| response.interact_pointer_pos())
+                    .map(|p| p.x.clamp(rail_rect.left(), rail_rect.right()));
+
+                if let Some(hx) = pointer_x
+                    && (response.hovered() || response.dragged())
+                {
+                    painter.line_segment(
+                        [
+                            Pos2::new(hx, rect.top() + 2.0),
+                            Pos2::new(hx, rect.bottom() - 2.0),
+                        ],
+                        Stroke::new(1.0, Color32::from_rgba_unmultiplied(235, 242, 255, 130)),
+                    );
+                }
+
+                // Playhead thumb.
+                let thumb_r = if response.dragged() || response.hovered() {
+                    6.5
+                } else {
+                    5.2
+                };
+                let thumb_center = Pos2::new(thumb_x, rail_rect.center().y);
+                painter.circle_filled(
+                    thumb_center,
+                    thumb_r + 1.2,
+                    Color32::from_rgba_unmultiplied(12, 16, 22, 220),
+                );
+                painter.circle_filled(thumb_center, thumb_r, Color32::from_rgb(0xe8, 0xf2, 0xff));
+                painter.circle_stroke(
+                    thumb_center,
+                    thumb_r,
+                    Stroke::new(1.4, PLAYED_FILL_COLOR),
+                );
+
+                // Pointer interaction: live preview while dragging, direct jump on click.
+                if let Some(px) = response.interact_pointer_pos() {
+                    let target_frac = ((px.x - rail_rect.left()) / rail_w).clamp(0.0, 1.0) as f64;
+                    let target_time = start + target_frac * span;
+                    if response.dragged() {
+                        if (target_time - st.sim_time).abs() >= 0.05 || response.drag_started() {
+                            commands.push(Command::SeekReplay {
+                                time: target_time,
+                                preview: true,
+                            });
+                        }
+                    } else if response.clicked() {
+                        commands.push(Command::SeekReplay {
+                            time: target_time,
+                            preview: false,
+                        });
+                    }
+                }
+                if response.drag_stopped() {
+                    commands.push(Command::EndScrubReplay);
+                }
+
+                // Rich hover tooltip with timestamp + nearby launches/kills.
+                if let Some(hx) = pointer_x
+                    && (response.hovered() || response.dragged())
+                {
+                    let hover_frac = ((hx - rail_rect.left()) / rail_w).clamp(0.0, 1.0) as f64;
+                    let hover_time = start + hover_frac * span;
+                    let window_s = (span * 0.012).clamp(3.0, 20.0);
+                    let nearby = nearby_events(replay.events, hover_time, window_s, 6);
+                    response.on_hover_ui_at_pointer(|ui| {
+                        let elapsed = format_elapsed(hover_time);
+                        if let Some(utc) = format_utc_clock(reference_time, hover_time) {
+                            ui.label(
+                                RichText::new(format!("{utc}  (+{elapsed})"))
+                                    .monospace()
+                                    .strong(),
+                            );
+                        } else {
+                            ui.label(RichText::new(elapsed).monospace().strong());
+                        }
+                        if !nearby.events.is_empty() {
+                            ui.separator();
+                            for ev in &nearby.events {
+                                let (dot, color) = match ev.kind {
+                                    TimelineEventKind::Launch => ("▲", LAUNCH_TICK_COLOR),
+                                    TimelineEventKind::Kill => ("✖", KILL_TICK_COLOR),
+                                };
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(dot).color(color).small());
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{}  {}",
+                                            format_elapsed(ev.time),
+                                            ev.label
+                                        ))
+                                        .small(),
+                                    );
+                                });
+                            }
+                            if nearby.overflow > 0 {
+                                ui.weak(
+                                    RichText::new(format!("+{} more events", nearby.overflow))
+                                        .small(),
+                                );
+                            }
+                        }
+                    });
+                }
+            }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.weak(RichText::new(end_label).monospace().small())
+                    .on_hover_text("Total recording duration ([ / ] ±10s, Shift+[ / Shift+] ±60s)");
+            });
+        });
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_event_ticks(
+    painter: &egui::Painter,
+    rail_rect: Rect,
+    events: &[TimelineEvent],
+    start: f64,
+    span: f64,
+    kind: TimelineEventKind,
+    color: Color32,
+    half_height: f32,
+    width: f32,
+) {
+    let rail_w = rail_rect.width().max(1.0);
+    let cy = rail_rect.center().y;
+    let mut last_x = f32::NEG_INFINITY;
+    for ev in events {
+        if ev.kind != kind {
+            continue;
+        }
+        let frac = ((ev.time - start) / span).clamp(0.0, 1.0) as f32;
+        let x = rail_rect.left() + frac * rail_w;
+        // Coalesce densely overlapping ticks (< 1.5px apart) to keep the rail crisp.
+        if x - last_x < 1.5 {
+            continue;
+        }
+        last_x = x;
+        painter.line_segment(
+            [Pos2::new(x, cy - half_height), Pos2::new(x, cy + half_height)],
+            Stroke::new(width, color),
+        );
+    }
+}
+
+struct NearbyEvents<'a> {
+    events: Vec<&'a TimelineEvent>,
+    overflow: usize,
+}
+
+fn nearby_events<'a>(
+    events: &'a [TimelineEvent],
+    center_time: f64,
+    half_window: f64,
+    max_shown: usize,
+) -> NearbyEvents<'a> {
+    let lo = center_time - half_window;
+    let hi = center_time + half_window;
+    let start_idx = events.partition_point(|e| e.time < lo);
+    let mut matches: Vec<&TimelineEvent> = events[start_idx..]
+        .iter()
+        .take_while(|e| e.time <= hi)
+        .collect();
+    // Prioritize kills first, then closest to the hovered timestamp.
+    matches.sort_by(|a, b| {
+        let a_kill = a.kind == TimelineEventKind::Kill;
+        let b_kill = b.kind == TimelineEventKind::Kill;
+        b_kill
+            .cmp(&a_kill)
+            .then_with(|| {
+                (a.time - center_time)
+                    .abs()
+                    .total_cmp(&(b.time - center_time).abs())
+            })
+    });
+    let total = matches.len();
+    matches.truncate(max_shown);
+    // Display chronologically inside the tooltip.
+    matches.sort_by(|a, b| a.time.total_cmp(&b.time));
+    NearbyEvents {
+        overflow: total.saturating_sub(matches.len()),
+        events: matches,
+    }
 }
 
 fn playback_badge(playback: &Playback) -> (&'static str, Color32) {
@@ -277,5 +577,36 @@ mod tests {
         assert_eq!(step_speed(64.0, 1), 64.0);
         assert_eq!(step_speed(3.0, 1), 4.0);
         assert_eq!(step_speed(3.0, -1), 2.0);
+    }
+
+    #[test]
+    fn nearby_events_prioritizes_kills_and_reports_overflow() {
+        let events = vec![
+            TimelineEvent {
+                time: 99.0,
+                kind: TimelineEventKind::Launch,
+                label: "Launch: AIM-120C".into(),
+            },
+            TimelineEvent {
+                time: 100.0,
+                kind: TimelineEventKind::Launch,
+                label: "Launch: R-77".into(),
+            },
+            TimelineEvent {
+                time: 101.0,
+                kind: TimelineEventKind::Kill,
+                label: "Destroyed: MiG-29S".into(),
+            },
+            TimelineEvent {
+                time: 150.0,
+                kind: TimelineEventKind::Kill,
+                label: "Destroyed: Far".into(),
+            },
+        ];
+        let res = nearby_events(&events, 100.0, 5.0, 2);
+        assert_eq!(res.overflow, 1);
+        assert_eq!(res.events.len(), 2);
+        assert!(res.events.iter().any(|e| e.kind == TimelineEventKind::Kill));
+        assert!(res.events[0].time <= res.events[1].time);
     }
 }

@@ -5,11 +5,11 @@ use std::collections::BTreeMap;
 use garde::Validate;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use winit::keyboard::KeyCode;
+use winit::keyboard::{KeyCode, ModifiersState};
 
 use super::types::{
     AlertBeacons, BullseyeLabelMode, BullseyePointer, Color, ColorMode, KeyChord, MouseButton,
-    NorthMode, Vsync,
+    NorthMode, TrailScope, TrailStyle, Vsync,
 };
 
 /// OpenRadar NG settings.
@@ -27,6 +27,8 @@ pub struct Config {
     pub layers: Layers,
     #[garde(dive)]
     pub radar: Radar,
+    #[garde(dive)]
+    pub trails: Trails,
     #[garde(dive)]
     pub clustering: Clustering,
     #[garde(dive)]
@@ -233,6 +235,9 @@ pub struct Layers {
     /// Heading and speed vectors for airborne contacts.
     #[garde(skip)]
     pub velocity_vectors: bool,
+    /// Historical flight trails behind airborne and missile contacts.
+    #[garde(skip)]
+    pub trails: bool,
     /// Radar lock lines between locking units and their targets.
     #[garde(skip)]
     pub lock_lines: bool,
@@ -261,6 +266,7 @@ impl Default for Layers {
             bullseye: true,
             bullseye_spokes: true,
             velocity_vectors: true,
+            trails: true,
             lock_lines: true,
             surface_labels: false,
             annotations: true,
@@ -306,6 +312,48 @@ pub struct Radar {
     /// High-contrast tactical color palette mapped from Tacview contact colors.
     #[garde(dive)]
     pub colors: RadarColors,
+}
+
+/// Track history trail appearance and filtering (active in both live telemetry and replay).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Validate)]
+#[serde(default)]
+#[schemars(deny_unknown_fields)]
+pub struct Trails {
+    /// Rendering style: "line" (fading polyline) or "dots" (timed radar breadcrumbs).
+    #[garde(skip)]
+    pub style: TrailStyle,
+    /// Which contacts draw trails: "all_air_and_missiles", "all_air", or "selected_only".
+    #[garde(skip)]
+    pub scope: TrailScope,
+    /// Trail length in seconds of flight history (10 to 600).
+    #[garde(range(min = 10.0, max = 600.0))]
+    pub duration_s: f64,
+    /// Line thickness for polyline trails, in pixels before display scaling.
+    #[garde(range(min = 0.5, max = 8.0))]
+    pub line_width: f64,
+    /// Time spacing between radar breadcrumb dots, in seconds (used when style = "dots").
+    #[garde(range(min = 1.0, max = 30.0))]
+    pub dot_interval_s: f64,
+    /// Diameter of radar breadcrumb dots, in pixels before display scaling.
+    #[garde(range(min = 1.5, max = 10.0))]
+    pub dot_size: f64,
+    /// Maximum opacity at the head of each trail (0.1 to 1.0), fading smoothly to 0 at the tail.
+    #[garde(range(min = 0.1, max = 1.0))]
+    pub opacity: f64,
+}
+
+impl Default for Trails {
+    fn default() -> Self {
+        Self {
+            style: TrailStyle::Line,
+            scope: TrailScope::AllAirAndMissiles,
+            duration_s: 60.0,
+            line_width: 1.6,
+            dot_interval_s: 5.0,
+            dot_size: 3.0,
+            opacity: 0.75,
+        }
+    }
 }
 
 impl Default for Radar {
@@ -720,7 +768,12 @@ pub enum Action {
     ToggleSettings,
     TogglePause,
     ToggleClustering,
+    ToggleTrails,
     CycleAlertBeacons,
+    SeekBack,
+    SeekForward,
+    SeekBackLarge,
+    SeekForwardLarge,
 }
 
 /// Keyboard bindings. Each action takes a list of keys, any of which triggers it; an empty
@@ -758,9 +811,24 @@ pub struct Keys {
     /// Toggle air contact clustering on or off.
     #[garde(skip)]
     pub toggle_clustering: Vec<KeyChord>,
+    /// Toggle track history trails on or off.
+    #[garde(skip)]
+    pub toggle_trails: Vec<KeyChord>,
     /// Cycle threat alert beacons between off, screen borders only, and everywhere.
     #[garde(skip)]
     pub cycle_alert_beacons: Vec<KeyChord>,
+    /// Jump backward 10 seconds in replay playback.
+    #[garde(skip)]
+    pub seek_back: Vec<KeyChord>,
+    /// Jump forward 10 seconds in replay playback.
+    #[garde(skip)]
+    pub seek_forward: Vec<KeyChord>,
+    /// Jump backward 60 seconds in replay playback.
+    #[garde(skip)]
+    pub seek_back_large: Vec<KeyChord>,
+    /// Jump forward 60 seconds in replay playback.
+    #[garde(skip)]
+    pub seek_forward_large: Vec<KeyChord>,
 }
 
 impl Keys {
@@ -777,7 +845,12 @@ impl Keys {
             (&self.toggle_settings, Action::ToggleSettings),
             (&self.toggle_pause, Action::TogglePause),
             (&self.toggle_clustering, Action::ToggleClustering),
+            (&self.toggle_trails, Action::ToggleTrails),
             (&self.cycle_alert_beacons, Action::CycleAlertBeacons),
+            (&self.seek_back, Action::SeekBack),
+            (&self.seek_forward, Action::SeekForward),
+            (&self.seek_back_large, Action::SeekBackLarge),
+            (&self.seek_forward_large, Action::SeekForwardLarge),
         ]
         .into_iter()
         .flat_map(|(chords, action)| chords.iter().map(move |&chord| (chord, action)))
@@ -790,10 +863,16 @@ impl Default for Keys {
             codes
                 .iter()
                 .map(|&key| KeyChord {
-                    mods: Default::default(),
+                    mods: ModifiersState::empty(),
                     key,
                 })
                 .collect()
+        };
+        let shift = |key: KeyCode| {
+            vec![KeyChord {
+                mods: ModifiersState::SHIFT,
+                key,
+            }]
         };
         Self {
             pan_left: keys(&[KeyCode::ArrowLeft, KeyCode::KeyA]),
@@ -807,7 +886,12 @@ impl Default for Keys {
             toggle_settings: keys(&[KeyCode::F1]),
             toggle_pause: keys(&[KeyCode::Space]),
             toggle_clustering: keys(&[KeyCode::KeyC]),
+            toggle_trails: keys(&[KeyCode::KeyH]),
             cycle_alert_beacons: keys(&[KeyCode::KeyB]),
+            seek_back: keys(&[KeyCode::BracketLeft]),
+            seek_forward: keys(&[KeyCode::BracketRight]),
+            seek_back_large: shift(KeyCode::BracketLeft),
+            seek_forward_large: shift(KeyCode::BracketRight),
         }
     }
 }

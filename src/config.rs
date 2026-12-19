@@ -15,10 +15,10 @@ pub use load::{locate, open};
 pub use save::save;
 pub use schema::{
     Action, Annotations, Camera, Clustering, Config, Controller, FlyTo, Keys, Layers, MapInfo,
-    Mouse, Radar, RadarColors, Server, Text, TextScale, Threats,
+    Mouse, Radar, RadarColors, Server, Text, TextScale, Threats, Trails,
 };
 pub use types::{
     AlertBeacons, BullseyeLabelMode, BullseyePointer, Color, ColorMode, KeyChord, MouseButton,
-    NorthMode, Vsync,
+    NorthMode, TrailScope, TrailStyle, Vsync,
 };
 pub use watch::watch;

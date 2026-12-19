@@ -97,7 +97,12 @@ impl Held {
             | Action::ToggleSettings
             | Action::TogglePause
             | Action::ToggleClustering
-            | Action::CycleAlertBeacons => None,
+            | Action::ToggleTrails
+            | Action::CycleAlertBeacons
+            | Action::SeekBack
+            | Action::SeekForward
+            | Action::SeekBackLarge
+            | Action::SeekForwardLarge => None,
         }
     }
 }
@@ -189,7 +194,17 @@ impl Input {
                     let action = self.bindings.pressed(self.mods, key)?;
                     match self.held.flag(action) {
                         Some(flag) => *flag = true,
-                        None if event.repeat => return None,
+                        None if event.repeat
+                            && !matches!(
+                                action,
+                                Action::SeekBack
+                                    | Action::SeekForward
+                                    | Action::SeekBackLarge
+                                    | Action::SeekForwardLarge
+                            ) =>
+                        {
+                            return None;
+                        }
                         None if action == Action::FitTheater => {
                             ctl.fit_theater();
                             return None;

@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use orng_acmi::{Extra, Fields, Global, Numbers, ObjectId, OwnedRecord, Record, unescape};
 
 use crate::{
-    Entities, Interner, Kind, Projection, Sym,
+    Entities, Interner, Kind, Projection, Sym, TrailHistory,
     entities::{HAS_HEADING, HAS_UV},
 };
 
@@ -55,6 +55,7 @@ pub struct World {
     lock_edges: Vec<(u32, u32)>,
     locks_stale: bool,
     events: VecDeque<EventLog>,
+    trails: TrailHistory,
 }
 
 impl World {
@@ -90,6 +91,11 @@ impl World {
     /// Most recent events, oldest first.
     pub fn events(&self) -> &VecDeque<EventLog> {
         &self.events
+    }
+
+    /// Rolling horizontal position history for active airborne and missile tracks.
+    pub fn trails(&self) -> &TrailHistory {
+        &self.trails
     }
 
     /// Marks all change tracking as consumed.
@@ -144,10 +150,12 @@ impl World {
     fn frame(&mut self, t: f64) {
         self.time = t;
         self.stats.frames += 1;
+        self.trails.maybe_prune(t);
     }
 
     fn remove(&mut self, id: ObjectId) {
         self.stats.removes += 1;
+        self.trails.remove(id);
         if self.entities.remove(id) {
             self.locks_stale = true;
         } else {
@@ -230,6 +238,7 @@ impl World {
         let k = &mut e.kin[row];
         let flags = &mut e.flags[row];
         let mut moved = false;
+        let mut pos_updated = false;
         if present.intersects(Fields::U | Fields::V) {
             *flags |= HAS_UV;
             if present.contains(Fields::U) {
@@ -239,6 +248,7 @@ impl World {
                 k.pos[1] = n.v as f32;
             }
             moved = true;
+            pos_updated = true;
         } else if *flags & HAS_UV == 0 && present.intersects(Fields::LON | Fields::LAT) {
             let projection = *self.projection.get_or_insert_with(|| {
                 match (self.globals.reference_lon, self.globals.reference_lat) {
@@ -255,6 +265,7 @@ impl World {
             let [x, y] = projection.project(lon, lat);
             k.pos = [x as f32, y as f32];
             moved = true;
+            pos_updated = true;
         }
         if present.contains(Fields::ALT) {
             k.alt = n.alt;
@@ -278,41 +289,50 @@ impl World {
         }
 
         // Apply text properties and target locks.
-        let Some(extra) = extra else { return };
-        let strings = &mut self.strings;
-        let mut intern = |s: &Option<S>, dst: &mut Sym| {
-            if let Some(s) = s {
-                *dst = strings.intern(&unescape(s.as_ref()));
+        let mut kind_changed = false;
+        if let Some(extra) = extra {
+            let strings = &mut self.strings;
+            let mut intern = |s: &Option<S>, dst: &mut Sym| {
+                if let Some(s) = s {
+                    *dst = strings.intern(&unescape(s.as_ref()));
+                }
+            };
+            let t = &extra.text;
+            let m = &mut e.meta[row];
+            intern(&t.name, &mut m.name);
+            intern(&t.pilot, &mut m.pilot);
+            intern(&t.callsign, &mut m.callsign);
+            intern(&t.group, &mut m.group);
+            intern(&t.country, &mut m.country);
+            intern(&t.type_tags, &mut m.type_tags);
+            let v = &mut e.visual[row];
+            let before = *v;
+            intern(&t.coalition, &mut v.coalition);
+            intern(&t.color, &mut v.color);
+            if t.type_tags.is_some() {
+                v.kind = Kind::from_tags(self.strings.get(m.type_tags));
+                kind_changed = v.kind != before.kind;
             }
-        };
-        let t = &extra.text;
-        let m = &mut e.meta[row];
-        intern(&t.name, &mut m.name);
-        intern(&t.pilot, &mut m.pilot);
-        intern(&t.callsign, &mut m.callsign);
-        intern(&t.group, &mut m.group);
-        intern(&t.country, &mut m.country);
-        intern(&t.type_tags, &mut m.type_tags);
-        let v = &mut e.visual[row];
-        let before = *v;
-        intern(&t.coalition, &mut v.coalition);
-        intern(&t.color, &mut v.color);
-        if t.type_tags.is_some() {
-            v.kind = Kind::from_tags(self.strings.get(m.type_tags));
-        }
-        if *v != before {
-            e.dirty.visual.insert(row);
+            if *v != before {
+                e.dirty.visual.insert(row);
+            }
+
+            let locks = extra.locks;
+            if locks.present != 0 {
+                for (i, target) in locks.targets.iter().enumerate() {
+                    if locks.present & (1 << i) != 0 {
+                        e.locks[row][i] = *target;
+                    }
+                }
+                e.dirty.locks.insert(row);
+                self.locks_stale = true;
+            }
         }
 
-        let locks = extra.locks;
-        if locks.present != 0 {
-            for (i, target) in locks.targets.iter().enumerate() {
-                if locks.present & (1 << i) != 0 {
-                    e.locks[row][i] = *target;
-                }
-            }
-            e.dirty.locks.insert(row);
-            self.locks_stale = true;
+        if pos_updated || kind_changed {
+            let kind = e.visual[row].kind;
+            let pos = e.kin[row].pos;
+            self.trails.record(id, kind, self.time, pos);
         }
     }
 }

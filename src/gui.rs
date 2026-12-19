@@ -12,13 +12,14 @@ mod track_info;
 use std::path::Path;
 
 pub use contact_menu::ContextTarget;
-use orng_world::{LiveStatus, ObjectId};
+use orng_world::{LiveStatus, ObjectId, TimelineEvent};
 use winit::event::{ElementState, WindowEvent};
 use winit::window::Window;
 
 use crate::cluster::AffiliationCounts;
 use crate::config::{
     AlertBeacons, BullseyeLabelMode, BullseyePointer, Color, ColorMode, Config, Controller, Server,
+    TrailScope, TrailStyle,
 };
 use crate::render::GuiFrame;
 use crate::tactical::{self, Affiliation, TrackSnapshot};
@@ -37,6 +38,13 @@ pub enum Command {
     ClearIni,
     TogglePause,
     SetPlaybackSpeed(f64),
+    /// Jump replay playback to `time` (seconds). When `preview` is true (active scrubber drag),
+    /// playback pauses temporarily until [`Command::EndScrubReplay`].
+    SeekReplay {
+        time: f64,
+        preview: bool,
+    },
+    EndScrubReplay,
     SelectTrack(Option<ObjectId>),
     SetContactCallsign {
         id: ObjectId,
@@ -149,10 +157,11 @@ pub struct WorldTime<'a> {
     pub entity_count: usize,
 }
 
-/// Replay-specific status shown in the bottom bar.
+/// Replay-specific status shown in the bottom bar and timeline scrubber.
 pub struct ReplayStatus<'a> {
     pub name: &'a str,
     pub status: orng_world::Status,
+    pub events: &'a [TimelineEvent],
 }
 
 /// Bullseye screen geometry for directional cursor / edge pointers.
@@ -407,6 +416,7 @@ fn menu_bar(
             menu::submenu(ui, "Layers", |ui| {
                 let mut layers = status.config.layers;
                 let mut radar = status.config.radar;
+                let mut trails = status.config.trails;
                 let mut threats = status.config.threats;
                 let mut changed = false;
                 changed |= menu::checkbox(ui, &mut layers.fixed_wing, "Fixed Wing").changed();
@@ -460,6 +470,31 @@ fn menu_bar(
                 ui.separator();
                 changed |=
                     menu::checkbox(ui, &mut layers.velocity_vectors, "Velocity Vectors").changed();
+                changed |= menu::checkbox_shortcut(
+                    ui,
+                    &mut layers.trails,
+                    "Track Trails",
+                    &shortcut(&keys.toggle_trails),
+                )
+                .changed();
+                menu::submenu_indented(ui, "Trail Style", |ui| {
+                    for style in [TrailStyle::Line, TrailStyle::Dots] {
+                        if menu::radio(ui, &mut trails.style, style, style.label()).changed() {
+                            changed = true;
+                        }
+                    }
+                });
+                menu::submenu_indented(ui, "Trail Scope", |ui| {
+                    for scope in [
+                        TrailScope::AllAirAndMissiles,
+                        TrailScope::AllAir,
+                        TrailScope::SelectedOnly,
+                    ] {
+                        if menu::radio(ui, &mut trails.scope, scope, scope.label()).changed() {
+                            changed = true;
+                        }
+                    }
+                });
                 changed |= menu::checkbox(ui, &mut layers.lock_lines, "Lock Lines").changed();
                 changed |=
                     menu::checkbox(ui, &mut layers.surface_labels, "Ground / Sea Labels").changed();
@@ -509,6 +544,7 @@ fn menu_bar(
                     let mut next = status.config.clone();
                     next.layers = layers;
                     next.radar = radar;
+                    next.trails = trails;
                     next.threats = threats;
                     commands.push(Command::SetConfig(Box::new(next)));
                 }

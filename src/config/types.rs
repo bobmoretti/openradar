@@ -274,6 +274,49 @@ impl AlertBeacons {
     }
 }
 
+/// Visual rendering style for contact history trails.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum TrailStyle {
+    /// Smooth fading polyline behind each contact.
+    #[default]
+    Line,
+    /// Discrete timed radar phosphor breadcrumb dots fading with age.
+    Dots,
+}
+
+impl TrailStyle {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Line => "Fading Line",
+            Self::Dots => "Radar Dots",
+        }
+    }
+}
+
+/// Which airborne/missile contacts display history trails when the Trails layer is enabled.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TrailScope {
+    /// Fixed-wing, rotorcraft, and missiles (using a single lead trail for clustered formations).
+    #[default]
+    AllAirAndMissiles,
+    /// Fixed-wing and rotorcraft only (no missile trails).
+    AllAir,
+    /// Only currently selected or hovered contacts draw trails.
+    SelectedOnly,
+}
+
+impl TrailScope {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AllAirAndMissiles => "All Air & Missiles",
+            Self::AllAir => "All Air",
+            Self::SelectedOnly => "Selected / Hovered Only",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

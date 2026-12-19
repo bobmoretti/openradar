@@ -187,6 +187,79 @@ impl App {
         }
     }
 
+    fn toggle_trails(&mut self) {
+        let mut next = self.config.clone();
+        next.layers.trails = !next.layers.trails;
+        let on = next.layers.trails;
+        self.apply_config(next);
+        self.unsaved_since.get_or_insert_with(Instant::now);
+        if let Some(state) = &mut self.state {
+            state.mode_toast = Some((
+                format!("Track Trails: {}", if on { "On" } else { "Off" }),
+                Instant::now(),
+            ));
+        }
+    }
+
+    fn seek_replay(&mut self, time: f64, preview: bool) {
+        let Some(replay) = self.session.as_mut().and_then(ActiveSession::as_replay_mut) else {
+            return;
+        };
+        if preview && replay.scrub_was_paused.is_none() {
+            replay.scrub_was_paused = Some(replay.session.is_paused());
+            replay.session.set_paused(true);
+        }
+        if replay.session.seek(time) {
+            replay.ended = false;
+            replay.last_tick = Instant::now();
+            if let Some(state) = &mut self.state {
+                state.clusters = cluster::ClusterState::default();
+            }
+        }
+    }
+
+    fn end_scrub_replay(&mut self) {
+        if let Some(replay) = self.session.as_mut().and_then(ActiveSession::as_replay_mut)
+            && let Some(was_paused) = replay.scrub_was_paused.take()
+        {
+            replay.session.set_paused(was_paused);
+            replay.last_tick = Instant::now();
+        }
+    }
+
+    fn seek_replay_by(&mut self, delta_s: f64) {
+        let Some(replay) = self.session.as_mut().and_then(ActiveSession::as_replay_mut) else {
+            return;
+        };
+        let target = replay.session.status().sim_time + delta_s;
+        if replay.session.seek(target) {
+            replay.ended = false;
+            replay.last_tick = Instant::now();
+            let landed = replay.session.status().sim_time;
+            if let Some(state) = &mut self.state {
+                state.clusters = cluster::ClusterState::default();
+                let sign = if delta_s >= 0.0 { "+" } else { "" };
+                let secs = landed.max(0.0).floor() as u64;
+                let h = secs / 3600;
+                let m = (secs % 3600) / 60;
+                let s = secs % 60;
+                let stamp = if h > 0 {
+                    format!("{h}:{m:02}:{s:02}")
+                } else {
+                    format!("{m:02}:{s:02}")
+                };
+                state.mode_toast = Some((
+                    format!("Seek {sign}{}s ({stamp})", delta_s as i64),
+                    Instant::now(),
+                ));
+            }
+        } else if !replay.session.is_indexed()
+            && let Some(state) = &mut self.state
+        {
+            state.mode_toast = Some(("Indexing timeline...".into(), Instant::now()));
+        }
+    }
+
     fn save_config(&mut self) {
         self.unsaved_since = None;
         let Some(path) = &self.config_path else {
@@ -317,6 +390,7 @@ impl App {
             inspector,
             last_tick: Instant::now(),
             ended: false,
+            scrub_was_paused: None,
         })));
         self.clear_scope_selection();
     }
@@ -412,6 +486,8 @@ impl App {
                     replay.session.set_speed(speed);
                 }
             }
+            gui::Command::SeekReplay { time, preview } => self.seek_replay(time, preview),
+            gui::Command::EndScrubReplay => self.end_scrub_replay(),
             gui::Command::SelectTrack(id) => {
                 if let Some(state) = &mut self.state {
                     state.selected.clear();
@@ -532,6 +608,8 @@ struct Replay {
     inspector: Option<orng_inspector::Host>,
     last_tick: Instant,
     ended: bool,
+    /// Pre-drag pause state while the user is actively scrubbing the timeline thumb.
+    scrub_was_paused: Option<bool>,
 }
 
 impl Replay {
@@ -749,8 +827,28 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 return;
             }
+            Some(config::Action::ToggleTrails) => {
+                self.toggle_trails();
+                return;
+            }
             Some(config::Action::CycleAlertBeacons) => {
                 self.cycle_alert_beacons();
+                return;
+            }
+            Some(config::Action::SeekBack) => {
+                self.seek_replay_by(-10.0);
+                return;
+            }
+            Some(config::Action::SeekForward) => {
+                self.seek_replay_by(10.0);
+                return;
+            }
+            Some(config::Action::SeekBackLarge) => {
+                self.seek_replay_by(-60.0);
+                return;
+            }
+            Some(config::Action::SeekForwardLarge) => {
+                self.seek_replay_by(60.0);
                 return;
             }
             _ => (),
@@ -1156,6 +1254,7 @@ impl ApplicationHandler<UserEvent> for App {
                     .map(|replay| gui::ReplayStatus {
                         name: &replay.name,
                         status: replay.session.status(),
+                        events: replay.session.timeline_events(),
                     });
                 let live_status = self
                     .session
@@ -1208,6 +1307,7 @@ impl ApplicationHandler<UserEvent> for App {
                     camera,
                     layers: self.config.layers,
                     radar: self.config.radar,
+                    trails: self.config.trails,
                     controller: &self.config.controller,
                     mag_var_deg,
                     scale_factor,
@@ -1493,6 +1593,7 @@ fn start_replay(assets: &assets::Assets, query: &str, inspector: bool) -> Result
         inspector,
         last_tick: Instant::now(),
         ended: false,
+        scrub_was_paused: None,
     })
 }
 
