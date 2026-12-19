@@ -361,9 +361,8 @@ fn menu_bar(
         chords.first().map(ToString::to_string).unwrap_or_default()
     };
     egui::Panel::top("menu bar").show(ui, |ui| {
-        egui::MenuBar::new().ui(ui, |ui| {
-            menu::apply_menu_bar_style(ui);
-            menu::submenu(ui, "File", |ui| {
+        menu::bar(ui, |ui| {
+            menu::bar_menu(ui, "File", |ui| {
                 if menu::item(ui, "Connect to Telemetry Server...").clicked() {
                     server.open = true;
                     ui.close();
@@ -406,7 +405,7 @@ fn menu_bar(
                     ui.close();
                 }
             });
-            menu::submenu(ui, "View", |ui| {
+            menu::bar_menu(ui, "View", |ui| {
                 if menu::item_shortcut_indented(ui, "Fit theater", &shortcut(&keys.fit_theater))
                     .clicked()
                 {
@@ -440,7 +439,7 @@ fn menu_bar(
                     ui.close();
                 }
             });
-            menu::submenu(ui, "Map", |ui| {
+            menu::bar_menu(ui, "Map", |ui| {
                 if menu::item_indented(ui, true, "Load Custom Map...").clicked() {
                     custom_map.open_new();
                     ui.close();
@@ -507,7 +506,7 @@ fn menu_bar(
                         }
                     });
             });
-            menu::submenu(ui, "Layers", |ui| {
+            menu::bar_menu(ui, "Layers", |ui| {
                 let mut layers = status.config.layers;
                 let mut radar = status.config.radar;
                 let mut trails = status.config.trails;
@@ -643,7 +642,7 @@ fn menu_bar(
                     commands.push(Command::SetConfig(Box::new(next)));
                 }
             });
-            menu::submenu(ui, "Controller", |ui| {
+            menu::bar_menu(ui, "Controller", |ui| {
                 let mut ctrl = status.config.controller.clone();
                 let mut changed = false;
                 let ctrl_norm = tactical::normalize_coalition(&ctrl.coalition);

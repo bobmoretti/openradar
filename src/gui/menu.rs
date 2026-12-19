@@ -2,7 +2,7 @@
 //! bar, submenus, right-click contact context menu, and Track Information popups.
 
 use egui::{
-    Color32, CornerRadius, FontId, Pos2, Response, Sense, Stroke, Ui, Vec2, WidgetText,
+    Color32, CornerRadius, FontId, Id, Pos2, Rect, Response, Sense, Stroke, Ui, Vec2, WidgetText,
 };
 
 const MENU_HOVER_BG: Color32 = Color32::from_rgba_unmultiplied_const(62, 104, 158, 145);
@@ -79,7 +79,97 @@ fn apply_menu_visuals(ui: &mut Ui) {
     v.widgets.open.expansion = 0.0;
 }
 
-/// Renders a top-level menu or nested submenu with traditional full-row styling.
+const MENU_BAR_STATE_KEY: &str = "orng_menu_bar_state";
+const MENU_BAR_COLLECTOR_KEY: &str = "orng_menu_bar_collector";
+
+/// Renders the top menu bar with traditional desktop hover-to-switch behavior:
+/// once any top-level menu is open, moving the pointer over sibling menus switches immediately.
+pub fn bar(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
+    let ctx = ui.ctx().clone();
+    let state_id = Id::new(MENU_BAR_STATE_KEY);
+    let collector_id = Id::new(MENU_BAR_COLLECTOR_KEY);
+
+    // Pre-switch before drawing any menu button so left-to-right and right-to-left transitions
+    // happen in 0 frames with no double-drawn dropdown.
+    let mut state = ctx
+        .data(|d| d.get_temp::<MenuBarState>(state_id))
+        .unwrap_or_default();
+    if let Some(open_id) = state.open_id {
+        if egui::Popup::is_id_open(&ctx, open_id) {
+            if !ctx.egui_is_using_pointer()
+                && let Some(ptr) = ctx.pointer_hover_pos()
+                && let Some(&(hovered_id, _)) = state.items.iter().find(|(_, r)| r.contains(ptr))
+                && hovered_id != open_id
+            {
+                egui::Popup::close_id(&ctx, open_id);
+                egui::Popup::open_id(&ctx, hovered_id);
+                state.open_id = Some(hovered_id);
+                ctx.request_repaint();
+            }
+        } else {
+            state.open_id = None;
+        }
+    }
+
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            collector_id,
+            MenuBarState {
+                open_id: None,
+                items: Vec::with_capacity(8),
+            },
+        );
+    });
+
+    egui::MenuBar::new().ui(ui, |ui| {
+        apply_menu_bar_style(ui);
+        add_contents(ui);
+    });
+
+    if let Some(next_state) = ctx.data_mut(|d| d.remove_temp::<MenuBarState>(collector_id)) {
+        ctx.data_mut(|d| d.insert_temp(state_id, next_state));
+    }
+}
+
+#[derive(Clone, Default)]
+struct MenuBarState {
+    open_id: Option<Id>,
+    items: Vec<(Id, Rect)>,
+}
+
+/// Renders a top-level menu inside [`bar`] that switches on hover while any sibling menu is open.
+pub fn bar_menu(ui: &mut Ui, label: &str, add_contents: impl FnOnce(&mut Ui)) -> Response {
+    let ctx = ui.ctx().clone();
+    let popup_id = ui.make_persistent_id(("menu_bar_popup", label));
+    let is_open = egui::Popup::is_id_open(&ctx, popup_id);
+
+    let mut btn = egui::Button::new(label);
+    if is_open {
+        btn = btn.fill(MENU_OPEN_BG);
+    }
+    let response = ui.add(btn);
+
+    egui::Popup::menu(&response)
+        .id(popup_id)
+        .show(|ui| {
+            apply_menu_style(ui);
+            add_contents(ui);
+        });
+
+    let now_open = egui::Popup::is_id_open(&ctx, popup_id);
+    let collector_id = Id::new(MENU_BAR_COLLECTOR_KEY);
+    ctx.data_mut(|d| {
+        let entry = d.get_temp_mut_or_default::<MenuBarState>(collector_id);
+        entry.items.push((popup_id, response.rect));
+        if now_open {
+            entry.open_id = Some(popup_id);
+        }
+    });
+
+    response
+}
+
+/// Renders a nested submenu with traditional full-row styling.
 pub fn submenu(ui: &mut Ui, label: impl Into<WidgetText>, add_contents: impl FnOnce(&mut Ui)) {
     ui.menu_button(label, |ui| {
         apply_menu_style(ui);
@@ -335,6 +425,81 @@ mod tests {
         assert!(
             gap >= 5.0,
             "expected visible gap between top-level menu items, got {gap:.1} (file={r_file:?}, view={r_view:?})"
+        );
+    }
+
+    #[test]
+    fn hovering_sibling_menu_bar_item_switches_open_menu() {
+        let ctx = egui::Context::default();
+
+        let run = |input: egui::RawInput| {
+            let mut r_file = egui::Rect::NOTHING;
+            let mut r_view = egui::Rect::NOTHING;
+            let mut file_open = false;
+            let mut view_open = false;
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::Panel::top("menu bar").show(ui, |ui| {
+                    bar(ui, |ui| {
+                        r_file = bar_menu(ui, "File", |ui| {
+                            file_open = true;
+                            let _ = item(ui, "Quit");
+                        })
+                        .rect;
+                        r_view = bar_menu(ui, "View", |ui| {
+                            view_open = true;
+                            let _ = item(ui, "Settings");
+                        })
+                        .rect;
+                    });
+                });
+            });
+            out.textures_delta.clear();
+            (r_file, r_view, file_open, view_open)
+        };
+
+        // Frame 0: layout to discover button rects.
+        let (r_file, r_view, _, _) = run(egui::RawInput::default());
+
+        // Frame 1 & 2: press & release on "File" to open it.
+        let mut press = egui::RawInput::default();
+        press.events.push(egui::Event::PointerMoved(r_file.center()));
+        press.events.push(egui::Event::PointerButton {
+            pos: r_file.center(),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        run(press);
+
+        let mut release = egui::RawInput::default();
+        release.events.push(egui::Event::PointerButton {
+            pos: r_file.center(),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        run(release);
+        let (_, _, file_open, _) = run(egui::RawInput::default());
+        assert!(file_open, "File menu should be open after clicking");
+
+        // Move mouse over "View" (no click!) -> should switch to View!
+        let mut hover = egui::RawInput::default();
+        hover.events.push(egui::Event::PointerMoved(r_view.center()));
+        run(hover);
+        let (_, _, file_open, view_open) = run(egui::RawInput::default());
+
+        assert!(
+            view_open && !file_open,
+            "expected hovering View to switch open menu (file_open={file_open}, view_open={view_open})"
+        );
+
+        // Move mouse back left over "File" -> should switch back to File!
+        let mut hover_back = egui::RawInput::default();
+        hover_back.events.push(egui::Event::PointerMoved(r_file.center()));
+        let (_, _, file_open, view_open) = run(hover_back);
+        assert!(
+            file_open && !view_open,
+            "expected hovering back to File to switch immediately (file_open={file_open}, view_open={view_open})"
         );
     }
 }
