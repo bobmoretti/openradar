@@ -2,8 +2,12 @@ mod assets;
 mod bms_ini;
 mod cluster;
 mod config;
+mod dialogs;
 mod gui;
+mod interaction;
 mod render;
+mod scope_view;
+mod session;
 mod state;
 mod tactical;
 mod theater;
@@ -23,17 +27,19 @@ use std::{
 
 use clap::Parser;
 use glam::DVec2;
-use orng_world::{LiveConfig, LiveSession, ObjectId, Playback, Session};
+use orng_world::{LiveSession, Session};
 use winit::{
     application::ApplicationHandler,
     dpi::{PhysicalPosition, PhysicalSize},
-    event::{ElementState, MouseButton, WindowEvent},
+    event::WindowEvent,
     event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy},
     raw_window_handle::{HasDisplayHandle, HasWindowHandle},
     window::{Window, WindowAttributes},
 };
 
 use config::Config;
+use interaction::ScopeInteraction;
+use session::{ActiveSession, Replay, apply_connect_spec, live_config_from_server, start_replay};
 
 // Timeout when dragging any slider before we save the config to disk
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(500);
@@ -163,6 +169,12 @@ impl App {
         }
     }
 
+    fn show_toast(&mut self, message: impl Into<String>) {
+        if let Some(state) = &mut self.state {
+            state.mode_toast = Some((message.into(), Instant::now()));
+        }
+    }
+
     fn toggle_map(&mut self) {
         let Some(state) = &mut self.state else { return };
         match state.map {
@@ -184,9 +196,7 @@ impl App {
         let label = next.threats.alert_beacons.label();
         self.apply_config(next);
         self.unsaved_since.get_or_insert_with(Instant::now);
-        if let Some(state) = &mut self.state {
-            state.mode_toast = Some((format!("Alert Beacons: {label}"), Instant::now()));
-        }
+        self.show_toast(format!("Alert Beacons: {label}"));
     }
 
     fn toggle_trails(&mut self) {
@@ -195,37 +205,32 @@ impl App {
         let on = next.layers.trails;
         self.apply_config(next);
         self.unsaved_since.get_or_insert_with(Instant::now);
-        if let Some(state) = &mut self.state {
-            state.mode_toast = Some((
-                format!("Track Trails: {}", if on { "On" } else { "Off" }),
-                Instant::now(),
-            ));
-        }
+        self.show_toast(format!("Track Trails: {}", if on { "On" } else { "Off" }));
+    }
+
+    fn toggle_clustering(&mut self) {
+        let mut next = self.config.clone();
+        next.layers.clustering = !next.layers.clustering;
+        let on = next.layers.clustering;
+        self.apply_config(next);
+        self.unsaved_since.get_or_insert_with(Instant::now);
+        self.show_toast(format!("Air Clustering: {}", if on { "On" } else { "Off" }));
     }
 
     fn seek_replay(&mut self, time: f64, preview: bool) {
         let Some(replay) = self.session.as_mut().and_then(ActiveSession::as_replay_mut) else {
             return;
         };
-        if preview && replay.scrub_was_paused.is_none() {
-            replay.scrub_was_paused = Some(replay.session.is_paused());
-            replay.session.set_paused(true);
-        }
-        if replay.session.seek(time) {
-            replay.ended = false;
-            replay.last_tick = Instant::now();
-            if let Some(state) = &mut self.state {
-                state.clusters = cluster::ClusterState::default();
-            }
+        if replay.seek(time, preview)
+            && let Some(state) = &mut self.state
+        {
+            state.clusters = cluster::ClusterState::default();
         }
     }
 
     fn end_scrub_replay(&mut self) {
-        if let Some(replay) = self.session.as_mut().and_then(ActiveSession::as_replay_mut)
-            && let Some(was_paused) = replay.scrub_was_paused.take()
-        {
-            replay.session.set_paused(was_paused);
-            replay.last_tick = Instant::now();
+        if let Some(replay) = self.session.as_mut().and_then(ActiveSession::as_replay_mut) {
+            replay.end_scrub();
         }
     }
 
@@ -234,31 +239,16 @@ impl App {
             return;
         };
         let target = replay.session.status().sim_time + delta_s;
-        if replay.session.seek(target) {
-            replay.ended = false;
-            replay.last_tick = Instant::now();
+        if replay.seek(target, false) {
             let landed = replay.session.status().sim_time;
             if let Some(state) = &mut self.state {
                 state.clusters = cluster::ClusterState::default();
-                let sign = if delta_s >= 0.0 { "+" } else { "" };
-                let secs = landed.max(0.0).floor() as u64;
-                let h = secs / 3600;
-                let m = (secs % 3600) / 60;
-                let s = secs % 60;
-                let stamp = if h > 0 {
-                    format!("{h}:{m:02}:{s:02}")
-                } else {
-                    format!("{m:02}:{s:02}")
-                };
-                state.mode_toast = Some((
-                    format!("Seek {sign}{}s ({stamp})", delta_s as i64),
-                    Instant::now(),
-                ));
             }
-        } else if !replay.session.is_indexed()
-            && let Some(state) = &mut self.state
-        {
-            state.mode_toast = Some(("Indexing timeline...".into(), Instant::now()));
+            let sign = if delta_s >= 0.0 { "+" } else { "" };
+            let stamp = format_seek_stamp(landed);
+            self.show_toast(format!("Seek {sign}{}s ({stamp})", delta_s as i64));
+        } else if !replay.session.is_indexed() {
+            self.show_toast("Indexing timeline...");
         }
     }
 
@@ -299,30 +289,10 @@ impl App {
         }
     }
 
-    fn open_recording_dialog(&self) {
-        if self.file_dialog_open.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        let proxy = self.proxy.clone();
-        let flag = Arc::clone(&self.file_dialog_open);
-        std::thread::Builder::new()
-            .name("file-dialog".into())
-            .spawn(move || {
-                let picked = rfd::FileDialog::new()
-                    .set_title("Open ACMI Recording")
-                    .add_filter("ACMI Recordings", &["acmi", "zip", "txt"])
-                    .pick_file();
-                flag.store(false, Ordering::Release);
-                let _ = proxy.send_event(UserEvent::RecordingPicked(picked));
-            })
-            .expect("Failed to spawn file dialog thread");
-    }
-
     fn clear_scope_selection(&mut self) {
         self.overrides.clear_all();
         if let Some(state) = &mut self.state {
-            state.hovered = None;
-            state.selected.clear();
+            state.interaction.clear();
             state.clusters.reset();
         }
     }
@@ -364,11 +334,12 @@ impl App {
     }
 
     fn disconnect_live(&mut self) {
-        if let Some(ActiveSession::Live(mut live)) = self.session.take() {
-            live.disconnect();
-            log::info!("Disconnected live telemetry session");
-            self.clear_scope_selection();
-        }
+        let Some(ActiveSession::Live(mut live)) = self.session.take() else {
+            return;
+        };
+        live.disconnect();
+        log::info!("Disconnected live telemetry session");
+        self.clear_scope_selection();
     }
 
     fn open_recording(&mut self, path: &Path, speed: f64) {
@@ -390,27 +361,24 @@ impl App {
         let inspector = self
             .take_replay_inspector()
             .or_else(|| self.detached_inspector.take());
-        self.session = Some(ActiveSession::Replay(Box::new(Replay {
-            name: recording_display_name(path),
-            session,
-            inspector,
-            last_tick: Instant::now(),
-            ended: false,
-            scrub_was_paused: None,
-        })));
+        self.session = Some(ActiveSession::Replay(Box::new(Replay::new(
+            path, session, inspector,
+        ))));
         self.clear_scope_selection();
     }
 
     fn close_replay(&mut self) {
-        if matches!(self.session, Some(ActiveSession::Replay(_)))
-            && let Some(ActiveSession::Replay(replay)) = self.session.take()
-        {
-            if let Some(inspector) = replay.inspector {
-                self.detached_inspector = Some(inspector);
-            }
-            log::info!("Closed recording {}", replay.name);
-            self.clear_scope_selection();
+        if !matches!(self.session, Some(ActiveSession::Replay(_))) {
+            return;
         }
+        let Some(ActiveSession::Replay(replay)) = self.session.take() else {
+            return;
+        };
+        if let Some(inspector) = replay.inspector {
+            self.detached_inspector = Some(inspector);
+        }
+        log::info!("Closed recording {}", replay.name);
+        self.clear_scope_selection();
     }
 
     fn restart_replay(&mut self) {
@@ -423,44 +391,6 @@ impl App {
             return;
         };
         self.open_recording(&path, speed);
-    }
-
-    fn open_ini_dialog(&self) {
-        if self.file_dialog_open.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        let proxy = self.proxy.clone();
-        let flag = Arc::clone(&self.file_dialog_open);
-        std::thread::Builder::new()
-            .name("file-dialog".into())
-            .spawn(move || {
-                let picked = rfd::FileDialog::new()
-                    .set_title("Load Falcon BMS Mission INI")
-                    .add_filter("BMS Mission INI", &["ini"])
-                    .pick_file();
-                flag.store(false, Ordering::Release);
-                let _ = proxy.send_event(UserEvent::IniPicked(picked));
-            })
-            .expect("Failed to spawn file dialog thread");
-    }
-
-    fn open_map_file_dialog(&self) {
-        if self.file_dialog_open.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        let proxy = self.proxy.clone();
-        let flag = Arc::clone(&self.file_dialog_open);
-        std::thread::Builder::new()
-            .name("file-dialog".into())
-            .spawn(move || {
-                let picked = rfd::FileDialog::new()
-                    .set_title("Select Custom Map Image")
-                    .add_filter("Map Images", &["png", "jpg", "jpeg", "ktx2"])
-                    .pick_file();
-                flag.store(false, Ordering::Release);
-                let _ = proxy.send_event(UserEvent::MapPicked(picked));
-            })
-            .expect("Failed to spawn file dialog thread");
     }
 
     fn load_ini(&mut self, path: &Path) {
@@ -484,6 +414,31 @@ impl App {
         }
     }
 
+    fn handle_action(&mut self, action: config::Action) -> bool {
+        match action {
+            config::Action::ToggleMap => self.toggle_map(),
+            config::Action::ToggleSettings => {
+                if let Some(state) = &mut self.state {
+                    state.gui.toggle_settings();
+                }
+            }
+            config::Action::TogglePause => {
+                if let Some(replay) = self.session.as_mut().and_then(ActiveSession::as_replay_mut) {
+                    replay.session.toggle_paused();
+                }
+            }
+            config::Action::ToggleClustering => self.toggle_clustering(),
+            config::Action::ToggleTrails => self.toggle_trails(),
+            config::Action::CycleAlertBeacons => self.cycle_alert_beacons(),
+            config::Action::SeekBack => self.seek_replay_by(-10.0),
+            config::Action::SeekForward => self.seek_replay_by(10.0),
+            config::Action::SeekBackLarge => self.seek_replay_by(-60.0),
+            config::Action::SeekForwardLarge => self.seek_replay_by(60.0),
+            _ => return false,
+        }
+        true
+    }
+
     fn run(&mut self, command: gui::Command, event_loop: &ActiveEventLoop) {
         match command {
             gui::Command::SetConfig(config) => {
@@ -492,16 +447,37 @@ impl App {
             }
             gui::Command::ConnectLive(server) => self.connect_live(&server),
             gui::Command::DisconnectLive => self.disconnect_live(),
-            gui::Command::OpenRecordingDialog => self.open_recording_dialog(),
+            gui::Command::OpenRecordingDialog => dialogs::spawn_file_dialog(
+                &self.file_dialog_open,
+                &self.proxy,
+                "Open ACMI Recording",
+                "ACMI Recordings",
+                &["acmi", "zip", "txt"],
+                UserEvent::RecordingPicked,
+            ),
             gui::Command::RestartReplay => self.restart_replay(),
             gui::Command::CloseReplay => self.close_replay(),
-            gui::Command::OpenIniDialog => self.open_ini_dialog(),
+            gui::Command::OpenIniDialog => dialogs::spawn_file_dialog(
+                &self.file_dialog_open,
+                &self.proxy,
+                "Load Falcon BMS Mission INI",
+                "BMS Mission INI",
+                &["ini"],
+                UserEvent::IniPicked,
+            ),
             gui::Command::ClearIni => {
                 if let Some(ann) = self.annotations.take() {
                     log::info!("Cleared mission INI {}", ann.name);
                 }
             }
-            gui::Command::OpenMapFileDialog => self.open_map_file_dialog(),
+            gui::Command::OpenMapFileDialog => dialogs::spawn_file_dialog(
+                &self.file_dialog_open,
+                &self.proxy,
+                "Select Custom Map Image",
+                "Map Images",
+                &["png", "jpg", "jpeg", "ktx2"],
+                UserEvent::MapPicked,
+            ),
             gui::Command::TogglePause => {
                 if let Some(replay) = self.session.as_mut().and_then(ActiveSession::as_replay_mut) {
                     replay.session.toggle_paused();
@@ -515,12 +491,10 @@ impl App {
             gui::Command::SeekReplay { time, preview } => self.seek_replay(time, preview),
             gui::Command::EndScrubReplay => self.end_scrub_replay(),
             gui::Command::SelectTrack(id) => {
-                if let Some(state) = &mut self.state {
-                    state.selected.clear();
-                    if let Some(id) = id {
-                        state.selected.push(id);
-                        state.gui.open_track_info();
-                    }
+                if let Some(state) = &mut self.state
+                    && state.interaction.select_track(id)
+                {
+                    state.gui.open_track_info();
                 }
             }
             gui::Command::SetContactCallsign { id, callsign } => {
@@ -536,30 +510,26 @@ impl App {
                 self.overrides.clear_contact(id);
             }
             gui::Command::ZoomToPoint(pos) => {
-                if let Some(state) = &mut self.state {
-                    let scale_factor = state.window.scale_factor();
-                    let target_px_per_nm =
-                        (self.config.clustering.kinematic_below_px_per_nm * 1.4).max(18.0);
-                    let target_scale = target_px_per_nm * scale_factor / tactical::NM_TO_METERS;
-                    state
-                        .view
-                        .fly_to(DVec2::new(pos[0] as f64, pos[1] as f64), target_scale.ln());
-                }
+                let Some(state) = &mut self.state else { return };
+                let scale_factor = state.window.scale_factor();
+                let target_px_per_nm =
+                    (self.config.clustering.kinematic_below_px_per_nm * 1.4).max(18.0);
+                let target_scale = target_px_per_nm * scale_factor / tactical::NM_TO_METERS;
+                state
+                    .view
+                    .fly_to(DVec2::new(pos[0] as f64, pos[1] as f64), target_scale.ln());
             }
             gui::Command::FocusAlert { pos, ids } => {
-                if let Some(state) = &mut self.state {
-                    state.selected = ids;
-                    if !state.selected.is_empty() {
-                        state.gui.open_track_info();
-                    }
-                    let scale_factor = state.window.scale_factor();
-                    let min_px_per_nm = 10.0;
-                    let min_scale = min_px_per_nm * scale_factor / tactical::NM_TO_METERS;
-                    let target_log_zoom = state.view.camera().log_zoom().max(min_scale.ln());
-                    state
-                        .view
-                        .fly_to(DVec2::new(pos[0] as f64, pos[1] as f64), target_log_zoom);
+                let Some(state) = &mut self.state else { return };
+                if state.interaction.select_ids(ids) {
+                    state.gui.open_track_info();
                 }
+                let scale_factor = state.window.scale_factor();
+                let min_scale = 10.0 * scale_factor / tactical::NM_TO_METERS;
+                let target_log_zoom = state.view.camera().log_zoom().max(min_scale.ln());
+                state
+                    .view
+                    .fly_to(DVec2::new(pos[0] as f64, pos[1] as f64), target_log_zoom);
             }
             gui::Command::CycleAlertBeacons => self.cycle_alert_beacons(),
             gui::Command::FitTheater => {
@@ -571,92 +541,231 @@ impl App {
             gui::Command::Quit => event_loop.exit(),
         }
     }
-}
 
-enum ActiveSession {
-    Replay(Box<Replay>),
-    Live(Box<LiveSession>),
-}
+    fn redraw(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(state) = &mut self.state else { return };
 
-impl ActiveSession {
-    fn world(&self) -> &orng_world::World {
-        match self {
-            Self::Replay(r) => r.session.world(),
-            Self::Live(l) => l.world(),
-        }
-    }
-
-    fn world_mut(&mut self) -> &mut orng_world::World {
-        match self {
-            Self::Replay(r) => r.session.world_mut(),
-            Self::Live(l) => l.world_mut(),
-        }
-    }
-
-    fn as_replay(&self) -> Option<&Replay> {
-        match self {
-            Self::Replay(r) => Some(r),
-            Self::Live(_) => None,
-        }
-    }
-
-    fn as_replay_mut(&mut self) -> Option<&mut Replay> {
-        match self {
-            Self::Replay(r) => Some(r),
-            Self::Live(_) => None,
-        }
-    }
-
-    fn as_live(&self) -> Option<&LiveSession> {
-        match self {
-            Self::Live(l) => Some(l),
-            Self::Replay(_) => None,
-        }
-    }
-
-    fn tick(&mut self) -> bool {
-        match self {
-            Self::Replay(r) => r.tick(),
-            Self::Live(l) => {
-                l.tick();
-                l.world_mut().clear_dirty();
-                true
-            }
-        }
-    }
-}
-
-struct Replay {
-    name: String,
-    session: Session,
-    inspector: Option<orng_inspector::Host>,
-    last_tick: Instant,
-    ended: bool,
-    /// Pre-drag pause state while the user is actively scrubbing the timeline thumb.
-    scrub_was_paused: Option<bool>,
-}
-
-impl Replay {
-    /// Returns false when the inspector asks to quit.
-    fn tick(&mut self) -> bool {
         let now = Instant::now();
-        let stats = self.session.tick(now - self.last_tick);
-        self.last_tick = now;
-        let keep_running = match &mut self.inspector {
-            Some(inspector) => inspector.pump(&mut self.session, stats),
-            None => true,
-        };
-        if !self.ended {
-            match self.session.status().playback {
-                Playback::Ended => log::info!("Replay finished"),
-                Playback::Failed(err) => log::error!("Replay failed: {err}"),
-                _ => return keep_running,
-            }
-            self.ended = true;
+        let dt = (now - state.last_frame).as_secs_f64().min(0.1);
+        state.last_frame = now;
+        state.view.update(dt);
+        if dt > 0.0 {
+            state.fps += (1.0 / dt - state.fps) * 0.05;
         }
-        // The markers are drawn afresh every frame, so nothing consumes the change tracking.
-        self.session.world_mut().clear_dirty();
-        keep_running
+
+        let scale_factor = state.window.scale_factor();
+        let camera = *state.view.camera();
+        let theater = theater::Theater::for_map(&self.config.map.current, &self.config.maps);
+        let world = self.session.as_ref().map(ActiveSession::world);
+        let data_recorder = world
+            .map(|w| w.str(w.globals().data_recorder))
+            .unwrap_or("");
+        let mag_var_deg = tactical::effective_mag_var_deg(
+            self.config.navigation.north,
+            theater.magnetic_variation_deg,
+            data_recorder,
+        );
+
+        let picture = match world {
+            Some(world) => state.clusters.build(
+                world,
+                &camera,
+                &self.config.layers,
+                &self.config.radar,
+                &self.config.clustering,
+                &self.config.controller,
+                &self.overrides,
+                scale_factor,
+            ),
+            None => cluster::DisplayPicture::default(),
+        };
+
+        let map_cursor = (!state.gui.wants_pointer())
+            .then(|| state.view.cursor())
+            .flatten();
+        state.interaction.hovered = match (world, map_cursor) {
+            (Some(world), Some(cursor)) => {
+                picture.pick_nearest(world, &camera, cursor, 40.0 * scale_factor)
+            }
+            _ => None,
+        };
+        let braa_ruler = state
+            .interaction
+            .active_braa_ruler(&camera, state.view.cursor());
+        let bullseye_world = world
+            .and_then(tactical::find_bullseye)
+            .map(|be| DVec2::from(be.map(f64::from)));
+
+        let bullseye_hud = scope_view::build_bullseye_hud(bullseye_world, &camera, scale_factor);
+        let cursor_readout = scope_view::build_cursor_readout(
+            map_cursor,
+            braa_ruler,
+            bullseye_world,
+            mag_var_deg,
+            &camera,
+            scale_factor,
+        );
+        let summary_pills = scope_view::build_summary_pills(
+            &picture,
+            state.interaction.hovered,
+            &state.interaction.selected,
+            scale_factor,
+        );
+
+        let hostile_groups = match world {
+            Some(world) if self.config.threats.enabled || self.config.threats.alerts_enabled => {
+                threats::collect_hostile_fixed_wing(
+                    world,
+                    self.config.threats.group_radius_nm,
+                    &self.config.controller,
+                    &self.overrides,
+                )
+            }
+            _ => Vec::new(),
+        };
+        let (hover_card, threat_links) =
+            match (world, state.interaction.hovered, map_cursor, braa_ruler) {
+                (Some(world), Some(target), Some(cursor_px), None) => scope_view::build_hover_card(
+                    world,
+                    &picture,
+                    target,
+                    &hostile_groups,
+                    bullseye_world,
+                    mag_var_deg,
+                    &camera,
+                    scale_factor,
+                    [
+                        (cursor_px.x / scale_factor) as f32,
+                        (cursor_px.y / scale_factor) as f32,
+                    ],
+                    &self.config.radar,
+                    &self.config.threats,
+                    &self.config.controller,
+                    &self.overrides,
+                ),
+                _ => (None, None),
+            };
+
+        let viewport = camera.viewport();
+        let is_onscreen = |world_pos: [f32; 2]| {
+            let p = camera.world_to_screen(DVec2::new(world_pos[0] as f64, world_pos[1] as f64));
+            p.x >= 0.0 && p.x <= viewport.x && p.y >= 0.0 && p.y <= viewport.y
+        };
+        let alert_summary = match world {
+            Some(world) if self.config.threats.alerts_enabled && !hostile_groups.is_empty() => {
+                threats::evaluate_gci_alerts(
+                    world,
+                    &hostile_groups,
+                    bullseye_world,
+                    mag_var_deg,
+                    &self.config.threats,
+                    &self.config.controller,
+                    &self.overrides,
+                    is_onscreen,
+                )
+            }
+            _ => threats::GciAlertSummary::default(),
+        };
+        let alert_beacons =
+            scope_view::build_alert_beacons(&alert_summary.alerts, &camera, scale_factor);
+
+        let time_s = state.started_at.elapsed().as_secs_f32();
+        let mode_toast = active_mode_toast(&mut state.mode_toast);
+        let selected = scope_view::build_selected_inspect(
+            world,
+            &state.interaction.selected,
+            mag_var_deg,
+            &self.config.radar,
+            &self.config.controller,
+            &self.overrides,
+        );
+        let active_coalitions = world
+            .map(tactical::list_world_coalitions)
+            .unwrap_or_default();
+        let world_time = world.map(|world| gui::WorldTime {
+            reference_time: world.str(world.globals().reference_time),
+            sim_time: world.time(),
+            entity_count: world.entities().len(),
+        });
+        let replay_status = self
+            .session
+            .as_ref()
+            .and_then(ActiveSession::as_replay)
+            .map(|replay| gui::ReplayStatus {
+                name: &replay.name,
+                status: replay.session.status(),
+                events: replay.session.timeline_events(),
+            });
+        let live_status = self
+            .session
+            .as_ref()
+            .and_then(ActiveSession::as_live)
+            .map(LiveSession::status);
+
+        let status = gui::Status {
+            config: &self.config,
+            config_path: self.config_path.as_deref(),
+            available_maps: &self.available_maps,
+            fps: state.fps,
+            can_open_file: !self.file_dialog_open.load(Ordering::Relaxed),
+            world_time,
+            replay: replay_status,
+            live: live_status.as_ref(),
+            active_coalitions,
+            has_annotations: self.annotations.is_some(),
+            selected,
+            summary_pills,
+            hover_card,
+            threat_links,
+            gci_alerts: alert_summary.alerts,
+            gci_alerts_total: alert_summary.total_count,
+            alert_beacons,
+            cursor_readout,
+            bullseye_hud,
+            pixels_per_meter: camera.scale() / scale_factor,
+            time_s,
+            mode_toast,
+        };
+        let (gui, commands) = state.gui.frame(&state.window, &status);
+        state.last_picture = picture;
+
+        let mut frame = render::FrameView {
+            map: state.map.zip(state.view.theater_quad()).map(|(map, quad)| {
+                (
+                    map,
+                    render::Quad {
+                        ndc: quad.ndc,
+                        uv: quad.uv,
+                    },
+                    self.config.map.opacity as f32,
+                )
+            }),
+            entities: self
+                .session
+                .as_mut()
+                .map(|session| (session.world_mut(), &state.last_picture, camera)),
+            annotations: self.annotations.as_ref(),
+            annotation_style: self.config.annotations,
+            camera,
+            layers: self.config.layers,
+            radar: self.config.radar,
+            trails: self.config.trails,
+            controller: &self.config.controller,
+            mag_var_deg,
+            scale_factor,
+            time_s,
+            hovered: state.interaction.hovered,
+            selected_ids: &state.interaction.selected,
+            overrides: &self.overrides,
+            braa_ruler: braa_ruler.map(|(a, b)| (a.as_vec2().to_array(), b.as_vec2().to_array())),
+            gui: Some(gui),
+        };
+        if let Err(err) = state.renderer.render_frame(&mut frame) {
+            log::error!("Failed to render frame: {err}");
+        }
+        for command in commands {
+            self.run(command, event_loop);
+        }
     }
 }
 
@@ -678,24 +787,14 @@ struct Running {
     clusters: cluster::ClusterState,
     /// Last frame's clustered display picture, used to resolve click selection.
     last_picture: cluster::DisplayPicture,
-    /// Contact or cluster currently under the cursor.
-    hovered: Option<cluster::PickTarget>,
-    /// Selected track ID (len == 1) or group member IDs (len >= 2).
-    selected: Vec<ObjectId>,
-    /// Left-button press origin `(screen_px, world_m)` for click-to-select vs drag BRAA ruler.
-    left_press: Option<(DVec2, DVec2)>,
-    /// True once left-button movement exceeds drag threshold (active BRAA ruler).
-    ruler_active: bool,
-    /// Right-button press origin (`screen_px`) to distinguish right-click menu from right-drag pan.
-    right_press: Option<DVec2>,
-    /// True once right-button movement exceeds drag threshold.
-    right_dragged: bool,
-    /// Brief HUD toast `(text, shown_at)` for hotkey mode switches.
+    /// Pointer selection, hover, BRAA ruler, and right-click context state.
+    interaction: ScopeInteraction,
+    /// Brief fading HUD toast shown after toggling modes via hotkey.
     mode_toast: Option<(String, Instant)>,
 }
 
 impl Running {
-    /// `resized` indicates a change in pixel size, including display scaling.
+    /// Applies the label style; marks `resized` when the size changed so glyphs re-rasterize.
     fn restyle_labels(&mut self, config: &config::Text, resized: bool) {
         let style = label_style(config, self.window.scale_factor());
         self.renderer.set_label_style(style);
@@ -771,9 +870,12 @@ impl ApplicationHandler<UserEvent> for App {
             label_font,
             label_style(&config.text, window.scale_factor()),
         );
-        let viewport = DVec2::new(size.width.max(1) as f64, size.height.max(1) as f64);
         let theater = theater::Theater::for_map(&config.map.current, &config.maps);
-        let view = view::Controller::new(viewport, theater.rect(), config.camera);
+        let view = view::Controller::new(
+            DVec2::new(size.width as f64, size.height as f64),
+            theater.rect(),
+            config.camera,
+        );
         let bindings = view::Bindings::new(&config.keys, &config.mouse);
         let input = view::Input::new(&window, bindings);
         let gui = gui::Gui::new(&window);
@@ -791,12 +893,7 @@ impl ApplicationHandler<UserEvent> for App {
             labels_resized: None,
             clusters: cluster::ClusterState::default(),
             last_picture: cluster::DisplayPicture::default(),
-            hovered: None,
-            selected: Vec::new(),
-            left_press: None,
-            ruler_active: false,
-            right_press: None,
-            right_dragged: false,
+            interaction: ScopeInteraction::default(),
             mode_toast: None,
         });
         state.load_map(&self.assets, config);
@@ -846,197 +943,58 @@ impl ApplicationHandler<UserEvent> for App {
                 .input
                 .window_event(&mut state.view, &state.window, &event)
         };
-        match action {
-            Some(config::Action::ToggleMap) => return self.toggle_map(),
-            Some(config::Action::ToggleSettings) => return state.gui.toggle_settings(),
-            Some(config::Action::TogglePause) => {
-                if let Some(replay) = self.session.as_mut().and_then(ActiveSession::as_replay_mut) {
-                    replay.session.toggle_paused();
-                }
-                return;
-            }
-            Some(config::Action::ToggleClustering) => {
-                let mut next = self.config.clone();
-                next.layers.clustering = !next.layers.clustering;
-                let on = next.layers.clustering;
-                self.apply_config(next);
-                self.unsaved_since.get_or_insert_with(Instant::now);
-                if let Some(state) = &mut self.state {
-                    state.mode_toast = Some((
-                        format!("Air Clustering: {}", if on { "On" } else { "Off" }),
-                        Instant::now(),
-                    ));
-                }
-                return;
-            }
-            Some(config::Action::ToggleTrails) => {
-                self.toggle_trails();
-                return;
-            }
-            Some(config::Action::CycleAlertBeacons) => {
-                self.cycle_alert_beacons();
-                return;
-            }
-            Some(config::Action::SeekBack) => {
-                self.seek_replay_by(-10.0);
-                return;
-            }
-            Some(config::Action::SeekForward) => {
-                self.seek_replay_by(10.0);
-                return;
-            }
-            Some(config::Action::SeekBackLarge) => {
-                self.seek_replay_by(-60.0);
-                return;
-            }
-            Some(config::Action::SeekForwardLarge) => {
-                self.seek_replay_by(60.0);
-                return;
-            }
-            _ => (),
+        if let Some(action) = action
+            && self.handle_action(action)
+        {
+            return;
         }
-        // Left-button click selects a track; left-button drag operates the BRAA ruler (unless
-        // the user bound left-button to map panning).
+
+        let Some(state) = &mut self.state else { return };
         let left_is_pan = self
             .config
             .mouse
             .pan_buttons
             .contains(&config::MouseButton::Left);
-        if !left_is_pan {
-            match &event {
-                WindowEvent::MouseInput {
-                    state: ElementState::Pressed,
-                    button: MouseButton::Left,
-                    ..
-                } if !ui_consumed => {
-                    if let Some(cursor) = state.view.cursor() {
-                        let world = state.view.camera().screen_to_world(cursor);
-                        state.left_press = Some((cursor, world));
-                        state.ruler_active = false;
-                    }
-                }
-                WindowEvent::CursorMoved { position, .. } => {
-                    if let Some((start_px, _)) = state.left_press {
-                        let cur = DVec2::new(position.x, position.y);
-                        if cur.distance(start_px) >= self.config.camera.drag_threshold {
-                            state.ruler_active = true;
-                        }
-                    }
-                }
-                WindowEvent::MouseInput {
-                    state: ElementState::Released,
-                    button: MouseButton::Left,
-                    ..
-                } => {
-                    if state.left_press.take().is_some() {
-                        let was_ruler = std::mem::take(&mut state.ruler_active);
-                        if !was_ruler && !ui_consumed {
-                            state.selected.clear();
-                            match state.hovered {
-                                Some(cluster::PickTarget::Track(id)) => {
-                                    state.selected.push(id);
-                                    state.gui.open_track_info();
-                                }
-                                Some(cluster::PickTarget::Group(idx)) => {
-                                    if let Some(group) = state.last_picture.groups.get(idx) {
-                                        state.selected.extend_from_slice(&group.members);
-                                        state.gui.open_track_info();
-                                    }
-                                }
-                                None => (),
-                            }
-                        }
-                    }
-                }
-                WindowEvent::Focused(false) => {
-                    state.left_press = None;
-                    state.ruler_active = false;
-                }
-                _ => (),
-            }
+        if state.interaction.handle_left_event(
+            &event,
+            ui_consumed,
+            left_is_pan,
+            self.config.camera.drag_threshold,
+            &state.view,
+            &state.last_picture,
+        ) {
+            state.gui.open_track_info();
         }
-        // Right-click (without dragging past pan threshold) opens the per-contact context menu.
-        match &event {
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button: MouseButton::Right,
-                ..
-            } if !ui_consumed => {
-                state.right_press = state.view.cursor();
-                state.right_dragged = false;
-            }
-            WindowEvent::CursorMoved { position, .. } => {
-                if let Some(start_px) = state.right_press {
-                    let cur = DVec2::new(position.x, position.y);
-                    if cur.distance(start_px) >= self.config.camera.drag_threshold {
-                        state.right_dragged = true;
-                    }
-                }
-            }
-            WindowEvent::MouseInput {
-                state: ElementState::Released,
-                button: MouseButton::Right,
-                ..
-            } => {
-                if let Some(press_px) = state.right_press.take() {
-                    let was_drag = std::mem::take(&mut state.right_dragged);
-                    if !was_drag
-                        && !ui_consumed
-                        && let Some(session) = &self.session
-                    {
-                        let cursor_px = state.view.cursor().unwrap_or(press_px);
-                        let scale_factor = state.window.scale_factor();
-                        let pos_logical = [
-                            (cursor_px.x / scale_factor) as f32,
-                            (cursor_px.y / scale_factor) as f32,
-                        ];
-                        let world = session.world();
-                        let picked = state.hovered.or_else(|| {
-                            state.last_picture.pick_nearest(
-                                world,
-                                state.view.camera(),
-                                cursor_px,
-                                40.0 * scale_factor,
-                            )
-                        });
-                        if let Some(target) = picked
-                            && let Some(ctx_target) = build_context_target(
-                                world,
-                                &state.last_picture,
-                                target,
-                                pos_logical,
-                                &self.config.radar,
-                                &self.config.controller,
-                                &self.overrides,
-                            )
-                        {
-                            state.gui.open_contact_menu(ctx_target);
-                        }
-                    }
-                }
-            }
-            WindowEvent::Focused(false) => {
-                state.right_press = None;
-                state.right_dragged = false;
-            }
-            _ => (),
+        if let Some(ctx_target) = state.interaction.handle_right_event(
+            &event,
+            ui_consumed,
+            self.config.camera.drag_threshold,
+            state.window.scale_factor(),
+            &state.view,
+            self.session.as_ref().map(ActiveSession::world),
+            &state.last_picture,
+            &self.config,
+            &self.overrides,
+        ) {
+            state.gui.open_contact_menu(ctx_target);
         }
+
         match event {
             WindowEvent::CloseRequested => {
                 log::info!("Close button pressed; stopping");
-                event_loop.exit()
+                event_loop.exit();
             }
             WindowEvent::DroppedFile(path) => {
-                if is_ini_path(&path) {
+                if dialogs::is_ini_path(&path) {
                     self.load_ini(&path);
-                } else if is_acmi_path(&path) {
+                } else if dialogs::is_acmi_path(&path) {
                     let speed = self
                         .session
                         .as_ref()
                         .and_then(ActiveSession::as_replay)
                         .map_or(1.0, |r| r.session.speed());
                     self.open_recording(&path, speed);
-                } else if is_map_image_path(&path) {
+                } else if dialogs::is_map_image_path(&path) {
                     state.gui.set_picked_map_path(&path, &self.config.maps);
                 }
             }
@@ -1048,329 +1006,7 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::ScaleFactorChanged { .. } => {
                 state.restyle_labels(&self.config.text, true);
             }
-            WindowEvent::RedrawRequested => {
-                let now = Instant::now();
-                let dt = (now - state.last_frame).as_secs_f64().min(0.1);
-                state.last_frame = now;
-                state.view.update(dt);
-                if dt > 0.0 {
-                    state.fps += (1.0 / dt - state.fps) * 0.05;
-                }
-                let scale_factor = state.window.scale_factor();
-                let camera = *state.view.camera();
-                let theater =
-                    theater::Theater::for_map(&self.config.map.current, &self.config.maps);
-                let world = self.session.as_ref().map(ActiveSession::world);
-                let data_recorder = world
-                    .map(|w| w.str(w.globals().data_recorder))
-                    .unwrap_or("");
-                let mag_var_deg = tactical::effective_mag_var_deg(
-                    self.config.navigation.north,
-                    theater.magnetic_variation_deg,
-                    data_recorder,
-                );
-
-                // Build clustered display picture for this frame.
-                let picture = match world {
-                    Some(world) => state.clusters.build(
-                        world,
-                        &camera,
-                        &self.config.layers,
-                        &self.config.radar,
-                        &self.config.clustering,
-                        &self.config.controller,
-                        &self.overrides,
-                        scale_factor,
-                    ),
-                    None => cluster::DisplayPicture::default(),
-                };
-
-                // Hover picking and cursor bullseye / BRAA polar readout when pointer is on map.
-                let map_cursor = (!state.gui.wants_pointer())
-                    .then(|| state.view.cursor())
-                    .flatten();
-                state.hovered = match (world, map_cursor) {
-                    (Some(world), Some(cursor)) => {
-                        picture.pick_nearest(world, &camera, cursor, 40.0 * scale_factor)
-                    }
-                    _ => None,
-                };
-                let braa_ruler = match (state.ruler_active, state.left_press, state.view.cursor()) {
-                    (true, Some((_, start_w)), Some(cursor_px)) => {
-                        let end_w = camera.screen_to_world(cursor_px);
-                        Some((start_w, end_w))
-                    }
-                    _ => None,
-                };
-                let bullseye_world = world
-                    .and_then(tactical::find_bullseye)
-                    .map(|be| DVec2::from(be.map(f64::from)));
-                let bullseye_hud = bullseye_world.map(|be_w| {
-                    let be_px = camera.world_to_screen(be_w);
-                    let view_center_w = camera.screen_to_world(camera.viewport() * 0.5);
-                    gui::BullseyeHud {
-                        screen_logical: [
-                            (be_px.x / scale_factor) as f32,
-                            (be_px.y / scale_factor) as f32,
-                        ],
-                        dist_from_center_nm: tactical::world_distance_nm(view_center_w, be_w),
-                    }
-                });
-                let cursor_readout = map_cursor.map(|cursor_px| {
-                    let cursor_w = camera.screen_to_world(cursor_px);
-                    let braa = braa_ruler.map(|(start_w, end_w)| {
-                        (
-                            tactical::world_bearing_deg(start_w, end_w, mag_var_deg),
-                            tactical::world_distance_nm(start_w, end_w),
-                        )
-                    });
-                    let bullseye = bullseye_world.map(|be_w| {
-                        (
-                            tactical::world_bearing_deg(be_w, cursor_w, mag_var_deg),
-                            tactical::world_distance_nm(be_w, cursor_w),
-                        )
-                    });
-                    gui::CursorReadout {
-                        cursor_logical: [
-                            (cursor_px.x / scale_factor) as f32,
-                            (cursor_px.y / scale_factor) as f32,
-                        ],
-                        bullseye,
-                        braa,
-                    }
-                });
-
-                // Build theater summary / Furball Pills, unified hover card (members + threats),
-                // on-scope threat links, and global GCI threat alerts.
-                let mut summary_pills = Vec::new();
-                for (idx, group) in picture.groups.iter().enumerate() {
-                    if let cluster::GroupKind::Summary(s) = &group.kind {
-                        let is_selected = !state.selected.is_empty()
-                            && group.members.iter().any(|m| state.selected.contains(m));
-                        summary_pills.push(gui::SummaryPill {
-                            screen_logical: [
-                                (group.screen_px.x / scale_factor) as f32,
-                                (group.screen_px.y / scale_factor) as f32,
-                            ],
-                            counts: s.counts,
-                            is_furball: s.is_furball,
-                            is_mixed: s.is_mixed,
-                            primary_color: s.primary_color,
-                            hovered: state.hovered == Some(cluster::PickTarget::Group(idx)),
-                            selected: is_selected,
-                        });
-                    }
-                }
-                let hostile_groups = match world {
-                    Some(world)
-                        if self.config.threats.enabled || self.config.threats.alerts_enabled =>
-                    {
-                        threats::collect_hostile_fixed_wing(
-                            world,
-                            self.config.threats.group_radius_nm,
-                            &self.config.controller,
-                            &self.overrides,
-                        )
-                    }
-                    _ => Vec::new(),
-                };
-                let (hover_card, threat_links) =
-                    match (world, state.hovered, map_cursor, braa_ruler) {
-                        (Some(world), Some(target), Some(cursor_px), None) => build_hover_card(
-                            world,
-                            &picture,
-                            target,
-                            &hostile_groups,
-                            bullseye_world,
-                            mag_var_deg,
-                            &camera,
-                            scale_factor,
-                            [
-                                (cursor_px.x / scale_factor) as f32,
-                                (cursor_px.y / scale_factor) as f32,
-                            ],
-                            &self.config.radar,
-                            &self.config.threats,
-                            &self.config.controller,
-                            &self.overrides,
-                        ),
-                        _ => (None, None),
-                    };
-                let viewport = camera.viewport();
-                let is_onscreen = |world_pos: [f32; 2]| {
-                    let p = camera
-                        .world_to_screen(DVec2::new(world_pos[0] as f64, world_pos[1] as f64));
-                    p.x >= 0.0 && p.x <= viewport.x && p.y >= 0.0 && p.y <= viewport.y
-                };
-                let alert_summary = match world {
-                    Some(world)
-                        if self.config.threats.alerts_enabled && !hostile_groups.is_empty() =>
-                    {
-                        threats::evaluate_gci_alerts(
-                            world,
-                            &hostile_groups,
-                            bullseye_world,
-                            mag_var_deg,
-                            &self.config.threats,
-                            &self.config.controller,
-                            &self.overrides,
-                            is_onscreen,
-                        )
-                    }
-                    _ => threats::GciAlertSummary::default(),
-                };
-                let gci_alerts = alert_summary.alerts;
-                let gci_alerts_total = alert_summary.total_count;
-                let alert_beacons: Vec<gui::AlertBeacon> = gci_alerts
-                    .iter()
-                    .map(|a| {
-                        let p = camera.world_to_screen(DVec2::new(
-                            a.friendly_pos[0] as f64,
-                            a.friendly_pos[1] as f64,
-                        ));
-                        gui::AlertBeacon {
-                            screen_logical: [
-                                (p.x / scale_factor) as f32,
-                                (p.y / scale_factor) as f32,
-                            ],
-                            world_pos: a.friendly_pos,
-                            ids: a.friendly_ids.clone(),
-                            offscreen: a.offscreen,
-                            tier: a.threat.tier,
-                            locked: a.threat.locked_on_ref,
-                            score: a.threat.score,
-                            label: a.friendly_label.clone(),
-                        }
-                    })
-                    .collect();
-                let time_s = state.started_at.elapsed().as_secs_f32();
-                const TOAST_HOLD_S: f32 = 1.1;
-                const TOAST_FADE_S: f32 = 0.6;
-                let mode_toast = state.mode_toast.as_ref().and_then(|(text, since)| {
-                    let age = since.elapsed().as_secs_f32();
-                    if age >= TOAST_HOLD_S + TOAST_FADE_S {
-                        None
-                    } else {
-                        let alpha = if age <= TOAST_HOLD_S {
-                            1.0
-                        } else {
-                            1.0 - (age - TOAST_HOLD_S) / TOAST_FADE_S
-                        };
-                        Some((text.clone(), alpha))
-                    }
-                });
-                if mode_toast.is_none() {
-                    state.mode_toast = None;
-                }
-                let selected = match world {
-                    Some(world) if state.selected.len() == 1 => tactical::snapshot_track(
-                        world,
-                        state.selected[0],
-                        mag_var_deg,
-                        &self.config.radar,
-                        &self.config.controller,
-                        &self.overrides,
-                    )
-                    .map(|t| gui::SelectedInspect::Track(Box::new(t))),
-                    Some(world) if state.selected.len() > 1 => build_group_snapshot(
-                        world,
-                        &state.selected,
-                        mag_var_deg,
-                        &self.config.radar,
-                        &self.config.controller,
-                        &self.overrides,
-                    )
-                    .map(gui::SelectedInspect::Group),
-                    _ => None,
-                };
-                let active_coalitions = world
-                    .map(tactical::list_world_coalitions)
-                    .unwrap_or_default();
-
-                let world_time = world.map(|world| gui::WorldTime {
-                    reference_time: world.str(world.globals().reference_time),
-                    sim_time: world.time(),
-                    entity_count: world.entities().len(),
-                });
-                let replay_status = self
-                    .session
-                    .as_ref()
-                    .and_then(ActiveSession::as_replay)
-                    .map(|replay| gui::ReplayStatus {
-                        name: &replay.name,
-                        status: replay.session.status(),
-                        events: replay.session.timeline_events(),
-                    });
-                let live_status = self
-                    .session
-                    .as_ref()
-                    .and_then(ActiveSession::as_live)
-                    .map(LiveSession::status);
-                let status = gui::Status {
-                    config: &self.config,
-                    config_path: self.config_path.as_deref(),
-                    available_maps: &self.available_maps,
-                    fps: state.fps,
-                    can_open_file: !self.file_dialog_open.load(Ordering::Relaxed),
-                    world_time,
-                    replay: replay_status,
-                    live: live_status.as_ref(),
-                    active_coalitions,
-                    has_annotations: self.annotations.is_some(),
-                    selected,
-                    summary_pills,
-                    hover_card,
-                    threat_links,
-                    gci_alerts,
-                    gci_alerts_total,
-                    alert_beacons,
-                    cursor_readout,
-                    bullseye_hud,
-                    pixels_per_meter: camera.scale() / scale_factor,
-                    time_s,
-                    mode_toast,
-                };
-                let (gui, commands) = state.gui.frame(&state.window, &status);
-                state.last_picture = picture;
-                let mut frame = render::FrameView {
-                    map: state.map.zip(state.view.theater_quad()).map(|(map, quad)| {
-                        (
-                            map,
-                            render::Quad {
-                                ndc: quad.ndc,
-                                uv: quad.uv,
-                            },
-                            self.config.map.opacity as f32,
-                        )
-                    }),
-                    entities: self
-                        .session
-                        .as_mut()
-                        .map(|session| (session.world_mut(), &state.last_picture, camera)),
-                    annotations: self.annotations.as_ref(),
-                    annotation_style: self.config.annotations,
-                    camera,
-                    layers: self.config.layers,
-                    radar: self.config.radar,
-                    trails: self.config.trails,
-                    controller: &self.config.controller,
-                    mag_var_deg,
-                    scale_factor,
-                    time_s,
-                    hovered: state.hovered,
-                    selected_ids: &state.selected,
-                    overrides: &self.overrides,
-                    braa_ruler: braa_ruler
-                        .map(|(a, b)| (a.as_vec2().to_array(), b.as_vec2().to_array())),
-                    gui: Some(gui),
-                };
-                if let Err(err) = state.renderer.render_frame(&mut frame) {
-                    log::error!("Failed to render frame: {err}");
-                }
-                for command in commands {
-                    self.run(command, event_loop);
-                }
-            }
+            WindowEvent::RedrawRequested => self.redraw(event_loop),
             _ => (),
         }
     }
@@ -1397,6 +1033,59 @@ impl ApplicationHandler<UserEvent> for App {
             }
             state.window.request_redraw();
         }
+    }
+}
+
+fn active_mode_toast(toast: &mut Option<(String, Instant)>) -> Option<(String, f32)> {
+    const TOAST_HOLD_S: f32 = 1.1;
+    const TOAST_FADE_S: f32 = 0.6;
+    let active = toast.as_ref().and_then(|(text, since)| {
+        let age = since.elapsed().as_secs_f32();
+        if age >= TOAST_HOLD_S + TOAST_FADE_S {
+            return None;
+        }
+        let alpha = if age <= TOAST_HOLD_S {
+            1.0
+        } else {
+            1.0 - (age - TOAST_HOLD_S) / TOAST_FADE_S
+        };
+        Some((text.clone(), alpha))
+    });
+    if active.is_none() {
+        *toast = None;
+    }
+    active
+}
+
+fn format_seek_stamp(seconds: f64) -> String {
+    let secs = seconds.max(0.0).floor() as u64;
+    let h = secs / 3600;
+    let m = (secs % 3600) / 60;
+    let s = secs % 60;
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m:02}:{s:02}")
+    }
+}
+
+fn load_window_icon() -> Option<winit::window::Icon> {
+    const ICON_PNG: &[u8] = include_bytes!("../resources/icons/OpenRadarIcon.png");
+    let img = image::load_from_memory_with_format(ICON_PNG, image::ImageFormat::Png)
+        .ok()?
+        .into_rgba8();
+    let (w, h) = img.dimensions();
+    winit::window::Icon::from_rgba(img.into_raw(), w, h).ok()
+}
+
+fn log_builder(level: Option<log::LevelFilter>) -> env_logger::Builder {
+    match level {
+        Some(level) => {
+            let mut builder = env_logger::Builder::new();
+            builder.filter_level(level);
+            builder
+        }
+        None => env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")),
     }
 }
 
@@ -1566,448 +1255,6 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn live_config_from_server(server: &config::Server) -> LiveConfig {
-    LiveConfig {
-        host: server.address.clone(),
-        port: server.port,
-        password: server.password.clone(),
-        client_name: server.client_name.clone(),
-        max_retries: server.retries,
-        ..LiveConfig::default()
-    }
-}
-
-/// Applies a CLI `--connect` spec (`""`, `"host"`, `"host:port"`, or `"[::1]:port"`) onto `server`.
-fn apply_connect_spec(server: &mut config::Server, spec: &str) -> Result<(), String> {
-    let trimmed = spec.trim();
-    if trimmed.is_empty() {
-        return Ok(());
-    }
-    if let Some(rest) = trimmed.strip_prefix('[') {
-        let Some((host, after)) = rest.split_once(']') else {
-            return Err(format!("missing closing ']' in {trimmed:?}"));
-        };
-        if host.is_empty() {
-            return Err("empty host address".into());
-        }
-        server.address = host.to_owned();
-        if let Some(port_str) = after.strip_prefix(':') {
-            let port: u16 = port_str
-                .parse()
-                .map_err(|_| format!("invalid port {port_str:?}"))?;
-            if port == 0 {
-                return Err("port must be 1..=65535".into());
-            }
-            server.port = port;
-        } else if !after.is_empty() {
-            return Err(format!("unexpected suffix {after:?} after ']'"));
-        }
-        return Ok(());
-    }
-    if let Some((host, port_str)) = trimmed.rsplit_once(':')
-        && !host.contains(':')
-    {
-        if host.trim().is_empty() {
-            return Err("empty host address".into());
-        }
-        let port: u16 = port_str
-            .parse()
-            .map_err(|_| format!("invalid port {port_str:?}"))?;
-        if port == 0 {
-            return Err("port must be 1..=65535".into());
-        }
-        server.address = host.trim().to_owned();
-        server.port = port;
-        return Ok(());
-    }
-    server.address = trimmed.to_owned();
-    Ok(())
-}
-
-fn start_replay(assets: &assets::Assets, query: &str, inspector: bool) -> Result<Replay, String> {
-    let path = assets.recording(Some(query).filter(|q| !q.is_empty()))?;
-    let session = Session::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    log::info!("Replaying {}", path.display());
-    let inspector = inspector
-        .then(orng_inspector::spawn)
-        .transpose()
-        .map_err(|e| format!("inspector: {e}"))?;
-    Ok(Replay {
-        name: recording_display_name(&path),
-        session,
-        inspector,
-        last_tick: Instant::now(),
-        ended: false,
-        scrub_was_paused: None,
-    })
-}
-
-fn recording_display_name(path: &Path) -> String {
-    path.file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.display().to_string())
-}
-
-fn is_acmi_path(path: &Path) -> bool {
-    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
-        return false;
-    };
-    matches!(ext.to_ascii_lowercase().as_str(), "acmi" | "zip" | "txt")
-}
-
-fn is_ini_path(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("ini"))
-}
-
-fn is_map_image_path(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|ext| {
-            ext.eq_ignore_ascii_case("png")
-                || ext.eq_ignore_ascii_case("jpg")
-                || ext.eq_ignore_ascii_case("jpeg")
-                || ext.eq_ignore_ascii_case("ktx2")
-        })
-}
-
-fn load_window_icon() -> Option<winit::window::Icon> {
-    const ICON_PNG: &[u8] = include_bytes!("../resources/icons/OpenRadarIcon.png");
-    let img = image::load_from_memory_with_format(ICON_PNG, image::ImageFormat::Png)
-        .ok()?
-        .into_rgba8();
-    let (w, h) = img.dimensions();
-    winit::window::Icon::from_rgba(img.into_raw(), w, h).ok()
-}
-
-#[allow(clippy::too_many_arguments)]
-fn build_context_target(
-    world: &orng_world::World,
-    picture: &cluster::DisplayPicture,
-    target: cluster::PickTarget,
-    pos_logical: [f32; 2],
-    radar: &config::Radar,
-    controller: &config::Controller,
-    overrides: &tactical::ContactOverrides,
-) -> Option<gui::ContextTarget> {
-    match target {
-        cluster::PickTarget::Track(id) => {
-            let entities = world.entities();
-            let row = entities.row_of(id)?;
-            let vis = entities.visual()[row];
-            let meta = entities.meta()[row];
-            let (_, affiliation, color) =
-                tactical::resolve_contact_color(world, id, vis, radar, controller, overrides);
-            let display_name = tactical::display_name_with(world, id, &meta, overrides);
-            Some(gui::ContextTarget::Track {
-                id,
-                display_name,
-                color,
-                affiliation,
-                overrides: overrides.get(id).cloned().unwrap_or_default(),
-                pos_logical,
-            })
-        }
-        cluster::PickTarget::Group(idx) => {
-            let group = picture.groups.get(idx)?;
-            let title = match &group.kind {
-                cluster::GroupKind::Kinematic(g) => g.title.clone(),
-                cluster::GroupKind::Summary(s) if s.is_furball => {
-                    format!("Furball ({}F / {}H)", s.counts.friendly, s.counts.hostile)
-                }
-                cluster::GroupKind::Summary(s) => format!("{} Aircraft", s.counts.total()),
-            };
-            let members = group
-                .members
-                .iter()
-                .filter_map(|&id| member_row(world, id, radar, controller, overrides))
-                .collect();
-            Some(gui::ContextTarget::Group {
-                title,
-                center_world: group.pos,
-                members,
-                pos_logical,
-            })
-        }
-    }
-}
-
-fn member_row(
-    world: &orng_world::World,
-    id: ObjectId,
-    radar: &config::Radar,
-    controller: &config::Controller,
-    overrides: &tactical::ContactOverrides,
-) -> Option<gui::GroupMemberRow> {
-    let entities = world.entities();
-    let row = entities.row_of(id)?;
-    let kin = entities.kinematics()[row];
-    let vis = entities.visual()[row];
-    let flight = entities.flight()[row];
-    let meta = entities.meta()[row];
-
-    let (_, _, color) =
-        tactical::resolve_contact_color(world, id, vis, radar, controller, overrides);
-    let name = tactical::display_name_with(world, id, &meta, overrides);
-    let label = if name.is_empty() {
-        format!("{id}")
-    } else {
-        name
-    };
-    let telemetry = tactical::air_telemetry_line(&kin, &flight).unwrap_or_default();
-    Some(gui::GroupMemberRow {
-        id,
-        label,
-        telemetry,
-        color,
-    })
-}
-
-#[allow(clippy::too_many_arguments)]
-fn build_hover_card(
-    world: &orng_world::World,
-    picture: &cluster::DisplayPicture,
-    target: cluster::PickTarget,
-    hostiles: &[threats::HostileGroup],
-    bullseye_world: Option<DVec2>,
-    mag_var_deg: f64,
-    camera: &view::Camera,
-    scale_factor: f64,
-    cursor_logical: [f32; 2],
-    radar: &config::Radar,
-    threat_cfg: &config::Threats,
-    controller: &config::Controller,
-    overrides: &tactical::ContactOverrides,
-) -> (Option<gui::HoverCard>, Option<gui::ThreatLinks>) {
-    let to_logical = |world_pos: [f32; 2]| {
-        let p = camera.world_to_screen(DVec2::new(world_pos[0] as f64, world_pos[1] as f64));
-        [(p.x / scale_factor) as f32, (p.y / scale_factor) as f32]
-    };
-
-    let make_links = |origin_world: [f32; 2], callouts: &[threats::ThreatCallout]| {
-        if callouts.is_empty() {
-            return None;
-        }
-        Some(gui::ThreatLinks {
-            origin_logical: to_logical(origin_world),
-            targets: callouts
-                .iter()
-                .map(|t| gui::ThreatLinkTarget {
-                    rank: t.rank,
-                    tier: t.tier,
-                    locked: t.locked_on_ref,
-                    screen_logical: to_logical(t.group_pos),
-                })
-                .collect(),
-        })
-    };
-
-    match target {
-        cluster::PickTarget::Group(idx) => {
-            let Some(group) = picture.groups.get(idx) else {
-                return (None, None);
-            };
-            let title = match &group.kind {
-                cluster::GroupKind::Kinematic(g) => g.title.clone(),
-                cluster::GroupKind::Summary(s) if s.is_furball => {
-                    format!("Furball ({}F / {}H)", s.counts.friendly, s.counts.hostile)
-                }
-                cluster::GroupKind::Summary(s) => format!("{} Aircraft", s.counts.total()),
-            };
-            const MAX_PREVIEW: usize = 8;
-            let mut members = Vec::new();
-            for &id in group.members.iter().take(MAX_PREVIEW) {
-                if let Some(row) = member_row(world, id, radar, controller, overrides) {
-                    members.push(row);
-                }
-            }
-            let overflow = group.members.len().saturating_sub(MAX_PREVIEW);
-
-            // Evaluate hostile fixed-wing threats if the group contains any non-hostile aircraft.
-            let mut callouts = Vec::new();
-            let mut ref_world = group.pos;
-            if threat_cfg.enabled && !hostiles.is_empty() {
-                let entities = world.entities();
-                let kinematics = entities.kinematics();
-                let visuals = entities.visual();
-                let flights = entities.flight();
-                let mut sum_pos = DVec2::ZERO;
-                let mut sum_vel = DVec2::ZERO;
-                let mut sum_alt = 0.0_f32;
-                let mut ref_ids = Vec::new();
-                for &id in &group.members {
-                    let Some(row) = entities.row_of(id) else {
-                        continue;
-                    };
-                    let vis = visuals[row];
-                    let aff = tactical::resolve_affiliation(world, id, vis, controller, overrides);
-                    if aff == tactical::Affiliation::Hostile {
-                        continue;
-                    }
-                    let kin = kinematics[row];
-                    let fl = flights[row];
-                    let tas_kt = threats::estimate_tas_kt(kin.cas, kin.alt, fl.tas, fl.mach);
-                    sum_pos += DVec2::new(kin.pos[0] as f64, kin.pos[1] as f64);
-                    let (s, c) = (kin.heading as f64).to_radians().sin_cos();
-                    sum_vel += DVec2::new(s, c) * tas_kt;
-                    sum_alt += kin.alt;
-                    ref_ids.push(id);
-                }
-                if !ref_ids.is_empty() {
-                    let n = ref_ids.len() as f64;
-                    let centroid = sum_pos / n;
-                    ref_world = [centroid.x as f32, centroid.y as f32];
-                    callouts = threats::evaluate_threats(
-                        centroid,
-                        sum_vel / n,
-                        sum_alt / ref_ids.len() as f32,
-                        &ref_ids,
-                        hostiles,
-                        bullseye_world,
-                        mag_var_deg,
-                        threat_cfg,
-                    );
-                }
-            }
-
-            let links = make_links(ref_world, &callouts);
-            let card = gui::HoverCard {
-                cursor_logical,
-                title,
-                subtitle: None,
-                members,
-                overflow,
-                threats: callouts,
-            };
-            (Some(card), links)
-        }
-        cluster::PickTarget::Track(id) => {
-            if !threat_cfg.enabled || hostiles.is_empty() {
-                return (None, None);
-            }
-            let entities = world.entities();
-            let Some(row) = entities.row_of(id) else {
-                return (None, None);
-            };
-            let vis = entities.visual()[row];
-            let aff = tactical::resolve_affiliation(world, id, vis, controller, overrides);
-            if aff == tactical::Affiliation::Hostile {
-                return (None, None);
-            }
-            let kin = entities.kinematics()[row];
-            let flight = entities.flight()[row];
-            let meta = entities.meta()[row];
-            let ref_pos = DVec2::new(kin.pos[0] as f64, kin.pos[1] as f64);
-            let (s, c) = (kin.heading as f64).to_radians().sin_cos();
-            let ref_tas_kt = threats::estimate_tas_kt(kin.cas, kin.alt, flight.tas, flight.mach);
-            let ref_vel_kt = DVec2::new(s, c) * ref_tas_kt;
-
-            let callouts = threats::evaluate_threats(
-                ref_pos,
-                ref_vel_kt,
-                kin.alt,
-                &[id],
-                hostiles,
-                bullseye_world,
-                mag_var_deg,
-                threat_cfg,
-            );
-            if callouts.is_empty() {
-                return (None, None);
-            }
-
-            let name = tactical::display_name_with(world, id, &meta, overrides);
-            let title = if name.is_empty() {
-                format!("{id}")
-            } else {
-                name
-            };
-            let subtitle = tactical::air_telemetry_line(&kin, &flight);
-            let links = make_links(kin.pos, &callouts);
-            let card = gui::HoverCard {
-                cursor_logical,
-                title,
-                subtitle,
-                members: Vec::new(),
-                overflow: 0,
-                threats: callouts,
-            };
-            (Some(card), links)
-        }
-    }
-}
-
-fn build_group_snapshot(
-    world: &orng_world::World,
-    ids: &[ObjectId],
-    mag_var_deg: f64,
-    radar: &config::Radar,
-    controller: &config::Controller,
-    overrides: &tactical::ContactOverrides,
-) -> Option<gui::GroupSnapshot> {
-    let entities = world.entities();
-    let mut members = Vec::new();
-    let mut sum_x = 0.0_f64;
-    let mut sum_y = 0.0_f64;
-    let mut has_friendly = false;
-    let mut has_hostile = false;
-
-    for &id in ids {
-        let Some(row) = entities.row_of(id) else {
-            continue;
-        };
-        let pos = entities.kinematics()[row].pos;
-        sum_x += pos[0] as f64;
-        sum_y += pos[1] as f64;
-        let vis = entities.visual()[row];
-        match tactical::resolve_affiliation(world, id, vis, controller, overrides) {
-            tactical::Affiliation::Friendly => has_friendly = true,
-            tactical::Affiliation::Hostile => has_hostile = true,
-            _ => (),
-        }
-        if let Some(m) = member_row(world, id, radar, controller, overrides) {
-            members.push(m);
-        }
-    }
-    if members.is_empty() {
-        return None;
-    }
-    let n = members.len() as f64;
-    let center = DVec2::new(sum_x / n, sum_y / n);
-    let bullseye = tactical::find_bullseye(world).map(|be| {
-        let be_w = DVec2::from(be.map(f64::from));
-        (
-            tactical::world_bearing_deg(be_w, center, mag_var_deg),
-            tactical::world_distance_nm(be_w, center),
-        )
-    });
-    let is_furball = has_friendly && has_hostile;
-    let title = if is_furball {
-        format!("Furball ({} Aircraft)", members.len())
-    } else {
-        format!("Group ({} Aircraft)", members.len())
-    };
-    Some(gui::GroupSnapshot {
-        title,
-        center_world: center.as_vec2().to_array(),
-        bullseye,
-        is_furball,
-        members,
-    })
-}
-
-fn log_builder(level: Option<log::LevelFilter>) -> env_logger::Builder {
-    match level {
-        Some(level) => {
-            let mut builder = env_logger::Builder::new();
-            builder.filter_level(level);
-            builder
-        }
-        None => env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")),
-    }
-}
-
 #[cfg(test)]
 mod cli_tests {
     use super::*;
@@ -2049,29 +1296,6 @@ mod cli_tests {
     fn logging_level_is_optional_and_rejects_invalid_values() {
         assert_eq!(Cli::try_parse_from(["orng"]).unwrap().log_level, None);
         assert!(Cli::try_parse_from(["orng", "--log-level", "verbose"]).is_err());
-    }
-
-    #[test]
-    fn connect_spec_parses_host_and_optional_port() {
-        let mut s = config::Server::default();
-        apply_connect_spec(&mut s, "").unwrap();
-        assert_eq!(s.address, "localhost");
-        assert_eq!(s.port, 42674);
-
-        apply_connect_spec(&mut s, "192.168.1.50").unwrap();
-        assert_eq!(s.address, "192.168.1.50");
-        assert_eq!(s.port, 42674);
-
-        apply_connect_spec(&mut s, "bms.example.com:50000").unwrap();
-        assert_eq!(s.address, "bms.example.com");
-        assert_eq!(s.port, 50000);
-
-        apply_connect_spec(&mut s, "[::1]:42675").unwrap();
-        assert_eq!(s.address, "::1");
-        assert_eq!(s.port, 42675);
-
-        assert!(apply_connect_spec(&mut s, "host:0").is_err());
-        assert!(apply_connect_spec(&mut s, "host:notaport").is_err());
         assert!(Cli::try_parse_from(["orng", "--connect", "localhost", "--replay"]).is_err());
     }
 
