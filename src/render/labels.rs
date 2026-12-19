@@ -4,13 +4,14 @@
 use glam::DVec2;
 use orng_gpu::{Pass, VulkanCore};
 use orng_text::{Style, Text};
-use orng_world::World;
+use orng_world::{ObjectId, World};
 
 use super::bullseye::BullseyeGrid;
 use super::markers;
 use crate::bms_ini::MissionAnnotations;
-use crate::cluster::{DisplayPicture, GroupKind};
-use crate::config::{Layers, Radar, TextScale};
+use crate::cluster::{DisplayPicture, GroupKind, PickTarget};
+use crate::config::{Controller, LabelsConfig, Layers, Radar, TextScale};
+use crate::label_template::{CompiledLabelSet, LabelContext};
 use crate::tactical::{self, Category, ContactOverrides};
 use crate::view::Camera;
 
@@ -77,16 +78,23 @@ pub(super) struct Labels {
     style: Style,
     /// Remembered magnetic radial (degrees `0..360`) for [`BullseyeLabelMode::Sticky`].
     sticky_be_deg: Option<u32>,
+    /// Cached label config so templates are only recompiled when edited.
+    cached_labels_cfg: Option<LabelsConfig>,
+    compiled_labels: CompiledLabelSet,
 }
 
 impl Labels {
     /// `font` is the contents of the label font's file.
     pub fn new(core: &mut VulkanCore, font: Vec<u8>, style: LabelStyle) -> Self {
         let texts = BUCKETS.map(|bucket| Text::new(core, font.clone(), style.size_for(bucket)));
+        let default_cfg = LabelsConfig::default();
+        let compiled_labels = CompiledLabelSet::compile(&default_cfg);
         Self {
             texts,
             style: style.text(),
             sticky_be_deg: None,
+            cached_labels_cfg: Some(default_cfg),
+            compiled_labels,
         }
     }
 
@@ -154,9 +162,18 @@ impl Labels {
         bullseye_grid: Option<&BullseyeGrid>,
         layers: &Layers,
         radar: &Radar,
+        labels_cfg: &LabelsConfig,
+        controller: &Controller,
+        mag_var_deg: f64,
+        hovered: Option<PickTarget>,
+        selected_ids: &[ObjectId],
         overrides: &ContactOverrides,
         scale_factor: f64,
     ) {
+        if self.cached_labels_cfg.as_ref() != Some(labels_cfg) {
+            self.compiled_labels = CompiledLabelSet::compile(labels_cfg);
+            self.cached_labels_cfg = Some(labels_cfg.clone());
+        }
         let viewport = camera.viewport();
 
         // 1. Single collinear line of bullseye range-ring labels + outer-edge radial bearing tags.
@@ -197,7 +214,10 @@ impl Labels {
             }
         }
 
-        // 2. Entity tactical datablocks.
+        // 2. Entity tactical datablocks (8-slot custom templates).
+        let bullseye_world = bullseye_grid
+            .map(|g| g.center)
+            .or_else(|| tactical::find_bullseye(world).map(|be| DVec2::from(be.map(f64::from))));
         let entities = world.entities();
         let radius_px = markers::base_radius_px(radar, scale_factor);
         let extra_border = ((radar.line_width * 0.5 + radar.stroke_width) * scale_factor) as f32;
@@ -214,15 +234,12 @@ impl Labels {
         let ids = entities.ids();
         let kinematics = entities.kinematics();
         let visuals = entities.visual();
-        let flights = entities.flight();
-        let metas = entities.meta();
+        let locks = entities.locks();
 
         for &row in &picture.single_rows {
             let id = ids[row];
             let kin = kinematics[row];
             let vis = visuals[row];
-            let flight = flights[row];
-            let meta = metas[row];
             let category = tactical::classify_kind(vis.kind);
             let bucket = match category {
                 Category::FixedWing | Category::RotaryWing => Bucket::Aircraft,
@@ -238,33 +255,66 @@ impl Labels {
 
             let text = &mut self.texts[bucket as usize];
             let size = text.size();
-            let margin = DVec2::new(40.0 * size as f64, 4.0 * size as f64);
+            let margin = DVec2::new(40.0 * size as f64, 6.0 * size as f64);
             let marker = camera.world_to_screen(DVec2::from(kin.pos.map(f64::from)));
             let visible = marker.x > -margin.x
-                && marker.x < viewport.x
+                && marker.x < viewport.x + margin.x
                 && marker.y > -margin.y
                 && marker.y < viewport.y + margin.y;
             if !visible {
                 continue;
             }
 
-            let line1 = tactical::display_name_with(world, id, &meta, overrides);
-            if line1.is_empty() {
+            let affiliation = tactical::resolve_affiliation(world, id, vis, controller, overrides);
+            let slots = self.compiled_labels.slots_for(category, affiliation);
+            if slots.is_empty() {
                 continue;
             }
-            let offset = base_offset + BOX_PADDING_EMS * size;
-            let anchor = [marker.x as f32 + offset, marker.y as f32];
+            let is_focused = selected_ids.contains(&id)
+                || matches!(hovered, Some(PickTarget::Track(h)) if h == id);
+            if !is_focused && slots.iter().all(|s| s.hover_only) {
+                continue;
+            }
 
-            if bucket == Bucket::Aircraft
-                && let Some(line2) = tactical::air_telemetry_line(&kin, &flight)
-            {
-                text.add_block(
-                    &[(&line1, primary_color), (&line2, secondary_color)],
-                    anchor,
-                    self.style.background,
-                );
-            } else {
-                text.add(&line1, anchor, &self.style);
+            let locked = locks[row]
+                .iter()
+                .any(|t| t.0 != 0 && entities.row_of(*t).is_some());
+            let ctx = LabelContext::from_world(
+                world,
+                row,
+                affiliation,
+                bullseye_world,
+                mag_var_deg,
+                overrides,
+                locked,
+            );
+
+            for cs in slots {
+                if cs.hover_only && !is_focused {
+                    continue;
+                }
+                let lines = cs.template.render(&ctx);
+                if lines.is_empty() {
+                    continue;
+                }
+                let (dx_s, dy_s, align_x, align_y) = cs.slot.anchor_layout();
+                let anchor = [
+                    marker.x as f32 + dx_s * base_offset,
+                    marker.y as f32 + dy_s * base_offset,
+                ];
+                let styled: Vec<(&str, [u8; 4])> = lines
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| {
+                        let color = if i == 0 {
+                            primary_color
+                        } else {
+                            secondary_color
+                        };
+                        (s.as_str(), color)
+                    })
+                    .collect();
+                text.add_block_aligned(&styled, anchor, align_x, align_y, self.style.background);
             }
         }
 

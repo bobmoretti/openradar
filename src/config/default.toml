@@ -150,6 +150,29 @@ bullseye = 0.9
 annotations = 1.15
 hud = 1.0
 
+# Custom per-category contact label templates (edited visually in View -> Track Labels).
+# Slots: top_left, top, top_right, left, right, bottom_left, bottom, bottom_right.
+[labels.fixed_wing_friendly.right]
+format = "{name}\n{fl} {spd}"
+
+[labels.fixed_wing_hostile.right]
+format = "{name}\n{fl} {spd}"
+
+[labels.rotary_wing.right]
+format = "{name}\n{fl} {spd}"
+
+[labels.missile.right]
+format = "{name}"
+
+[labels.ground.right]
+format = "{name}"
+
+[labels.sea.right]
+format = "{name}"
+
+[labels.other.right]
+format = "{name}"
+
 [graphics]
 # Display synchronization mode:
 #   "relaxed"  synchronized; late frames display immediately and may tear

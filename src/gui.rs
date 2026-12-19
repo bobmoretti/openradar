@@ -10,6 +10,7 @@ mod playback;
 mod server;
 mod settings;
 mod track_info;
+mod track_labels;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -211,6 +212,7 @@ pub struct Gui {
     winit: egui_winit::State,
     settings: settings::Settings,
     track_info: track_info::TrackInfo,
+    track_labels: track_labels::TrackLabelsWindow,
     server: server::ServerWindow,
     custom_map: custom_map::CustomMapDialog,
     notepad: notepad::NotepadWindow,
@@ -238,6 +240,7 @@ impl Gui {
             winit,
             settings: settings::Settings::default(),
             track_info: track_info::TrackInfo::default(),
+            track_labels: track_labels::TrackLabelsWindow::default(),
             server: server::ServerWindow::default(),
             custom_map: custom_map::CustomMapDialog::default(),
             notepad: notepad::NotepadWindow::default(),
@@ -302,6 +305,7 @@ impl Gui {
         let input = self.winit.take_egui_input(window);
         let settings = &mut self.settings;
         let track_info = &mut self.track_info;
+        let track_labels = &mut self.track_labels;
         let server = &mut self.server;
         let custom_map = &mut self.custom_map;
         let notepad = &mut self.notepad;
@@ -314,6 +318,7 @@ impl Gui {
                 status,
                 settings,
                 track_info,
+                track_labels,
                 server,
                 custom_map,
                 notepad,
@@ -324,6 +329,7 @@ impl Gui {
             hud::show(ui, status, &mut commands);
             alerts.show(ui, status, &mut commands);
             track_info.show(ui, status, contact_menu, &mut commands);
+            track_labels.show(ui, status, &mut commands);
             server.show(ui, status, &mut commands);
             custom_map.show(ui, status, &mut commands);
             notepad.show(ui, status, &mut commands);
@@ -367,6 +373,7 @@ fn menu_bar(
     status: &Status,
     settings: &mut settings::Settings,
     track_info: &mut track_info::TrackInfo,
+    track_labels: &mut track_labels::TrackLabelsWindow,
     server: &mut server::ServerWindow,
     custom_map: &mut custom_map::CustomMapDialog,
     notepad: &mut notepad::NotepadWindow,
@@ -378,13 +385,22 @@ fn menu_bar(
                 file_menu(ui, status, server, custom_map, commands);
             });
             menu::bar_menu(ui, "View", |ui| {
-                view_menu(ui, status, settings, track_info, server, notepad, commands);
+                view_menu(
+                    ui,
+                    status,
+                    settings,
+                    track_info,
+                    track_labels,
+                    server,
+                    notepad,
+                    commands,
+                );
             });
             menu::bar_menu(ui, "Map", |ui| {
                 map_menu(ui, status, custom_map, commands);
             });
             menu::bar_menu(ui, "Layers", |ui| {
-                layers_menu(ui, status, commands);
+                layers_menu(ui, status, track_labels, commands);
             });
             menu::bar_menu(ui, "Controller", |ui| {
                 controller_menu(ui, status, commands);
@@ -455,11 +471,13 @@ fn file_menu(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn view_menu(
     ui: &mut egui::Ui,
     status: &Status,
     settings: &mut settings::Settings,
     track_info: &mut track_info::TrackInfo,
+    track_labels: &mut track_labels::TrackLabelsWindow,
     server: &mut server::ServerWindow,
     notepad: &mut notepad::NotepadWindow,
     commands: &mut Vec<Command>,
@@ -481,6 +499,10 @@ fn view_menu(
     }
     if menu::toggle_item(ui, track_info.open, "Track Information", "").clicked() {
         track_info.open = !track_info.open;
+        ui.close();
+    }
+    if menu::toggle_item(ui, track_labels.open, "Track Labels", "").clicked() {
+        track_labels.open = !track_labels.open;
         ui.close();
     }
     if menu::toggle_item(
@@ -575,7 +597,12 @@ fn map_menu(
         });
 }
 
-fn layers_menu(ui: &mut egui::Ui, status: &Status, commands: &mut Vec<Command>) {
+fn layers_menu(
+    ui: &mut egui::Ui,
+    status: &Status,
+    track_labels: &mut track_labels::TrackLabelsWindow,
+    commands: &mut Vec<Command>,
+) {
     let keys = &status.config.keys;
     let mut layers = status.config.layers;
     let mut radar = status.config.radar;
@@ -654,6 +681,10 @@ fn layers_menu(ui: &mut egui::Ui, status: &Status, commands: &mut Vec<Command>) 
     });
     changed |= menu::checkbox(ui, &mut layers.lock_lines, "Lock Lines").changed();
     changed |= menu::checkbox(ui, &mut layers.surface_labels, "Ground / Sea Labels").changed();
+    if menu::item_indented(ui, true, "Track Labels...").clicked() {
+        track_labels.open = true;
+        ui.close();
+    }
     changed |= menu::checkbox(ui, &mut layers.annotations, "Mission INI Annotations").changed();
     changed |= menu::checkbox_shortcut(
         ui,

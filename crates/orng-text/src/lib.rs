@@ -545,6 +545,93 @@ impl Text {
         }
     }
 
+    /// Adds a multi-line block aligned relative to `anchor` using normalized pill alignment:
+    /// - `align_x`: `0.0` = pill left edge at `anchor[0]`, `0.5` = centered, `1.0` = pill right edge at `anchor[0]`.
+    /// - `align_y`: `0.0` = pill top edge at `anchor[1]`, `0.5` = centered, `1.0` = pill bottom edge at `anchor[1]`.
+    pub fn add_block_aligned(
+        &mut self,
+        lines: &[(&str, [u8; 4])],
+        anchor: [f32; 2],
+        align_x: f32,
+        align_y: f32,
+        background: Option<[u8; 4]>,
+    ) {
+        if lines.is_empty() {
+            return;
+        }
+        let Some(line_metrics) = self.current.line else {
+            return;
+        };
+        let scale = self.size / self.current.px;
+        let mut ready = true;
+        let mut widths = Vec::with_capacity(lines.len());
+        for (text, _) in lines {
+            let mut w = 0.0_f32;
+            for ch in text.chars().filter(|ch| !ch.is_control()) {
+                match self.current.table.entry(ch) {
+                    Some(glyph) => w += self.current.table.advance(glyph) * scale,
+                    None => {
+                        ready = false;
+                        self.current.want(ch);
+                    }
+                }
+                if let Some(next) = &mut self.next {
+                    next.want(ch);
+                }
+            }
+            widths.push(w);
+        }
+        if !ready {
+            return;
+        }
+
+        let block_w = widths.iter().copied().fold(0.0_f32, f32::max);
+        let line_height = (line_metrics.ascent + line_metrics.descent) * scale;
+        let line_step = (line_height * 1.18).round();
+        let total_h = line_height + (lines.len() - 1) as f32 * line_step;
+        let [pad_x, pad_y] = if background.is_some() {
+            PILL_PADDING.map(|ems| (ems * self.size).round())
+        } else {
+            [0.0, 0.0]
+        };
+
+        let box_left = (anchor[0] + pad_x * (1.0 - 2.0 * align_x) - block_w * align_x).round();
+        let text_top = (anchor[1] + pad_y * (1.0 - 2.0 * align_y) - total_h * align_y).round();
+        let first_baseline = (text_top + line_metrics.ascent * scale).round();
+
+        for (i, ((text, rgba), &w)) in lines.iter().zip(&widths).enumerate() {
+            let baseline = first_baseline + i as f32 * line_step;
+            let color = u32::from_le_bytes(*rgba);
+            let mut pen = (box_left + (block_w - w) * align_x).round();
+            for ch in text.chars().filter(|ch| !ch.is_control()) {
+                let Some(glyph) = self.current.table.entry(ch) else {
+                    continue;
+                };
+                if self.current.table.is_visible(glyph) {
+                    self.glyphs.push(GlyphInstance {
+                        pen: [pen, baseline],
+                        glyph,
+                        color,
+                    });
+                }
+                pen += self.current.table.advance(glyph) * scale;
+            }
+        }
+
+        if let Some(bg) = background {
+            let top = first_baseline - line_metrics.ascent * scale - pad_y;
+            let last_baseline = first_baseline + (lines.len() - 1) as f32 * line_step;
+            let bottom = last_baseline + line_metrics.descent * scale + pad_y;
+            let radius = ((line_height + 2.0 * pad_y) / 4.0).min((bottom - top) / 2.0);
+            self.pills.push(PillInstance {
+                rect: [box_left - pad_x, top, box_left + block_w + pad_x, bottom],
+                color: u32::from_le_bytes(bg),
+                radius,
+                padding: [0.0; 2],
+            });
+        }
+    }
+
     /// Draws the strings added this frame, backgrounds first, and forgets them.
     pub fn draw(&mut self, pass: &mut Pass) {
         let extent = pass.extent();

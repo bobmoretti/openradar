@@ -95,14 +95,18 @@ impl Settings {
                             if let Some(text) = description(&schema, section) {
                                 ui.weak(text);
                             }
-                            edit(
-                                ui,
-                                &schema,
-                                section,
-                                value,
-                                egui::Id::new(name),
-                                &mut special,
-                            );
+                            if name == "labels" {
+                                ui.label("Edited visually in View -> Track Labels.");
+                            } else {
+                                edit(
+                                    ui,
+                                    &schema,
+                                    section,
+                                    value,
+                                    egui::Id::new(name),
+                                    &mut special,
+                                );
+                            }
                             if *value != defaults[name] && ui.small_button("Defaults").clicked() {
                                 *value = defaults[name].clone();
                             }

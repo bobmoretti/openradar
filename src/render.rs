@@ -30,7 +30,7 @@ use markers::Markers;
 use crate::bms_ini::MissionAnnotations;
 use crate::cluster::{DisplayPicture, GroupKind, PickTarget};
 use crate::config::{
-    Annotations, Controller, Layers, Radar, TrailScope, TrailStyle, Trails, Vsync,
+    Annotations, Controller, LabelsConfig, Layers, Radar, TrailScope, TrailStyle, Trails, Vsync,
 };
 use crate::tactical::{self, Category, ContactOverrides};
 use crate::view::Camera;
@@ -48,6 +48,7 @@ pub struct FrameView<'a> {
     pub camera: Camera,
     pub layers: Layers,
     pub radar: Radar,
+    pub labels: &'a LabelsConfig,
     pub trails: Trails,
     pub controller: &'a Controller,
     /// Effective magnetic variation in degrees (positive East, negative West; 0 for true north).
@@ -228,6 +229,11 @@ impl Renderer {
                 bullseye_grid.as_ref(),
                 &view.layers,
                 &view.radar,
+                view.labels,
+                view.controller,
+                view.mag_var_deg,
+                view.hovered,
+                view.selected_ids,
                 view.overrides,
                 view.scale_factor,
             );

@@ -14,8 +14,9 @@ mod watch;
 pub use load::{locate, open};
 pub use save::save;
 pub use schema::{
-    Action, Annotations, Camera, Clustering, Config, Controller, FlyTo, Keys, Layers, MapInfo,
-    Mouse, Radar, RadarColors, Server, Text, TextScale, Threats, Trails,
+    Action, Annotations, Camera, CategoryLabels, Clustering, Config, Controller, FlyTo, Keys,
+    LabelGroup, LabelSlot, LabelSlotConfig, LabelsConfig, Layers, MapInfo, Mouse, Radar,
+    RadarColors, Server, Text, TextScale, Threats, Trails,
 };
 pub use types::{
     AlertBeacons, BullseyeLabelMode, BullseyePointer, Color, ColorMode, KeyChord, MouseButton,

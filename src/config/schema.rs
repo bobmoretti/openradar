@@ -42,6 +42,8 @@ pub struct Config {
     #[garde(dive)]
     pub text: Text,
     #[garde(dive)]
+    pub labels: LabelsConfig,
+    #[garde(dive)]
     pub graphics: Graphics,
     #[garde(dive)]
     pub camera: Camera,
@@ -640,6 +642,298 @@ impl Default for TextScale {
             bullseye: 0.9,
             annotations: 1.15,
             hud: 1.0,
+        }
+    }
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+/// One of the 8 surrounding anchor slots in the 3x3 label grid around a contact icon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LabelSlot {
+    TopLeft,
+    Top,
+    TopRight,
+    Left,
+    Right,
+    BottomLeft,
+    Bottom,
+    BottomRight,
+}
+
+impl LabelSlot {
+    pub const ALL: [Self; 8] = [
+        Self::TopLeft,
+        Self::Top,
+        Self::TopRight,
+        Self::Left,
+        Self::Right,
+        Self::BottomLeft,
+        Self::Bottom,
+        Self::BottomRight,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::TopLeft => "Top-Left",
+            Self::Top => "Top",
+            Self::TopRight => "Top-Right",
+            Self::Left => "Left",
+            Self::Right => "Right",
+            Self::BottomLeft => "Bottom-Left",
+            Self::Bottom => "Bottom",
+            Self::BottomRight => "Bottom-Right",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::TopLeft => "TL",
+            Self::Top => "Top",
+            Self::TopRight => "TR",
+            Self::Left => "Left",
+            Self::Right => "Right",
+            Self::BottomLeft => "BL",
+            Self::Bottom => "Bot",
+            Self::BottomRight => "BR",
+        }
+    }
+
+    /// Returns `(dx_sign, dy_sign, align_x, align_y)` relative to the contact marker center.
+    pub fn anchor_layout(self) -> (f32, f32, f32, f32) {
+        match self {
+            Self::TopLeft => (-0.85, -0.85, 1.0, 1.0),
+            Self::Top => (0.0, -1.0, 0.5, 1.0),
+            Self::TopRight => (0.85, -0.85, 0.0, 1.0),
+            Self::Left => (-1.0, 0.0, 1.0, 0.5),
+            Self::Right => (1.0, 0.0, 0.0, 0.5),
+            Self::BottomLeft => (-0.85, 0.85, 1.0, 0.0),
+            Self::Bottom => (0.0, 1.0, 0.5, 0.0),
+            Self::BottomRight => (0.85, 0.85, 0.0, 0.0),
+        }
+    }
+}
+
+/// Which category / affiliation bucket owns a 3x3 label layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LabelGroup {
+    FixedWingFriendly,
+    FixedWingHostile,
+    RotaryWing,
+    Missile,
+    Ground,
+    Sea,
+    Other,
+}
+
+impl LabelGroup {
+    pub const ALL: [Self; 7] = [
+        Self::FixedWingFriendly,
+        Self::FixedWingHostile,
+        Self::RotaryWing,
+        Self::Missile,
+        Self::Ground,
+        Self::Sea,
+        Self::Other,
+    ];
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::FixedWingFriendly => 0,
+            Self::FixedWingHostile => 1,
+            Self::RotaryWing => 2,
+            Self::Missile => 3,
+            Self::Ground => 4,
+            Self::Sea => 5,
+            Self::Other => 6,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::FixedWingFriendly => "Air (Friendly)",
+            Self::FixedWingHostile => "Air (Hostile/Other)",
+            Self::RotaryWing => "Rotary",
+            Self::Missile => "Missile",
+            Self::Ground => "Ground",
+            Self::Sea => "Sea",
+            Self::Other => "Other",
+        }
+    }
+
+    pub fn for_contact(
+        category: crate::tactical::Category,
+        affiliation: crate::tactical::Affiliation,
+    ) -> Self {
+        use crate::tactical::{Affiliation, Category};
+        match category {
+            Category::FixedWing => match affiliation {
+                Affiliation::Friendly => Self::FixedWingFriendly,
+                Affiliation::Hostile | Affiliation::Neutral | Affiliation::Unknown => {
+                    Self::FixedWingHostile
+                }
+            },
+            Category::RotaryWing => Self::RotaryWing,
+            Category::Missile => Self::Missile,
+            Category::Ground => Self::Ground,
+            Category::Sea => Self::Sea,
+            Category::Bullseye | Category::Other => Self::Other,
+        }
+    }
+}
+
+/// One anchor slot in a category's 3x3 contact datablock.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Validate)]
+#[serde(default)]
+#[schemars(deny_unknown_fields)]
+pub struct LabelSlotConfig {
+    /// Multiline template string (tokens like `{name}`, `{fl}`, `{spd}`, `{?be:BE {be}}`).
+    #[garde(skip)]
+    pub format: String,
+    /// When true, this slot is only rendered while the contact is hovered or selected.
+    #[garde(skip)]
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hover_only: bool,
+}
+
+impl LabelSlotConfig {
+    pub fn is_empty(&self) -> bool {
+        self.format.is_empty() && !self.hover_only
+    }
+}
+
+/// 8 surrounding label slots around a contact icon.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Validate)]
+#[serde(default)]
+#[schemars(deny_unknown_fields)]
+pub struct CategoryLabels {
+    #[garde(dive)]
+    #[serde(default, skip_serializing_if = "LabelSlotConfig::is_empty")]
+    pub top_left: LabelSlotConfig,
+    #[garde(dive)]
+    #[serde(default, skip_serializing_if = "LabelSlotConfig::is_empty")]
+    pub top: LabelSlotConfig,
+    #[garde(dive)]
+    #[serde(default, skip_serializing_if = "LabelSlotConfig::is_empty")]
+    pub top_right: LabelSlotConfig,
+    #[garde(dive)]
+    #[serde(default, skip_serializing_if = "LabelSlotConfig::is_empty")]
+    pub left: LabelSlotConfig,
+    #[garde(dive)]
+    #[serde(default, skip_serializing_if = "LabelSlotConfig::is_empty")]
+    pub right: LabelSlotConfig,
+    #[garde(dive)]
+    #[serde(default, skip_serializing_if = "LabelSlotConfig::is_empty")]
+    pub bottom_left: LabelSlotConfig,
+    #[garde(dive)]
+    #[serde(default, skip_serializing_if = "LabelSlotConfig::is_empty")]
+    pub bottom: LabelSlotConfig,
+    #[garde(dive)]
+    #[serde(default, skip_serializing_if = "LabelSlotConfig::is_empty")]
+    pub bottom_right: LabelSlotConfig,
+}
+
+impl CategoryLabels {
+    pub fn slot(&self, slot: LabelSlot) -> &LabelSlotConfig {
+        match slot {
+            LabelSlot::TopLeft => &self.top_left,
+            LabelSlot::Top => &self.top,
+            LabelSlot::TopRight => &self.top_right,
+            LabelSlot::Left => &self.left,
+            LabelSlot::Right => &self.right,
+            LabelSlot::BottomLeft => &self.bottom_left,
+            LabelSlot::Bottom => &self.bottom,
+            LabelSlot::BottomRight => &self.bottom_right,
+        }
+    }
+
+    pub fn slot_mut(&mut self, slot: LabelSlot) -> &mut LabelSlotConfig {
+        match slot {
+            LabelSlot::TopLeft => &mut self.top_left,
+            LabelSlot::Top => &mut self.top,
+            LabelSlot::TopRight => &mut self.top_right,
+            LabelSlot::Left => &mut self.left,
+            LabelSlot::Right => &mut self.right,
+            LabelSlot::BottomLeft => &mut self.bottom_left,
+            LabelSlot::Bottom => &mut self.bottom,
+            LabelSlot::BottomRight => &mut self.bottom_right,
+        }
+    }
+}
+
+/// Custom per-category contact label templates.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Validate)]
+#[serde(default)]
+#[schemars(deny_unknown_fields)]
+pub struct LabelsConfig {
+    /// Friendly fixed-wing aircraft.
+    #[garde(dive)]
+    pub fixed_wing_friendly: CategoryLabels,
+    /// Hostile, neutral, and unknown fixed-wing aircraft.
+    #[garde(dive)]
+    pub fixed_wing_hostile: CategoryLabels,
+    /// Rotary-wing aircraft (helicopters).
+    #[garde(dive)]
+    pub rotary_wing: CategoryLabels,
+    /// Missiles and munitions in flight.
+    #[garde(dive)]
+    pub missile: CategoryLabels,
+    /// Ground units and SAM sites.
+    #[garde(dive)]
+    pub ground: CategoryLabels,
+    /// Naval vessels.
+    #[garde(dive)]
+    pub sea: CategoryLabels,
+    /// Other entities.
+    #[garde(dive)]
+    pub other: CategoryLabels,
+}
+
+impl LabelsConfig {
+    pub fn group(&self, group: LabelGroup) -> &CategoryLabels {
+        match group {
+            LabelGroup::FixedWingFriendly => &self.fixed_wing_friendly,
+            LabelGroup::FixedWingHostile => &self.fixed_wing_hostile,
+            LabelGroup::RotaryWing => &self.rotary_wing,
+            LabelGroup::Missile => &self.missile,
+            LabelGroup::Ground => &self.ground,
+            LabelGroup::Sea => &self.sea,
+            LabelGroup::Other => &self.other,
+        }
+    }
+
+    pub fn group_mut(&mut self, group: LabelGroup) -> &mut CategoryLabels {
+        match group {
+            LabelGroup::FixedWingFriendly => &mut self.fixed_wing_friendly,
+            LabelGroup::FixedWingHostile => &mut self.fixed_wing_hostile,
+            LabelGroup::RotaryWing => &mut self.rotary_wing,
+            LabelGroup::Missile => &mut self.missile,
+            LabelGroup::Ground => &mut self.ground,
+            LabelGroup::Sea => &mut self.sea,
+            LabelGroup::Other => &mut self.other,
+        }
+    }
+}
+
+impl Default for LabelsConfig {
+    fn default() -> Self {
+        let right_only = |fmt: &str| CategoryLabels {
+            right: LabelSlotConfig {
+                format: fmt.to_owned(),
+                hover_only: false,
+            },
+            ..CategoryLabels::default()
+        };
+        Self {
+            fixed_wing_friendly: right_only("{name}\n{fl} {spd}"),
+            fixed_wing_hostile: right_only("{name}\n{fl} {spd}"),
+            rotary_wing: right_only("{name}\n{fl} {spd}"),
+            missile: right_only("{name}"),
+            ground: right_only("{name}"),
+            sea: right_only("{name}"),
+            other: right_only("{name}"),
         }
     }
 }

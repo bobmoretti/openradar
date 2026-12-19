@@ -5,6 +5,7 @@ mod config;
 mod dialogs;
 mod gui;
 mod interaction;
+mod label_template;
 mod render;
 mod scope_view;
 mod session;
@@ -754,6 +755,7 @@ impl App {
             camera,
             layers: self.config.layers,
             radar: self.config.radar,
+            labels: &self.config.labels,
             trails: self.config.trails,
             controller: &self.config.controller,
             mag_var_deg,
