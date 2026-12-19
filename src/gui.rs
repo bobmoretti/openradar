@@ -5,6 +5,7 @@ mod contact_menu;
 mod custom_map;
 mod hud;
 mod menu;
+mod notepad;
 mod playback;
 mod server;
 mod settings;
@@ -212,6 +213,7 @@ pub struct Gui {
     track_info: track_info::TrackInfo,
     server: server::ServerWindow,
     custom_map: custom_map::CustomMapDialog,
+    notepad: notepad::NotepadWindow,
     contact_menu: contact_menu::ContactMenu,
     alerts: alerts::Alerts,
     /// Dismissible notice (e.g. failed recording load) shown below the menu bar.
@@ -238,6 +240,7 @@ impl Gui {
             track_info: track_info::TrackInfo::default(),
             server: server::ServerWindow::default(),
             custom_map: custom_map::CustomMapDialog::default(),
+            notepad: notepad::NotepadWindow::default(),
             contact_menu: contact_menu::ContactMenu::default(),
             alerts: alerts::Alerts::default(),
             notice: None,
@@ -273,6 +276,10 @@ impl Gui {
         self.settings.open = !self.settings.open;
     }
 
+    pub fn toggle_notepad(&mut self) {
+        self.notepad.open = !self.notepad.open;
+    }
+
     /// Opens the Custom Map dialog pre-populated with a picked or drag-and-dropped image file.
     pub fn set_picked_map_path(&mut self, path: &Path, overrides: &BTreeMap<String, MapInfo>) {
         self.custom_map.set_picked_path(path, overrides);
@@ -297,6 +304,7 @@ impl Gui {
         let track_info = &mut self.track_info;
         let server = &mut self.server;
         let custom_map = &mut self.custom_map;
+        let notepad = &mut self.notepad;
         let contact_menu = &mut self.contact_menu;
         let alerts = &mut self.alerts;
         let notice = &mut self.notice;
@@ -308,6 +316,7 @@ impl Gui {
                 track_info,
                 server,
                 custom_map,
+                notepad,
                 &mut commands,
             );
             notice_bar(ui, notice);
@@ -317,6 +326,7 @@ impl Gui {
             track_info.show(ui, status, contact_menu, &mut commands);
             server.show(ui, status, &mut commands);
             custom_map.show(ui, status, &mut commands);
+            notepad.show(ui, status, &mut commands);
             contact_menu.show(ui, &mut commands);
             settings.show(ui, status, &mut commands);
         });
@@ -351,6 +361,7 @@ fn first_shortcut(chords: &[crate::config::KeyChord]) -> String {
     chords.first().map(ToString::to_string).unwrap_or_default()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn menu_bar(
     ui: &mut egui::Ui,
     status: &Status,
@@ -358,6 +369,7 @@ fn menu_bar(
     track_info: &mut track_info::TrackInfo,
     server: &mut server::ServerWindow,
     custom_map: &mut custom_map::CustomMapDialog,
+    notepad: &mut notepad::NotepadWindow,
     commands: &mut Vec<Command>,
 ) {
     egui::Panel::top("menu bar").show(ui, |ui| {
@@ -366,7 +378,7 @@ fn menu_bar(
                 file_menu(ui, status, server, custom_map, commands);
             });
             menu::bar_menu(ui, "View", |ui| {
-                view_menu(ui, status, settings, track_info, server, commands);
+                view_menu(ui, status, settings, track_info, server, notepad, commands);
             });
             menu::bar_menu(ui, "Map", |ui| {
                 map_menu(ui, status, custom_map, commands);
@@ -449,6 +461,7 @@ fn view_menu(
     settings: &mut settings::Settings,
     track_info: &mut track_info::TrackInfo,
     server: &mut server::ServerWindow,
+    notepad: &mut notepad::NotepadWindow,
     commands: &mut Vec<Command>,
 ) {
     let keys = &status.config.keys;
@@ -468,6 +481,17 @@ fn view_menu(
     }
     if menu::toggle_item(ui, track_info.open, "Track Information", "").clicked() {
         track_info.open = !track_info.open;
+        ui.close();
+    }
+    if menu::toggle_item(
+        ui,
+        notepad.open,
+        "GCI Scratchpad",
+        &first_shortcut(&keys.toggle_notepad),
+    )
+    .clicked()
+    {
+        notepad.open = !notepad.open;
         ui.close();
     }
     if menu::toggle_item(

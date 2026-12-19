@@ -36,6 +36,8 @@ pub struct Config {
     #[garde(dive)]
     pub annotations: Annotations,
     #[garde(dive)]
+    pub notepad: Notepad,
+    #[garde(dive)]
     pub navigation: Navigation,
     #[garde(dive)]
     pub text: Text,
@@ -560,6 +562,16 @@ impl Default for RadarColors {
     }
 }
 
+/// Persistent GCI scratchpad notes (callsigns, frequencies, CAP stations, bogey dope).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, Validate)]
+#[serde(default)]
+#[schemars(deny_unknown_fields)]
+pub struct Notepad {
+    /// Free-form multiline notes saved automatically to the config file.
+    #[garde(skip)]
+    pub notes: String,
+}
+
 /// Labels on the map.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Validate)]
 #[serde(default)]
@@ -766,6 +778,7 @@ pub enum Action {
     FitTheater,
     ToggleMap,
     ToggleSettings,
+    ToggleNotepad,
     TogglePause,
     ToggleClustering,
     ToggleTrails,
@@ -805,6 +818,9 @@ pub struct Keys {
     /// Show or hide the settings window.
     #[garde(skip)]
     pub toggle_settings: Vec<KeyChord>,
+    /// Show or hide the GCI scratchpad window.
+    #[garde(skip)]
+    pub toggle_notepad: Vec<KeyChord>,
     /// Pause or resume replay playback.
     #[garde(skip)]
     pub toggle_pause: Vec<KeyChord>,
@@ -843,6 +859,7 @@ impl Keys {
             (&self.fit_theater, Action::FitTheater),
             (&self.toggle_map, Action::ToggleMap),
             (&self.toggle_settings, Action::ToggleSettings),
+            (&self.toggle_notepad, Action::ToggleNotepad),
             (&self.toggle_pause, Action::TogglePause),
             (&self.toggle_clustering, Action::ToggleClustering),
             (&self.toggle_trails, Action::ToggleTrails),
@@ -884,6 +901,7 @@ impl Default for Keys {
             fit_theater: keys(&[KeyCode::Home]),
             toggle_map: keys(&[KeyCode::KeyT]),
             toggle_settings: keys(&[KeyCode::F1]),
+            toggle_notepad: keys(&[KeyCode::KeyN]),
             toggle_pause: keys(&[KeyCode::Space]),
             toggle_clustering: keys(&[KeyCode::KeyC]),
             toggle_trails: keys(&[KeyCode::KeyH]),

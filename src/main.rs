@@ -422,6 +422,11 @@ impl App {
                     state.gui.toggle_settings();
                 }
             }
+            config::Action::ToggleNotepad => {
+                if let Some(state) = &mut self.state {
+                    state.gui.toggle_notepad();
+                }
+            }
             config::Action::TogglePause => {
                 if let Some(replay) = self.session.as_mut().and_then(ActiveSession::as_replay_mut) {
                     replay.session.toggle_paused();

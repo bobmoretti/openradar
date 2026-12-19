@@ -125,6 +125,10 @@ threat_line_width = 2.5
 threat_stroke_width = 1.5
 threat_fill_opacity = 0.06
 
+[notepad]
+# Persistent GCI scratchpad notes (callsigns, frequencies, CAP stations).
+notes = ""
+
 [navigation]
 # North reference for bearings and bullseye radials: "auto", "magnetic", or "true".
 north = "auto"
@@ -200,6 +204,7 @@ zoom_out = ["NumpadSubtract", "Minus"]
 fit_theater = ["Home"]
 toggle_map = ["KeyT"]
 toggle_settings = ["F1"]
+toggle_notepad = ["KeyN"]
 toggle_pause = ["Space"]
 toggle_clustering = ["KeyC"]
 toggle_trails = ["KeyH"]

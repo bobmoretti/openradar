@@ -95,6 +95,7 @@ impl Held {
             Action::FitTheater
             | Action::ToggleMap
             | Action::ToggleSettings
+            | Action::ToggleNotepad
             | Action::TogglePause
             | Action::ToggleClustering
             | Action::ToggleTrails
