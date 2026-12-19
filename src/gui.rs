@@ -4,6 +4,7 @@ mod alerts;
 mod contact_menu;
 mod custom_map;
 mod hud;
+mod label_completion;
 mod menu;
 mod notepad;
 mod playback;

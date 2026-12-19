@@ -2,11 +2,11 @@
 //! syntax diagnostics, and clickable token chips.
 
 use egui::{
-    Align, Align2, Area, Color32, CornerRadius, FontId, Frame, Id, Key, Layout, Modifiers, Order,
-    Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2,
-    text::{CCursor, CCursorRange},
+    Align, Align2, Color32, CornerRadius, FontId, Frame, Key, Layout, Modifiers, Pos2, Rect,
+    RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2,
 };
 
+use super::label_completion::BraceCompletion;
 use super::{Command, Status, menu};
 use crate::config::{CategoryLabels, LabelGroup, LabelSlot, LabelsConfig};
 use crate::label_template::{CompiledTemplate, LabelContext, LabelPreset, TOKEN_DOCS};
@@ -27,10 +27,6 @@ const TEXT_DIMMED: Color32 = Color32::from_rgb(122, 134, 148);
 const TEXT_OK: Color32 = Color32::from_rgb(106, 214, 138);
 const TEXT_ERR: Color32 = Color32::from_rgb(242, 108, 108);
 
-const POPUP_BG: Color32 = Color32::from_rgb(20, 27, 35);
-const POPUP_ROW_SELECTED: Color32 = Color32::from_rgb(46, 84, 130);
-const POPUP_ROW_HOVER: Color32 = Color32::from_rgb(34, 54, 78);
-
 pub struct TrackLabelsWindow {
     pub open: bool,
     active_group: LabelGroup,
@@ -39,19 +35,7 @@ pub struct TrackLabelsWindow {
     undo_stack: Vec<LabelsConfig>,
     /// Tracks whether the current text-edit focus burst has already recorded an undo snapshot.
     typing_snapshot_taken: bool,
-    /// Highlighted row in the `{` autocomplete popup.
-    completion_index: usize,
-    /// Last query string inside `{...` used to reset selection when the prefix changes.
-    completion_last_query: String,
-    /// If the user pressed Escape, suppresses reopening for the same `(group, slot, open_brace)`.
-    completion_dismissed_at: Option<(LabelGroup, LabelSlot, usize)>,
-    /// Previous frame's popup screen rect so clicking a suggestion keeps the popup alive across pointer-down.
-    completion_popup_rect: Option<Rect>,
-    /// Remembered caret character index & popup screen anchor while clicking a suggestion.
-    completion_last_cursor: Option<usize>,
-    completion_anchor_pos: Option<Pos2>,
-    /// True for one frame after Up/Down keyboard navigation so the highlighted row scrolls into view.
-    completion_scroll_to_selected: bool,
+    completion: BraceCompletion,
 }
 
 impl Default for TrackLabelsWindow {
@@ -63,13 +47,7 @@ impl Default for TrackLabelsWindow {
             preview_hover: false,
             undo_stack: Vec::new(),
             typing_snapshot_taken: false,
-            completion_index: 0,
-            completion_last_query: String::new(),
-            completion_dismissed_at: None,
-            completion_popup_rect: None,
-            completion_last_cursor: None,
-            completion_anchor_pos: None,
-            completion_scroll_to_selected: false,
+            completion: BraceCompletion::default(),
         }
     }
 }
@@ -490,52 +468,12 @@ impl TrackLabelsWindow {
 
         ui.add_space(4.0);
 
-        let editor_id = ui.make_persistent_id(("label_editor_text", self.active_group, self.selected_slot));
-        let editor_focused_before = ui.ctx().memory(|m| m.has_focus(editor_id));
-        let pre_cursor_char: Option<usize> = TextEdit::load_state(ui.ctx(), editor_id)
-            .and_then(|s| s.cursor.char_range())
-            .map(|r| r.primary.index.into());
-
-        // Handle autocomplete keyboard navigation & Tab/Enter acceptance BEFORE TextEdit
-        // consumes those keys, so Tab never steals focus and Enter never inserts a newline.
-        if editor_focused_before
-            && let Some(cursor_idx) = pre_cursor_char
-            && let Some(span) = active_completion_span(&slot_cfg.format, cursor_idx)
-            && self.completion_dismissed_at
-                != Some((self.active_group, self.selected_slot, span.open_brace))
-        {
-            if span.query != self.completion_last_query {
-                self.completion_index = 0;
-                self.completion_last_query = span.query.clone();
-            }
-            self.completion_index = self.completion_index.min(span.items.len() - 1);
-
-            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-                self.completion_dismissed_at =
-                    Some((self.active_group, self.selected_slot, span.open_brace));
-                self.completion_popup_rect = None;
-            } else if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown)) {
-                self.completion_index = (self.completion_index + 1) % span.items.len();
-                self.completion_scroll_to_selected = true;
-            } else if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowUp)) {
-                self.completion_index =
-                    (self.completion_index + span.items.len() - 1) % span.items.len();
-                self.completion_scroll_to_selected = true;
-            } else if ui.input_mut(|i| {
-                i.consume_key(Modifiers::NONE, Key::Tab) || i.consume_key(Modifiers::NONE, Key::Enter)
-            }) {
-                let item = &span.items[self.completion_index];
-                self.push_undo(original);
-                self.typing_snapshot_taken = false;
-                let new_caret = apply_completion(&mut slot_cfg.format, &span, item);
-                set_editor_cursor(ui.ctx(), editor_id, new_caret);
-                ui.ctx().memory_mut(|m| m.request_focus(editor_id));
-                self.completion_last_query.clear();
-                self.completion_index = 0;
-                self.completion_dismissed_at = None;
-                self.completion_popup_rect = None;
-                changed = true;
-            }
+        let editor_id =
+            ui.make_persistent_id(("label_editor_text", self.active_group, self.selected_slot));
+        if self.completion.handle_keys(ui, editor_id, &mut slot_cfg.format) {
+            self.push_undo(original);
+            self.typing_snapshot_taken = false;
+            changed = true;
         }
 
         let output = TextEdit::multiline(&mut slot_cfg.format)
@@ -547,80 +485,22 @@ impl TrackLabelsWindow {
                 "Empty slot — type { for token suggestions or click chips below, e.g.\n{name}\n{fl} {spd}",
             )
             .show(ui);
-        let resp = output.response;
-        if resp.changed() {
+        if output.response.changed() {
             if !self.typing_snapshot_taken {
                 self.push_undo(original);
                 self.typing_snapshot_taken = true;
             }
-            self.completion_dismissed_at = None;
+            self.completion.on_text_changed();
             changed = true;
         }
-        if resp.lost_focus() {
+        if output.response.lost_focus() {
             self.typing_snapshot_taken = false;
         }
-
-        // Compute active completion state and render floating suggestions popup under the caret.
-        let editor_focused_now = resp.has_focus();
-        let pointer_in_popup = self.completion_popup_rect.is_some_and(|rect| {
-            ui.ctx()
-                .pointer_latest_pos()
-                .is_some_and(|p| rect.contains(p))
-        });
-
-        if editor_focused_now
-            && let Some(range) = output.cursor_range
-        {
-            self.completion_last_cursor = Some(range.primary.index.into());
-            let cursor_rect = output.galley.pos_from_cursor(range.primary);
-            self.completion_anchor_pos =
-                Some(output.galley_pos + cursor_rect.left_bottom().to_vec2() + Vec2::new(0.0, 2.0));
+        if self.completion.show_popup(ui, editor_id, &output, &mut slot_cfg.format) {
+            self.push_undo(original);
+            self.typing_snapshot_taken = false;
+            changed = true;
         }
-
-        let active_cursor: Option<usize> = if editor_focused_now {
-            output.cursor_range.map(|r| r.primary.index.into())
-        } else if pointer_in_popup {
-            self.completion_last_cursor
-        } else {
-            None
-        };
-
-        let mut next_popup_rect = None;
-        if let Some(cursor_idx) = active_cursor
-            && let Some(span) = active_completion_span(&slot_cfg.format, cursor_idx)
-            && self.completion_dismissed_at
-                != Some((self.active_group, self.selected_slot, span.open_brace))
-        {
-            if span.query != self.completion_last_query {
-                self.completion_index = 0;
-                self.completion_last_query = span.query.clone();
-            }
-            self.completion_index = self.completion_index.min(span.items.len() - 1);
-
-            let anchor = self
-                .completion_anchor_pos
-                .unwrap_or_else(|| Pos2::new(resp.rect.left(), resp.rect.bottom() + 2.0));
-            let (popup_rect, accepted) = self.show_completion_popup(ui.ctx(), editor_id, anchor, &span);
-            next_popup_rect = Some(popup_rect);
-
-            if let Some(idx) = accepted {
-                let item = &span.items[idx];
-                self.push_undo(original);
-                self.typing_snapshot_taken = false;
-                let new_caret = apply_completion(&mut slot_cfg.format, &span, item);
-                set_editor_cursor(ui.ctx(), editor_id, new_caret);
-                ui.ctx().memory_mut(|m| m.request_focus(editor_id));
-                self.completion_last_query.clear();
-                self.completion_index = 0;
-                self.completion_dismissed_at = None;
-                next_popup_rect = None;
-                changed = true;
-            }
-        } else if !editor_focused_now && !pointer_in_popup {
-            self.completion_last_cursor = None;
-        }
-        self.completion_popup_rect = next_popup_rect;
-        self.completion_scroll_to_selected = false;
 
         // Syntax validation & live single-line summary.
         ui.add_space(2.0);
@@ -692,308 +572,6 @@ impl TrackLabelsWindow {
         }
         changed
     }
-
-    fn show_completion_popup(
-        &mut self,
-        ctx: &egui::Context,
-        editor_id: Id,
-        anchor: Pos2,
-        span: &CompletionSpan,
-    ) -> (Rect, Option<usize>) {
-        let popup_w = 340.0_f32;
-        let screen = ctx.content_rect();
-        let x = anchor
-            .x
-            .min((screen.right() - popup_w - 8.0).max(screen.left() + 8.0))
-            .max(screen.left() + 8.0);
-        let y = anchor.y.min((screen.bottom() - 120.0).max(screen.top() + 8.0));
-
-        let mut accepted = None;
-        let area_resp = Area::new(editor_id.with("completion_popup"))
-            .order(Order::Foreground)
-            .fixed_pos(Pos2::new(x, y))
-            .interactable(true)
-            .show(ctx, |ui| {
-                Frame::popup(ui.style())
-                    .fill(POPUP_BG)
-                    .stroke(Stroke::new(1.0, SLOT_BORDER_SELECTED))
-                    .corner_radius(CornerRadius::same(5))
-                    .inner_margin(4.0)
-                    .show(ui, |ui| {
-                        ui.set_width(popup_w);
-                        ScrollArea::vertical()
-                            .max_height(210.0)
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                ui.spacing_mut().item_spacing.y = 1.0;
-                                for (idx, item) in span.items.iter().enumerate() {
-                                    let is_selected = idx == self.completion_index;
-                                    let row_h = 22.0;
-                                    let (row_rect, row_resp) = ui.allocate_exact_size(
-                                        Vec2::new(ui.available_width(), row_h),
-                                        Sense::click(),
-                                    );
-                                    if row_resp.hovered() {
-                                        self.completion_index = idx;
-                                    }
-                                    if row_resp.clicked() {
-                                        accepted = Some(idx);
-                                    }
-                                    if is_selected && self.completion_scroll_to_selected {
-                                        row_resp.scroll_to_me(None);
-                                    }
-
-                                    let bg = if is_selected {
-                                        POPUP_ROW_SELECTED
-                                    } else if row_resp.hovered() {
-                                        POPUP_ROW_HOVER
-                                    } else {
-                                        Color32::TRANSPARENT
-                                    };
-                                    let painter = ui.painter_at(row_rect);
-                                    if bg != Color32::TRANSPARENT {
-                                        painter.rect_filled(row_rect, CornerRadius::same(3), bg);
-                                    }
-
-                                    let cy = row_rect.center().y;
-                                    let token_color = if is_selected {
-                                        Color32::WHITE
-                                    } else {
-                                        TEXT_PRIMARY
-                                    };
-                                    let detail_color = if is_selected {
-                                        Color32::from_rgb(218, 232, 248)
-                                    } else {
-                                        TEXT_DIMMED
-                                    };
-                                    painter.text(
-                                        Pos2::new(row_rect.left() + 6.0, cy),
-                                        Align2::LEFT_CENTER,
-                                        &item.display,
-                                        FontId::monospace(11.5),
-                                        token_color,
-                                    );
-                                    painter.text(
-                                        Pos2::new(row_rect.right() - 6.0, cy),
-                                        Align2::RIGHT_CENTER,
-                                        item.detail,
-                                        FontId::proportional(10.5),
-                                        detail_color,
-                                    );
-                                }
-                            });
-                        ui.separator();
-                        ui.label(
-                            RichText::new("Tab / Enter insert  •  ↑↓ select  •  Esc close")
-                                .size(10.0)
-                                .color(TEXT_DIMMED),
-                        );
-                    });
-            });
-
-        (area_resp.response.rect, accepted)
-    }
-}
-
-struct CompletionItem {
-    insert: String,
-    display: String,
-    detail: &'static str,
-    /// Bytes from the end of `insert` where the caret should land (0 = right after `insert`).
-    cursor_back_bytes: usize,
-}
-
-struct CompletionSpan {
-    replace_start: usize,
-    replace_end: usize,
-    open_brace: usize,
-    query: String,
-    items: Vec<CompletionItem>,
-}
-
-const NUMERIC_TOKENS: &[&str] = &[
-    "fl", "alt_ft", "alt_m", "alt_k", "mach", "cas", "tas", "hdg", "be_brg", "be_rng", "fuel",
-    "health",
-];
-
-const FORMAT_SPEC_SUGGESTIONS: &[(&str, &str)] = &[
-    ("03", "Zero-pad to 3 digits (e.g. 045)"),
-    (".0", "Round to integer (e.g. 42)"),
-    (".1", "1 decimal place (e.g. 42.4)"),
-    (".2", "2 decimal places (e.g. 0.86)"),
-    (".1f", "Fixed 1 decimal (e.g. 42.4)"),
-    ("04.0", "Zero-pad to 4 digits (e.g. 0240)"),
-];
-
-fn char_to_byte_index(s: &str, char_idx: usize) -> usize {
-    s.char_indices()
-        .nth(char_idx)
-        .map_or(s.len(), |(byte_idx, _)| byte_idx)
-}
-
-fn set_editor_cursor(ctx: &egui::Context, editor_id: Id, char_idx: usize) {
-    if let Some(mut state) = TextEdit::load_state(ctx, editor_id) {
-        state
-            .cursor
-            .set_char_range(Some(CCursorRange::one(CCursor::new(char_idx))));
-        state.store(ctx, editor_id);
-    }
-}
-
-/// Detects an active `{...` token or format-specifier span immediately before `cursor_char_idx`
-/// and returns ranked completion suggestions.
-fn active_completion_span(text: &str, cursor_char_idx: usize) -> Option<CompletionSpan> {
-    let cursor_byte = char_to_byte_index(text, cursor_char_idx);
-    let before = &text[..cursor_byte];
-
-    let mut open_brace = None;
-    for (idx, ch) in before.char_indices().rev() {
-        match ch {
-            '{' => {
-                open_brace = Some(idx);
-                break;
-            }
-            '}' | '\n' | '\r' => return None,
-            _ => {}
-        }
-    }
-    let open_brace = open_brace?;
-
-    // Even number of consecutive `{` means an escaped literal `{{`, not an open token.
-    let leading_braces = before[..=open_brace]
-        .bytes()
-        .rev()
-        .take_while(|&b| b == b'{')
-        .count();
-    if leading_braces % 2 == 0 {
-        return None;
-    }
-
-    let typed = &text[open_brace + 1..cursor_byte];
-    let trailing_close = usize::from(text[cursor_byte..].starts_with('}'));
-
-    // Mode 1: Format specifier suggestions after `{token:`.
-    if let Some(colon_rel) = typed.find(':') {
-        if typed.starts_with('?') {
-            // Inside conditional body text (`{?be:...`); nested `{` is handled by scanning backwards.
-            return None;
-        }
-        let token_name = typed[..colon_rel].trim().to_ascii_lowercase();
-        if !NUMERIC_TOKENS.contains(&token_name.as_str()) {
-            return None;
-        }
-        let spec_prefix = &typed[colon_rel + 1..];
-        if spec_prefix.chars().any(char::is_whitespace) {
-            return None;
-        }
-        let prefix_lower = spec_prefix.to_ascii_lowercase();
-        let items: Vec<CompletionItem> = FORMAT_SPEC_SUGGESTIONS
-            .iter()
-            .filter(|(spec, _)| spec.to_ascii_lowercase().starts_with(&prefix_lower))
-            .map(|(spec, detail)| CompletionItem {
-                insert: format!("{spec}}}"),
-                display: format!(":{spec}"),
-                detail,
-                cursor_back_bytes: 0,
-            })
-            .collect();
-        if items.is_empty() {
-            return None;
-        }
-        return Some(CompletionSpan {
-            replace_start: open_brace + 1 + colon_rel + 1,
-            replace_end: cursor_byte + trailing_close,
-            open_brace,
-            query: typed.to_owned(),
-            items,
-        });
-    }
-
-    if typed.chars().any(char::is_whitespace) {
-        return None;
-    }
-
-    // Mode 2: Conditional completion after `{?`.
-    if let Some(cond_query) = typed.strip_prefix('?') {
-        let q = cond_query.to_ascii_lowercase();
-        let mut items = Vec::new();
-        for doc in TOKEN_DOCS.iter().filter(|d| d.snippet.starts_with("{?")) {
-            if q.is_empty()
-                || doc.label.to_ascii_lowercase().contains(&q)
-                || doc.snippet.to_ascii_lowercase().contains(&q)
-            {
-                items.push(CompletionItem {
-                    insert: doc.snippet.to_owned(),
-                    display: doc.snippet.to_owned(),
-                    detail: doc.example,
-                    cursor_back_bytes: 0,
-                });
-            }
-        }
-        for doc in TOKEN_DOCS.iter().filter(|d| !d.snippet.starts_with("{?")) {
-            let lbl = doc.label.to_ascii_lowercase();
-            if q.is_empty() || lbl.starts_with(&q) || lbl.contains(&q) {
-                items.push(CompletionItem {
-                    insert: format!("{{?{}:}}", doc.label),
-                    display: format!("{{?{}:...}}", doc.label),
-                    detail: doc.example,
-                    cursor_back_bytes: 1,
-                });
-            }
-        }
-        if items.is_empty() {
-            return None;
-        }
-        return Some(CompletionSpan {
-            replace_start: open_brace,
-            replace_end: cursor_byte + trailing_close,
-            open_brace,
-            query: typed.to_owned(),
-            items,
-        });
-    }
-
-    // Mode 3: Standard token & conditional suggestions after `{`.
-    let q = typed.to_ascii_lowercase();
-    let mut ranked: Vec<(u8, CompletionItem)> = Vec::new();
-    for doc in TOKEN_DOCS {
-        let rank = if q.is_empty() || doc.label.to_ascii_lowercase().starts_with(&q) {
-            0
-        } else if doc.snippet.to_ascii_lowercase().contains(&q) {
-            1
-        } else if doc.example.to_ascii_lowercase().contains(&q) {
-            2
-        } else {
-            continue;
-        };
-        ranked.push((
-            rank,
-            CompletionItem {
-                insert: doc.snippet.to_owned(),
-                display: doc.snippet.to_owned(),
-                detail: doc.example,
-                cursor_back_bytes: 0,
-            },
-        ));
-    }
-    if ranked.is_empty() {
-        return None;
-    }
-    ranked.sort_by_key(|(rank, _)| *rank);
-    Some(CompletionSpan {
-        replace_start: open_brace,
-        replace_end: cursor_byte + trailing_close,
-        open_brace,
-        query: typed.to_owned(),
-        items: ranked.into_iter().map(|(_, item)| item).collect(),
-    })
-}
-
-/// Replaces `span` with `item` and returns the new caret position in characters.
-fn apply_completion(text: &mut String, span: &CompletionSpan, item: &CompletionItem) -> usize {
-    text.replace_range(span.replace_start..span.replace_end, &item.insert);
-    let caret_byte = span.replace_start + item.insert.len() - item.cursor_back_bytes;
-    text[..caret_byte].chars().count()
 }
 
 fn group_has_error(cat: &CategoryLabels) -> bool {
@@ -1060,55 +638,5 @@ fn paint_sample_symbol(painter: &egui::Painter, center: Pos2, group: LabelGroup)
             let r = Rect::from_center_size(center, Vec2::splat(13.0));
             painter.rect_stroke(r, CornerRadius::same(2), Stroke::new(2.0, color), StrokeKind::Middle);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn opens_and_filters_token_completions_on_brace() {
-        let all = active_completion_span("{", 1).expect("bare { triggers all tokens");
-        assert_eq!(all.items.len(), TOKEN_DOCS.len());
-
-        let hdg = active_completion_span("{name}\n{hd", 10).expect("prefix {hd matches hdg");
-        assert_eq!(hdg.items[0].insert, "{hdg}");
-
-        // Escaped `{{` should not trigger autocomplete.
-        assert!(active_completion_span("{{", 2).is_none());
-        // Closed token should not trigger autocomplete.
-        assert!(active_completion_span("{name} ", 7).is_none());
-    }
-
-    #[test]
-    fn replaces_existing_closing_brace_and_supports_nested_and_format_specs() {
-        let mut s = "{na}".to_owned();
-        let span = active_completion_span(&s, 3).unwrap();
-        let caret = apply_completion(&mut s, &span, &span.items[0]);
-        assert_eq!(s, "{name}");
-        assert_eq!(caret, "{name}".chars().count());
-
-        // Inside conditional body `{?be:BE {`, inner `{` triggers normal token completions.
-        let mut nested = "{?be:BE {b".to_owned();
-        let n_span = active_completion_span(&nested, nested.chars().count()).unwrap();
-        assert_eq!(n_span.items[0].insert, "{be}");
-        let _ = apply_completion(&mut nested, &n_span, &n_span.items[0]);
-        assert_eq!(nested, "{?be:BE {be}");
-
-        // Format specifier suggestions after `{hdg:`.
-        let mut fmt = "{hdg:0".to_owned();
-        let f_span = active_completion_span(&fmt, fmt.chars().count()).unwrap();
-        assert_eq!(f_span.items[0].display, ":03");
-        let _ = apply_completion(&mut fmt, &f_span, &f_span.items[0]);
-        assert_eq!(fmt, "{hdg:03}");
-
-        // Conditional prefix `{?hd` puts caret between `:` and `}`.
-        let mut cond = "{?hd".to_owned();
-        let c_span = active_completion_span(&cond, cond.chars().count()).unwrap();
-        assert_eq!(c_span.items[0].insert, "{?hdg:}");
-        let caret = apply_completion(&mut cond, &c_span, &c_span.items[0]);
-        assert_eq!(cond, "{?hdg:}");
-        assert_eq!(caret, "{?hdg:".chars().count());
     }
 }
