@@ -10,11 +10,15 @@ use crate::config::{AlertBeacons, BullseyePointer, RadarColors};
 use crate::tactical::NM_TO_METERS;
 use crate::threats::ThreatTier;
 
-const SCALE_STEPS_NM: &[f64] = &[1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0];
+const SCALE_STEPS_NM: &[f64] = &[
+    0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 40.0, 50.0, 100.0, 200.0, 400.0, 500.0, 1000.0, 2000.0,
+];
 
 pub fn show(ui: &mut Ui, status: &Status, commands: &mut Vec<Command>) {
     let ctx = ui.ctx();
     let screen = ctx.content_rect();
+    // Free map viewport between top panels (menu/notice) and bottom panels (status/timeline).
+    let map_area = ui.available_rect_before_wrap();
     let hud_scale = status.config.text.scale.hud as f32;
 
     // 0a. Theater summary badges & Furball Pills drawn below floating windows/menus.
@@ -69,7 +73,7 @@ pub fn show(ui: &mut Ui, status: &Status, commands: &mut Vec<Command>) {
             if draw_offscreen_alert_beacon(
                 ctx,
                 &painter,
-                screen,
+                map_area,
                 beacon,
                 idx,
                 hud_scale,
@@ -101,7 +105,7 @@ pub fn show(ui: &mut Ui, status: &Status, commands: &mut Vec<Command>) {
         }
 
         if matches!(pointer_mode, BullseyePointer::Edge | BullseyePointer::Both) {
-            draw_edge_be_pointer(&painter, screen, be_pos, be.dist_from_center_nm, hud_scale);
+            draw_edge_be_pointer(&painter, map_area, be_pos, be.dist_from_center_nm, hud_scale);
         }
     }
 
@@ -148,20 +152,28 @@ pub fn show(ui: &mut Ui, status: &Status, commands: &mut Vec<Command>) {
         }
     }
 
-    // 3. Dynamic nautical-mile scale bar (bottom-left above the status bar).
+    // 3. Dynamic nautical-mile scale bar (bottom-left inside the map viewport, above any
+    //    bottom status / replay timeline panels).
+    let max_bar_px = ((map_area.width() - 48.0) * 0.55).clamp(160.0, 680.0) as f64;
     if status.pixels_per_meter > 0.0
-        && let Some((nm, bar_px)) = pick_scale_bar(status.pixels_per_meter)
+        && let Some((nm, bar_px)) = pick_scale_bar(status.pixels_per_meter, max_bar_px)
     {
         let label_font = FontId::monospace((11.5 * hud_scale).clamp(6.0, 96.0));
-        let label_galley = painter.layout_no_wrap(
-            format!("{nm:.0} NM"),
-            label_font,
-            Color32::from_rgb(0xe2, 0xec, 0xf8),
-        );
-        let pad = Vec2::new(10.0, 6.0);
-        let box_w = bar_px.max(label_galley.size().x) + pad.x * 2.0;
-        let box_h = label_galley.size().y + 16.0;
-        let min = Pos2::new(screen.left() + 12.0, screen.bottom() - box_h - 38.0);
+        let sub_font = FontId::monospace((10.0 * hud_scale).clamp(6.0, 72.0));
+        let label_fg = Color32::from_rgb(0xe2, 0xec, 0xf8);
+        let sub_fg = Color32::from_rgba_unmultiplied(196, 212, 232, 185);
+
+        let zero_galley = painter.layout_no_wrap("0".to_owned(), sub_font.clone(), sub_fg);
+        let mid_galley =
+            painter.layout_no_wrap(format_nm_tick(nm * 0.5), sub_font, sub_fg);
+        let end_galley =
+            painter.layout_no_wrap(format!("{} NM", format_nm_tick(nm)), label_font, label_fg);
+
+        let pad = Vec2::new(12.0, 6.0);
+        let label_h = end_galley.size().y.max(zero_galley.size().y);
+        let box_w = bar_px.max(end_galley.size().x + zero_galley.size().x + 24.0) + pad.x * 2.0;
+        let box_h = label_h + 17.0;
+        let min = Pos2::new(map_area.left() + 12.0, map_area.bottom() - box_h - 10.0);
         let bg_rect = Rect::from_min_size(min, Vec2::new(box_w, box_h));
         painter.rect_filled(
             bg_rect,
@@ -179,19 +191,52 @@ pub fn show(ui: &mut Ui, status: &Status, commands: &mut Vec<Command>) {
         let left_x = mid_x - bar_px * 0.5;
         let right_x = mid_x + bar_px * 0.5;
         let y = bg_rect.bottom() - 7.0;
-        let stroke = Stroke::new(1.5, Color32::from_rgb(0xd8, 0xe4, 0xf2));
-        painter.line_segment([Pos2::new(left_x, y), Pos2::new(right_x, y)], stroke);
-        painter.line_segment([Pos2::new(left_x, y - 5.0), Pos2::new(left_x, y + 1.0)], stroke);
-        painter.line_segment([Pos2::new(right_x, y - 5.0), Pos2::new(right_x, y + 1.0)], stroke);
-        painter.line_segment(
-            [Pos2::new(mid_x, y - 3.0), Pos2::new(mid_x, y + 1.0)],
-            Stroke::new(1.0, Color32::from_rgba_unmultiplied(216, 228, 242, 160)),
-        );
+        let major_stroke = Stroke::new(1.5, Color32::from_rgb(0xd8, 0xe4, 0xf2));
+        let mid_stroke = Stroke::new(1.2, Color32::from_rgba_unmultiplied(216, 228, 242, 200));
+        let minor_stroke = Stroke::new(1.0, Color32::from_rgba_unmultiplied(216, 228, 242, 125));
 
+        // Main horizontal ruler bar + end ticks + half tick + quarter ticks.
+        painter.line_segment([Pos2::new(left_x, y), Pos2::new(right_x, y)], major_stroke);
+        painter.line_segment(
+            [Pos2::new(left_x, y - 6.0), Pos2::new(left_x, y + 1.0)],
+            major_stroke,
+        );
+        painter.line_segment(
+            [Pos2::new(right_x, y - 6.0), Pos2::new(right_x, y + 1.0)],
+            major_stroke,
+        );
+        painter.line_segment(
+            [Pos2::new(mid_x, y - 5.0), Pos2::new(mid_x, y + 1.0)],
+            mid_stroke,
+        );
+        for q in [0.25_f32, 0.75_f32] {
+            let qx = left_x + bar_px * q;
+            painter.line_segment(
+                [Pos2::new(qx, y - 3.5), Pos2::new(qx, y + 1.0)],
+                minor_stroke,
+            );
+        }
+
+        let label_top = bg_rect.top() + 4.0;
         painter.galley(
-            Pos2::new(mid_x - label_galley.size().x * 0.5, bg_rect.top() + 4.0),
-            label_galley,
-            Color32::from_rgb(0xe2, 0xec, 0xf8),
+            Pos2::new(left_x, label_top + (label_h - zero_galley.size().y)),
+            zero_galley,
+            sub_fg,
+        );
+        if bar_px >= 140.0 {
+            painter.galley(
+                Pos2::new(
+                    mid_x - mid_galley.size().x * 0.5,
+                    label_top + (label_h - mid_galley.size().y),
+                ),
+                mid_galley,
+                sub_fg,
+            );
+        }
+        painter.galley(
+            Pos2::new(right_x - end_galley.size().x, label_top),
+            end_galley,
+            label_fg,
         );
     }
 
@@ -215,7 +260,7 @@ pub fn show(ui: &mut Ui, status: &Status, commands: &mut Vec<Command>) {
             let galley = painter.layout_no_wrap(text.clone(), font, fg);
             let pad = Vec2::new(10.0, 4.5);
             let size = galley.size() + pad * 2.0;
-            let min = Pos2::new(screen.center().x - size.x * 0.5, screen.top() + 36.0);
+            let min = Pos2::new(map_area.center().x - size.x * 0.5, map_area.top() + 10.0);
             let rect = Rect::from_min_size(min, size);
             painter.rect_filled(
                 rect,
@@ -546,8 +591,8 @@ fn draw_offscreen_alert_beacon(
     placed_edges: &mut Vec<Pos2>,
 ) -> bool {
     let safe = Rect::from_min_max(
-        Pos2::new(screen.left() + 18.0, screen.top() + 38.0),
-        Pos2::new(screen.right() - 18.0, screen.bottom() - 42.0),
+        Pos2::new(screen.left() + 18.0, screen.top() + 14.0),
+        Pos2::new(screen.right() - 18.0, screen.bottom() - 14.0),
     );
     let target = Pos2::new(beacon.screen_logical[0], beacon.screen_logical[1]);
     if !safe.is_positive() || safe.contains(target) {
@@ -1243,8 +1288,8 @@ fn draw_edge_be_pointer(
     hud_scale: f32,
 ) {
     let safe = Rect::from_min_max(
-        Pos2::new(screen.left() + 14.0, screen.top() + 34.0),
-        Pos2::new(screen.right() - 14.0, screen.bottom() - 36.0),
+        Pos2::new(screen.left() + 14.0, screen.top() + 12.0),
+        Pos2::new(screen.right() - 14.0, screen.bottom() - 12.0),
     );
     if !safe.is_positive() || safe.contains(be_pos) {
         return;
@@ -1343,16 +1388,25 @@ pub(crate) fn intersect_rect_edge(rect: Rect, target: Pos2) -> Option<(Pos2, Vec
     Some((center + delta * t, delta / len))
 }
 
-/// Picks a clean nautical-mile step whose logical width falls near `[70, 180]` px.
-pub(crate) fn pick_scale_bar(logical_px_per_m: f64) -> Option<(f64, f32)> {
-    if !logical_px_per_m.is_finite() || logical_px_per_m <= 0.0 {
+fn format_nm_tick(nm: f64) -> String {
+    if (nm - nm.round()).abs() < 1e-3 {
+        format!("{:.0}", nm.round())
+    } else {
+        format!("{nm:.1}")
+    }
+}
+
+/// Picks a clean nautical-mile step whose logical width falls near `420 px` (bounded by `max_px`).
+pub(crate) fn pick_scale_bar(logical_px_per_m: f64, max_px: f64) -> Option<(f64, f32)> {
+    if !logical_px_per_m.is_finite() || logical_px_per_m <= 0.0 || max_px <= 48.0 {
         return None;
     }
     let mut best = None;
-    let target = 120.0;
+    let target = (420.0_f64).min(max_px * 0.82);
+    let min_px = (140.0_f64).min(max_px * 0.45);
     for &nm in SCALE_STEPS_NM {
         let width = nm * NM_TO_METERS * logical_px_per_m;
-        if (48.0..=220.0).contains(&width) {
+        if (min_px..=max_px).contains(&width) {
             let err = (width - target).abs();
             if best.is_none_or(|(_, _, best_err)| err < best_err) {
                 best = Some((nm, width as f32, err));
@@ -1368,12 +1422,44 @@ mod tests {
 
     #[test]
     fn scale_bar_picks_clean_steps_across_zooms() {
-        let (nm, px) = pick_scale_bar(0.002).unwrap();
-        assert_eq!(nm, 20.0);
-        assert!((48.0..=220.0).contains(&px));
+        // At 0.002 px/m (~3.7 px/NM), 100 NM is ~370 px (~3.5x wider than the old 120 px bar).
+        let (nm, px) = pick_scale_bar(0.002, 680.0).unwrap();
+        assert_eq!(nm, 100.0);
+        assert!((300.0..=520.0).contains(&px), "got {px}");
 
-        let (nm_far, _) = pick_scale_bar(0.0002).unwrap();
-        assert_eq!(nm_far, 200.0);
+        let (nm_far, px_far) = pick_scale_bar(0.0002, 680.0).unwrap();
+        assert_eq!(nm_far, 1000.0);
+        assert!((300.0..=520.0).contains(&px_far), "got {px_far}");
+    }
+
+    #[test]
+    fn map_area_excludes_stacked_bottom_panels() {
+        let ctx = egui::Context::default();
+        let mut status_top = 0.0_f32;
+        let mut timeline_top = 0.0_f32;
+        let mut map_bottom = 0.0_f32;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            status_top = egui::Panel::bottom("status bar")
+                .show(ui, |ui| ui.label("status"))
+                .response
+                .rect
+                .top();
+            timeline_top = egui::Panel::bottom("timeline bar")
+                .show(ui, |ui| ui.label("timeline"))
+                .response
+                .rect
+                .top();
+            map_bottom = ui.available_rect_before_wrap().bottom();
+        });
+        out.textures_delta.clear();
+        assert!(
+            timeline_top < status_top,
+            "timeline ({timeline_top}) should sit above status bar ({status_top})"
+        );
+        assert!(
+            map_bottom <= timeline_top + 1.0,
+            "map_area.bottom ({map_bottom}) must not overlap timeline ({timeline_top})"
+        );
     }
 
     #[test]
