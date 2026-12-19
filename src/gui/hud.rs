@@ -974,14 +974,15 @@ fn draw_hover_card(
 
     let mut threat_hdrs = Vec::new();
     let mut threat_rows: Vec<ThreatRowLayout> = Vec::with_capacity(card.threats.len());
-    let mut col_w = [rank_d, 0.0_f32, 0.0, 0.0, 0.0, 0.0, 0.0]; // #, THR, GROUP, FL, ASP, BRAA, BE
+    // ALSSA THREAT brevity read order: #, THR, BRAA, FL, ASP, GROUP, [BE]
+    let mut col_w = [rank_d, 0.0_f32, 0.0, 0.0, 0.0, 0.0, 0.0];
     let mut table_hdr_h = 0.0_f32;
 
     if !card.threats.is_empty() {
         let hdr_labels = if show_be_col {
-            vec!["#", "THR", "GROUP", "FL", "ASP", "BRAA", "BE"]
+            vec!["#", "THR", "BRAA", "FL", "ASP", "GROUP", "BE"]
         } else {
-            vec!["#", "THR", "GROUP", "FL", "ASP", "BRAA"]
+            vec!["#", "THR", "BRAA", "FL", "ASP", "GROUP"]
         };
         for (i, label) in hdr_labels.into_iter().enumerate() {
             let g = painter.layout_no_wrap(label.to_owned(), hdr_font.clone(), hdr_color);
@@ -1034,10 +1035,10 @@ fn draw_hover_card(
             });
 
             col_w[1] = col_w[1].max(thr_cell_w);
-            col_w[2] = col_w[2].max(grp_g.size().x);
+            col_w[2] = col_w[2].max(braa_g.size().x);
             col_w[3] = col_w[3].max(fl_g.size().x);
             col_w[4] = col_w[4].max(arrow_r * 2.0 + 5.0 * s + asp_g.size().x);
-            col_w[5] = col_w[5].max(braa_g.size().x);
+            col_w[5] = col_w[5].max(grp_g.size().x);
             if let Some(bg) = &be_g {
                 col_w[6] = col_w[6].max(bg.size().x);
             }
@@ -1205,14 +1206,14 @@ fn draw_hover_card(
                 );
             }
 
-            // Col 2: GROUP.
+            // Col 2: BRAA (bearing/range).
             painter.galley(
-                Pos2::new(col_x[2], cy - row.grp_g.size().y * 0.5),
-                row.grp_g,
-                title_color,
+                Pos2::new(col_x[2], cy - row.braa_g.size().y * 0.5),
+                row.braa_g,
+                Color32::from_rgb(0xf4, 0xd8, 0x9c),
             );
 
-            // Col 3: FL.
+            // Col 3: FL (altitude).
             painter.galley(
                 Pos2::new(col_x[3], cy - row.fl_g.size().y * 0.5),
                 row.fl_g,
@@ -1237,11 +1238,11 @@ fn draw_hover_card(
                 row.aspect_color,
             );
 
-            // Col 5: BRAA.
+            // Col 5: GROUP (strength & type).
             painter.galley(
-                Pos2::new(col_x[5], cy - row.braa_g.size().y * 0.5),
-                row.braa_g,
-                Color32::from_rgb(0xf4, 0xd8, 0x9c),
+                Pos2::new(col_x[5], cy - row.grp_g.size().y * 0.5),
+                row.grp_g,
+                title_color,
             );
 
             // Col 6: optional BE.

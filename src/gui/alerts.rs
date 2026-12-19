@@ -255,19 +255,9 @@ fn draw_alert_threat_line(
     t: &crate::threats::ThreatCallout,
     show_bullseye: bool,
 ) {
+    // ALSSA THREAT brevity read order: BRAA, Altitude, Aspect, Strength/Type, [Bullseye].
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        let grp = if t.count > 1 {
-            format!("{}\u{00d7} {}", t.count, t.type_label)
-        } else {
-            t.type_label.clone()
-        };
-        ui.label(
-            RichText::new(grp)
-                .monospace()
-                .size(11.0)
-                .color(Color32::from_rgb(0xe2, 0xec, 0xf8)),
-        );
         let brg = t.braa.0.round().rem_euclid(360.0);
         let braa = if t.braa.1 < 10.0 {
             format!("{brg:03.0}\u{00b0}/{:.1}", t.braa.1)
@@ -301,6 +291,18 @@ fn draw_alert_threat_line(
                 .monospace()
                 .size(11.0)
                 .color(asp_c),
+        );
+
+        let grp = if t.count > 1 {
+            format!("{}\u{00d7} {}", t.count, t.type_label)
+        } else {
+            t.type_label.clone()
+        };
+        ui.label(
+            RichText::new(grp)
+                .monospace()
+                .size(11.0)
+                .color(Color32::from_rgb(0xe2, 0xec, 0xf8)),
         );
 
         if show_bullseye
