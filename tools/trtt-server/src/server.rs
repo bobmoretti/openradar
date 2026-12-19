@@ -4,7 +4,7 @@
 //! fault-injection disconnects.
 
 use std::{
-    io::{self, BufWriter, Read, Write},
+    io::{self, BufWriter, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     path::PathBuf,
     sync::{
@@ -16,10 +16,11 @@ use std::{
 };
 
 use orng_acmi::{Lines, Record, parse_line};
-use orng_world::live::tacview_password_hash;
+use orng_world::live::{
+    HANDSHAKE_TIMEOUT, TRTT_PROTO_HIGH, TRTT_PROTO_LOW, parse_handshake_header,
+    read_null_terminated, tacview_password_hash,
+};
 
-const HANDSHAKE_MAX_BYTES: usize = 4096;
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const ACCEPT_POLL: Duration = Duration::from_millis(50);
 const CLOCK_POLL: Duration = Duration::from_millis(16);
 
@@ -133,16 +134,9 @@ pub struct ClientHandshake {
 
 /// Parses a `\0`-terminated TRTT client handshake.
 pub fn parse_client_handshake(raw: &str) -> Result<ClientHandshake, String> {
-    let mut lines = raw.lines();
-    let proto_low = lines.next().unwrap_or_default().trim();
-    let proto_high = lines.next().unwrap_or_default().trim();
-    if proto_low != "XtraLib.Stream.0" || proto_high != "Tacview.RealTimeTelemetry.0" {
-        return Err(format!(
-            "unexpected client handshake header: {proto_low:?} / {proto_high:?}"
-        ));
-    }
-    let client_name = lines.next().unwrap_or("unknown").trim();
-    let password_hash = lines.next().unwrap_or("0").trim();
+    let tail = parse_handshake_header(raw)?;
+    let client_name = tail.first().copied().unwrap_or_default();
+    let password_hash = tail.get(1).copied().unwrap_or("0");
     Ok(ClientHandshake {
         client_name: if client_name.is_empty() {
             "unknown".to_owned()
@@ -159,7 +153,7 @@ pub fn build_server_handshake(host_name: &str) -> Vec<u8> {
     } else {
         host_name.trim()
     };
-    format!("XtraLib.Stream.0\nTacview.RealTimeTelemetry.0\n{name}\n\0").into_bytes()
+    format!("{TRTT_PROTO_LOW}\n{TRTT_PROTO_HIGH}\n{name}\n\0").into_bytes()
 }
 
 pub fn verify_password(expected_password: &str, client_hash: &str) -> bool {
@@ -192,11 +186,8 @@ impl ServerHandle {
         self.addr
     }
 
-    pub fn shutdown(mut self) {
-        self.stop.store(true, Ordering::Release);
-        if let Some(handle) = self.thread.take() {
-            let _ = handle.join();
-        }
+    pub fn shutdown(self) {
+        drop(self);
     }
 }
 
@@ -329,16 +320,23 @@ fn handle_client(
                     if !config.loop_playback {
                         break;
                     }
-                    // Wait for the host TUI session to restart before streaming the next pass.
-                    if !wait_for_generation_change(clock, expected_gen, stop, config.disconnect_after.map(|d| started + d)) {
+                    let deadline = config.disconnect_after.map(|d| started + d);
+                    let restarted = poll_until(stop, deadline, CLOCK_POLL, || {
+                        (clock.generation() != expected_gen).then_some(())
+                    })
+                    .is_ok();
+                    if !restarted {
                         break;
                     }
                     continue;
                 }
-                if !config.loop_playback || stop.load(Ordering::Acquire) {
+                if !config.loop_playback {
                     break;
                 }
-                if !sleep_cancelable(Duration::from_millis(100), stop, None) {
+                let wake = Instant::now() + Duration::from_millis(100);
+                if poll_until(stop, None, ACCEPT_POLL, || (Instant::now() >= wake).then_some(()))
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -369,25 +367,7 @@ fn perform_server_handshake(
         .and_then(|()| stream.flush())
         .map_err(|e| format!("sending server handshake: {e}"))?;
 
-    let mut raw = Vec::with_capacity(128);
-    let mut byte = [0u8; 1];
-    loop {
-        match stream.read(&mut byte) {
-            Ok(0) => return Err("client closed connection during handshake".into()),
-            Ok(_) => {
-                if byte[0] == 0 {
-                    break;
-                }
-                if raw.len() >= HANDSHAKE_MAX_BYTES {
-                    return Err("client handshake exceeded 4 KB without terminator".into());
-                }
-                raw.push(byte[0]);
-            }
-            Err(err) => return Err(format!("reading client handshake: {err}")),
-        }
-    }
-
-    let text = String::from_utf8_lossy(&raw);
+    let text = read_null_terminated(stream)?;
     let client = parse_client_handshake(&text)?;
     if !verify_password(&config.password, &client.password_hash) {
         return Err(format!("invalid password hash from {:?}", client.client_name));
@@ -401,10 +381,9 @@ enum StreamEnd {
     Stopped(&'static str),
 }
 
-enum WaitOutcome {
+enum ClockEvent {
     Ready,
     Restart,
-    Stopped(&'static str),
 }
 
 fn stream_recording_once(
@@ -423,11 +402,8 @@ fn stream_recording_once(
     let mut line_count = 0u64;
 
     while let Some(raw_line) = lines.next_line()? {
-        if stop.load(Ordering::Acquire) {
-            return Ok(StreamEnd::Stopped("server shutting down"));
-        }
-        if deadline.is_some_and(|d| Instant::now() >= d) {
-            return Ok(StreamEnd::Stopped("disconnect-after timer reached"));
+        if let Some(reason) = stop_reason(stop, deadline) {
+            return Ok(StreamEnd::Stopped(reason));
         }
 
         let line = if line_count == 0 {
@@ -439,29 +415,33 @@ fn stream_recording_once(
             continue;
         }
 
-        if let Ok(Some(Record::Frame(sim_time))) = parse_line(line) {
-            // Flush the completed previous frame before sleeping for the next timestamp.
+        // Only `#<timestamp>` lines carry frame boundaries; skip full record parsing for all other lines.
+        if line.starts_with('#')
+            && let Ok(Some(Record::Frame(sim_time))) = parse_line(line)
+        {
             writer.flush()?;
             frame_count += 1;
 
             if let Some(clock) = config.live_clock.as_deref() {
-                match wait_for_live_clock(clock, sim_time, expected_gen, stop, deadline) {
-                    WaitOutcome::Ready => {}
-                    WaitOutcome::Restart => return Ok(StreamEnd::Restart),
-                    WaitOutcome::Stopped(reason) => return Ok(StreamEnd::Stopped(reason)),
+                match poll_until(stop, deadline, CLOCK_POLL, || {
+                    if clock.generation() != expected_gen {
+                        Some(ClockEvent::Restart)
+                    } else if clock.sim_time() >= sim_time || clock.is_ended() {
+                        Some(ClockEvent::Ready)
+                    } else {
+                        None
+                    }
+                }) {
+                    Ok(ClockEvent::Ready) => {}
+                    Ok(ClockEvent::Restart) => return Ok(StreamEnd::Restart),
+                    Err(reason) => return Ok(StreamEnd::Stopped(reason)),
                 }
             } else if config.speed > 0.0 && sim_time >= config.start_at {
                 let (wall0, sim0) = *pace_origin.get_or_insert_with(|| (Instant::now(), sim_time));
-                let delta_sim = (sim_time - sim0).max(0.0);
-                let target_wall = wall0 + Duration::from_secs_f64(delta_sim / config.speed);
-                if let Some(wait) = target_wall.checked_duration_since(Instant::now())
-                    && !sleep_cancelable(wait, stop, deadline)
-                {
-                    let reason = if stop.load(Ordering::Acquire) {
-                        "server shutting down"
-                    } else {
-                        "disconnect-after timer reached"
-                    };
+                let target = wall0 + Duration::from_secs_f64((sim_time - sim0).max(0.0) / config.speed);
+                if let Err(reason) = poll_until(stop, deadline, ACCEPT_POLL, || {
+                    (Instant::now() >= target).then_some(())
+                }) {
                     return Ok(StreamEnd::Stopped(reason));
                 }
             }
@@ -479,64 +459,35 @@ fn stream_recording_once(
     })
 }
 
-fn wait_for_live_clock(
-    clock: &LiveClock,
-    target_sim: f64,
-    expected_gen: u64,
-    stop: &AtomicBool,
-    deadline: Option<Instant>,
-) -> WaitOutcome {
-    loop {
-        if stop.load(Ordering::Acquire) {
-            return WaitOutcome::Stopped("server shutting down");
-        }
-        if deadline.is_some_and(|d| Instant::now() >= d) {
-            return WaitOutcome::Stopped("disconnect-after timer reached");
-        }
-        if clock.generation() != expected_gen {
-            return WaitOutcome::Restart;
-        }
-        if clock.sim_time() >= target_sim || clock.is_ended() {
-            return WaitOutcome::Ready;
-        }
-        std::thread::sleep(CLOCK_POLL);
-    }
-}
-
-fn wait_for_generation_change(
-    clock: &LiveClock,
-    expected_gen: u64,
-    stop: &AtomicBool,
-    deadline: Option<Instant>,
-) -> bool {
-    loop {
-        if stop.load(Ordering::Acquire) {
-            return false;
-        }
-        if deadline.is_some_and(|d| Instant::now() >= d) {
-            return false;
-        }
-        if clock.generation() != expected_gen {
-            return true;
-        }
-        std::thread::sleep(CLOCK_POLL);
-    }
-}
-
-fn sleep_cancelable(duration: Duration, stop: &AtomicBool, deadline: Option<Instant>) -> bool {
-    let target = Instant::now() + duration;
-    let end = deadline.map_or(target, |d| target.min(d));
-    while Instant::now() < end {
-        if stop.load(Ordering::Acquire) {
-            return false;
-        }
-        let rem = end.saturating_duration_since(Instant::now());
-        std::thread::sleep(rem.min(Duration::from_millis(50)));
-    }
+fn stop_reason(stop: &AtomicBool, deadline: Option<Instant>) -> Option<&'static str> {
     if stop.load(Ordering::Acquire) {
-        return false;
+        return Some("server shutting down");
     }
-    deadline.is_none_or(|d| Instant::now() < d)
+    if deadline.is_some_and(|d| Instant::now() >= d) {
+        return Some("disconnect-after timer reached");
+    }
+    None
+}
+
+/// Polls `ready` at `interval` until it returns `Some(T)` or `stop`/`deadline` trips.
+fn poll_until<T>(
+    stop: &AtomicBool,
+    deadline: Option<Instant>,
+    interval: Duration,
+    mut ready: impl FnMut() -> Option<T>,
+) -> Result<T, &'static str> {
+    loop {
+        if let Some(reason) = stop_reason(stop, deadline) {
+            return Err(reason);
+        }
+        if let Some(value) = ready() {
+            return Ok(value);
+        }
+        let step = deadline.map_or(interval, |d| {
+            d.saturating_duration_since(Instant::now()).min(interval)
+        });
+        std::thread::sleep(step);
+    }
 }
 
 #[cfg(test)]

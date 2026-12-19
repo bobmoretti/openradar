@@ -36,3 +36,25 @@ pub fn fixture(path: &str) -> std::path::PathBuf {
         .get(path)
         .unwrap_or_else(|e| panic!("test fixture {path}: {e}"))
 }
+
+/// Resolves an ACMI recording: returns `query` directly if it names a file on disk, otherwise
+/// searches `assets.toml` (falling back to `fallback_root` if run outside the repo) and fetches it.
+pub fn resolve_recording(
+    query: Option<&str>,
+    fallback_root: impl Into<std::path::PathBuf>,
+    on_progress: &mut dyn FnMut(Progress),
+) -> std::result::Result<std::path::PathBuf, String> {
+    if let Some(q) = query
+        && std::path::Path::new(q).is_file()
+    {
+        return Ok(q.into());
+    }
+    let store = Store::discover()
+        .or_else(|_| Store::open(fallback_root))
+        .map_err(|e| e.to_string())?;
+    let asset = store.manifest().search(query, ".acmi").map_err(|e| match query {
+        Some(q) => format!("{q:?} isn't a file, and {e}"),
+        None => e.to_string(),
+    })?;
+    store.object(asset, on_progress).map_err(|e| e.to_string())
+}

@@ -21,10 +21,12 @@ use rtrb::{Consumer, Producer, PushError, RingBuffer};
 use crate::{World, session::{QUEUE_CAPACITY, TickStats}};
 
 pub const DEFAULT_TRTT_PORT: u16 = 42674;
+pub const TRTT_PROTO_LOW: &str = "XtraLib.Stream.0";
+pub const TRTT_PROTO_HIGH: &str = "Tacview.RealTimeTelemetry.0";
+pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 const HANDSHAKE_MAX_BYTES: usize = 4096;
 const READ_POLL_TIMEOUT: Duration = Duration::from_millis(500);
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Connection settings for a Tacview Real-Time Telemetry stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -249,6 +251,41 @@ fn crc64_we(bytes: &[u8]) -> u64 {
     !crc
 }
 
+/// Reads a `\0`-terminated TRTT handshake message (bounded to 4 KB) without consuming bytes
+/// past the terminator.
+pub fn read_null_terminated(reader: &mut impl Read) -> Result<String, String> {
+    let mut raw = Vec::with_capacity(128);
+    let mut byte = [0u8; 1];
+    loop {
+        match reader.read(&mut byte) {
+            Ok(0) => return Err("peer closed connection during handshake".into()),
+            Ok(_) => {
+                if byte[0] == 0 {
+                    return Ok(String::from_utf8_lossy(&raw).into_owned());
+                }
+                if raw.len() >= HANDSHAKE_MAX_BYTES {
+                    return Err("handshake exceeded 4 KB without terminator".into());
+                }
+                raw.push(byte[0]);
+            }
+            Err(err) => return Err(format!("reading handshake: {err}")),
+        }
+    }
+}
+
+/// Validates the two-line TRTT protocol header and returns the remaining trimmed lines.
+pub fn parse_handshake_header(raw: &str) -> Result<Vec<&str>, String> {
+    let mut lines = raw.lines();
+    let proto_low = lines.next().unwrap_or_default().trim();
+    let proto_high = lines.next().unwrap_or_default().trim();
+    if proto_low != TRTT_PROTO_LOW || proto_high != TRTT_PROTO_HIGH {
+        return Err(format!(
+            "unexpected handshake header: {proto_low:?} / {proto_high:?}"
+        ));
+    }
+    Ok(lines.map(str::trim).collect())
+}
+
 fn build_client_handshake(client_name: &str, password: &str) -> Vec<u8> {
     let name = if client_name.trim().is_empty() {
         "orng"
@@ -256,20 +293,13 @@ fn build_client_handshake(client_name: &str, password: &str) -> Vec<u8> {
         client_name.trim()
     };
     let hash = tacview_password_hash(password);
-    format!("XtraLib.Stream.0\nTacview.RealTimeTelemetry.0\n{name}\n{hash}\0").into_bytes()
+    format!("{TRTT_PROTO_LOW}\n{TRTT_PROTO_HIGH}\n{name}\n{hash}\0").into_bytes()
 }
 
 /// Parses a `\0`-terminated server handshake, returning the host name line on success.
 fn parse_server_handshake(raw: &str) -> Result<String, String> {
-    let mut lines = raw.lines();
-    let proto_low = lines.next().unwrap_or_default().trim();
-    let proto_high = lines.next().unwrap_or_default().trim();
-    if proto_low != "XtraLib.Stream.0" || proto_high != "Tacview.RealTimeTelemetry.0" {
-        return Err(format!(
-            "unexpected handshake header: {proto_low:?} / {proto_high:?}"
-        ));
-    }
-    let host_name = lines.next().unwrap_or("Tacview Host").trim();
+    let tail = parse_handshake_header(raw)?;
+    let host_name = tail.first().copied().unwrap_or_default();
     Ok(if host_name.is_empty() {
         "Tacview Host".to_owned()
     } else {
@@ -425,25 +455,7 @@ fn perform_handshake(
 
     // Read the `\0`-terminated server handshake into a bounded buffer.
     // Any ACMI bytes arriving in the same TCP packet remain safely inside `BufReader`!
-    let mut raw = Vec::with_capacity(128);
-    let mut byte = [0u8; 1];
-    loop {
-        match reader.read(&mut byte) {
-            Ok(0) => return Err("server closed connection during handshake".into()),
-            Ok(_) => {
-                if byte[0] == 0 {
-                    break;
-                }
-                if raw.len() >= HANDSHAKE_MAX_BYTES {
-                    return Err("server handshake exceeded 4 KB without terminator".into());
-                }
-                raw.push(byte[0]);
-            }
-            Err(e) => return Err(format!("reading handshake: {e}")),
-        }
-    }
-
-    let text = String::from_utf8_lossy(&raw);
+    let text = read_null_terminated(reader)?;
     parse_server_handshake(&text)
 }
 

@@ -9,14 +9,14 @@
 mod server;
 
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::ExitCode,
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use clap::Parser;
-use orng_assets::{Progress, Store};
+use orng_assets::Progress;
 use orng_world::{DEFAULT_TRTT_PORT, Playback, Session};
 
 use server::{LiveClock, ServerConfig, TrttServer};
@@ -70,6 +70,28 @@ struct Cli {
     no_tui: bool,
 }
 
+impl Cli {
+    fn server_config(
+        &self,
+        recording: PathBuf,
+        disconnect_after: Option<Duration>,
+        live_clock: Option<Arc<LiveClock>>,
+        verbose: bool,
+    ) -> ServerConfig {
+        ServerConfig {
+            recording,
+            host_name: self.host_name.clone(),
+            password: self.password.clone(),
+            speed: self.speed,
+            start_at: self.start_at,
+            loop_playback: self.loop_playback,
+            disconnect_after,
+            live_clock,
+            verbose,
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
 
@@ -90,7 +112,17 @@ fn main() -> ExitCode {
         None => None,
     };
 
-    let recording = match resolve_recording(cli.recording.as_deref()) {
+    let mut report = |p: Progress| {
+        if let Progress::Downloading { path, bytes } = p {
+            let size = bytes.map_or(String::new(), |b| format!(" ({:.1} MB)", b as f64 / 1e6));
+            eprintln!("fetching {path}{size}...");
+        }
+    };
+    let recording = match orng_assets::resolve_recording(
+        cli.recording.as_deref(),
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../.."),
+        &mut report,
+    ) {
         Ok(p) => p,
         Err(err) => {
             eprintln!("trtt-server: {err}");
@@ -124,17 +156,12 @@ fn run_tui(
     let clock = Arc::new(LiveClock::new());
     let server = match TrttServer::bind(
         bind_addr,
-        ServerConfig {
-            recording: recording.clone(),
-            host_name: cli.host_name.clone(),
-            password: cli.password.clone(),
-            speed: cli.speed,
-            start_at: cli.start_at,
-            loop_playback: cli.loop_playback,
+        cli.server_config(
+            recording.clone(),
             disconnect_after,
-            live_clock: Some(Arc::clone(&clock)),
-            verbose: false,
-        },
+            Some(Arc::clone(&clock)),
+            false,
+        ),
     ) {
         Ok(s) => s,
         Err(err) => {
@@ -241,17 +268,7 @@ fn run_headless(
 
     let server = match TrttServer::bind(
         bind_addr,
-        ServerConfig {
-            recording: recording.clone(),
-            host_name: cli.host_name.clone(),
-            password: cli.password.clone(),
-            speed: cli.speed,
-            start_at: cli.start_at,
-            loop_playback: cli.loop_playback,
-            disconnect_after,
-            live_clock: None,
-            verbose: true,
-        },
+        cli.server_config(recording.clone(), disconnect_after, None, true),
     ) {
         Ok(s) => s,
         Err(err) => {
@@ -284,27 +301,4 @@ fn run_headless(
 
     server.serve_forever();
     ExitCode::SUCCESS
-}
-
-/// Resolves a file on disk if `arg` names one, otherwise searches `assets.toml` (fetching if needed).
-fn resolve_recording(arg: Option<&str>) -> Result<PathBuf, String> {
-    if let Some(a) = arg
-        && Path::new(a).is_file()
-    {
-        return Ok(a.into());
-    }
-    let store = Store::discover()
-        .or_else(|_| Store::open(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")))
-        .map_err(|e| e.to_string())?;
-    let asset = store.manifest().search(arg, ".acmi").map_err(|e| match arg {
-        Some(q) => format!("{q:?} isn't a file, and {e}"),
-        None => e.to_string(),
-    })?;
-    let mut report = |p: Progress| {
-        if let Progress::Downloading { path, bytes } = p {
-            let size = bytes.map_or(String::new(), |b| format!(" ({:.1} MB)", b as f64 / 1e6));
-            eprintln!("fetching {path}{size}...");
-        }
-    };
-    store.object(asset, &mut report).map_err(|e| e.to_string())
 }

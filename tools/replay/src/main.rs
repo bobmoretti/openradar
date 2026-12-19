@@ -9,19 +9,28 @@
 //! Recordings from assets.toml are downloaded on first use.
 
 use std::{
-    path::{Path, PathBuf},
     process::ExitCode,
     time::{Duration, Instant},
 };
 
-use orng_assets::{Progress, Store};
+use orng_assets::Progress;
 use orng_world::Session;
 
 const FRAME: Duration = Duration::from_micros(16_667);
 
 fn main() -> ExitCode {
     let arg = std::env::args().nth(1);
-    let path = match resolve(arg.as_deref()) {
+    let mut report = |p: Progress| {
+        if let Progress::Downloading { path, bytes } = p {
+            let size = bytes.map_or(String::new(), |b| format!(" ({:.1} MB)", b as f64 / 1e6));
+            eprintln!("fetching {path}{size}...");
+        }
+    };
+    let path = match orng_assets::resolve_recording(
+        arg.as_deref(),
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../.."),
+        &mut report,
+    ) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("replay: {e}");
@@ -67,27 +76,4 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
-}
-
-/// A file on disk if `arg` names one, otherwise a recording from assets.toml (fetched if needed).
-fn resolve(arg: Option<&str>) -> Result<PathBuf, String> {
-    if let Some(a) = arg
-        && Path::new(a).is_file()
-    {
-        return Ok(a.into());
-    }
-    let store = Store::discover()
-        .or_else(|_| Store::open(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")))
-        .map_err(|e| e.to_string())?;
-    let asset = store.manifest().search(arg, ".acmi").map_err(|e| match arg {
-        Some(q) => format!("{q:?} isn't a file, and {e}"),
-        None => e.to_string(),
-    })?;
-    let mut report = |p: Progress| {
-        if let Progress::Downloading { path, bytes } = p {
-            let size = bytes.map_or(String::new(), |b| format!(" ({:.1} MB)", b as f64 / 1e6));
-            eprintln!("fetching {path}{size}...");
-        }
-    };
-    store.object(asset, &mut report).map_err(|e| e.to_string())
 }
