@@ -974,15 +974,15 @@ fn draw_hover_card(
 
     let mut threat_hdrs = Vec::new();
     let mut threat_rows: Vec<ThreatRowLayout> = Vec::with_capacity(card.threats.len());
-    // ALSSA THREAT brevity read order: #, THR, BRAA, FL, ASP, GROUP, [BE]
+    // ALSSA THREAT brevity read order: #, THR, BRAA, ALT, ASP, GROUP, [BE]
     let mut col_w = [rank_d, 0.0_f32, 0.0, 0.0, 0.0, 0.0, 0.0];
     let mut table_hdr_h = 0.0_f32;
 
     if !card.threats.is_empty() {
         let hdr_labels = if show_be_col {
-            vec!["#", "THR", "BRAA", "FL", "ASP", "GROUP", "BE"]
+            vec!["#", "THR", "BRAA", "ALT", "ASP", "GROUP", "BE"]
         } else {
-            vec!["#", "THR", "BRAA", "FL", "ASP", "GROUP"]
+            vec!["#", "THR", "BRAA", "ALT", "ASP", "GROUP"]
         };
         for (i, label) in hdr_labels.into_iter().enumerate() {
             let g = painter.layout_no_wrap(label.to_owned(), hdr_font.clone(), hdr_color);
@@ -1213,7 +1213,7 @@ fn draw_hover_card(
                 Color32::from_rgb(0xf4, 0xd8, 0x9c),
             );
 
-            // Col 3: FL (altitude).
+            // Col 3: ALT (altitude in thousands).
             painter.galley(
                 Pos2::new(col_x[3], cy - row.fl_g.size().y * 0.5),
                 row.fl_g,

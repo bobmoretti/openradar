@@ -672,17 +672,20 @@ fn aspect_label(nose_off_deg: f64) -> &'static str {
     }
 }
 
+/// Formats threat altitude in ALSSA brevity thousands of feet (e.g. `24k`, `0.5k`, `28-22k`).
 fn format_alt_stack(min_alt_m: f32, max_alt_m: f32) -> String {
-    let min_fl = ((min_alt_m as f64 * METERS_TO_FT) / 100.0)
-        .round()
-        .max(0.0) as u64;
-    let max_fl = ((max_alt_m as f64 * METERS_TO_FT) / 100.0)
-        .round()
-        .max(0.0) as u64;
-    if max_fl.saturating_sub(min_fl) <= 10 {
-        format!("{:03}", (min_fl + max_fl) / 2)
+    let min_ft = (min_alt_m as f64 * METERS_TO_FT).max(0.0);
+    let max_ft = (max_alt_m as f64 * METERS_TO_FT).max(0.0);
+    let min_k = (min_ft / 1000.0).round() as u64;
+    let max_k = (max_ft / 1000.0).round() as u64;
+    if max_k.saturating_sub(min_k) > 1 {
+        return format!("{max_k}-{min_k}k");
+    }
+    let avg_ft = (min_ft + max_ft) * 0.5;
+    if avg_ft < 950.0 {
+        format!("{:.1}k", (avg_ft / 1000.0).max(0.1))
     } else {
-        format!("{max_fl:03}-{min_fl:03}")
+        format!("{}k", (avg_ft / 1000.0).round() as u64)
     }
 }
 
@@ -1055,5 +1058,14 @@ mod tests {
         assert_eq!(red_alerts.alerts.len(), 1);
         assert_eq!(red_alerts.alerts[0].friendly_label, "MiG-29S");
         assert_eq!(red_alerts.alerts[0].threat.type_label, "F-16CM-50");
+    }
+
+    #[test]
+    fn threat_altitude_formats_in_thousands_brevity() {
+        let ft = |f: f32| f / METERS_TO_FT as f32;
+        assert_eq!(format_alt_stack(ft(24_200.0), ft(24_200.0)), "24k");
+        assert_eq!(format_alt_stack(ft(7_900.0), ft(8_200.0)), "8k");
+        assert_eq!(format_alt_stack(ft(500.0), ft(500.0)), "0.5k");
+        assert_eq!(format_alt_stack(ft(22_000.0), ft(28_000.0)), "28-22k");
     }
 }

@@ -271,7 +271,7 @@ fn draw_alert_threat_line(
                 .color(Color32::from_rgb(0xf4, 0xd8, 0x9c)),
         );
         ui.label(
-            RichText::new(format!("FL{}", t.alt_str))
+            RichText::new(&t.alt_str)
                 .monospace()
                 .size(11.0)
                 .color(Color32::from_rgb(0xb8, 0xc8, 0xdc)),
