@@ -28,15 +28,30 @@ enum Leading {
     Radio(bool),
 }
 
-/// Applies flat, borderless traditional-menu visuals to `ui` (both for the top `MenuBar` and
-/// inside dropdown / context menus) so no menu item renders a rounded pill around its text.
+/// Applies flat, borderless traditional-menu visuals to `ui` inside vertical dropdown and
+/// context menus so no menu item renders a rounded pill around its text.
 pub fn apply_menu_style(ui: &mut Ui) {
     let style = ui.style_mut();
     style.spacing.item_spacing = Vec2::new(4.0, 1.0);
     style.spacing.button_padding = Vec2::new(PAD_X, PAD_Y);
+    apply_menu_visuals(ui);
+}
 
-    let v = &mut style.visuals;
-    v.button_frame = false;
+/// Applies flat, borderless traditional-menu visuals and horizontal spacing for the top menu bar.
+/// Must be called *inside* `egui::MenuBar::new().ui(...)`, because `MenuBar` resets
+/// `button_padding` to `(2.0, 0.0)` before invoking its closure.
+pub fn apply_menu_bar_style(ui: &mut Ui) {
+    let style = ui.style_mut();
+    style.spacing.item_spacing = Vec2::new(6.0, 4.0);
+    style.spacing.button_padding = Vec2::new(8.0, 3.0);
+    apply_menu_visuals(ui);
+}
+
+fn apply_menu_visuals(ui: &mut Ui) {
+    let v = &mut ui.style_mut().visuals;
+    // Keep `button_frame = true` so egui reserves `button_padding` on menu buttons;
+    // setting `inactive` fill and stroke to transparent still removes the idle pill.
+    v.button_frame = true;
     v.menu_corner_radius = CornerRadius::same(5);
 
     v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
@@ -280,4 +295,46 @@ fn draw_checkmark(painter: &egui::Painter, center: Pos2, color: Color32) {
     let stroke = Stroke::new(1.7, color);
     painter.line_segment([p0, p1], stroke);
     painter.line_segment([p1, p2], stroke);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn menu_bar_items_have_comfortable_padding_and_gaps() {
+        let ctx = egui::Context::default();
+        let mut r_file = egui::Rect::NOTHING;
+        let mut r_view = egui::Rect::NOTHING;
+        let mut text_file_w = 0.0_f32;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::Panel::top("menu bar").show(ui, |ui| {
+                egui::MenuBar::new().ui(ui, |ui| {
+                    apply_menu_bar_style(ui);
+                    text_file_w = ui
+                        .painter()
+                        .layout_no_wrap(
+                            "File".to_owned(),
+                            egui::TextStyle::Button.resolve(ui.style()),
+                            Color32::WHITE,
+                        )
+                        .size()
+                        .x;
+                    r_file = ui.menu_button("File", |_| {}).response.rect;
+                    r_view = ui.menu_button("View", |_| {}).response.rect;
+                });
+            });
+        });
+        out.textures_delta.clear();
+        let pad_total = r_file.width() - text_file_w;
+        let gap = r_view.left() - r_file.right();
+        assert!(
+            pad_total >= 14.0,
+            "expected generous horizontal button padding (~16px total), got {pad_total:.1} (file={r_file:?}, text_w={text_file_w:.1})"
+        );
+        assert!(
+            gap >= 5.0,
+            "expected visible gap between top-level menu items, got {gap:.1} (file={r_file:?}, view={r_view:?})"
+        );
+    }
 }

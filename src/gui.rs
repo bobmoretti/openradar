@@ -330,8 +330,8 @@ fn menu_bar(
         chords.first().map(ToString::to_string).unwrap_or_default()
     };
     egui::Panel::top("menu bar").show(ui, |ui| {
-        menu::apply_menu_style(ui);
         egui::MenuBar::new().ui(ui, |ui| {
+            menu::apply_menu_bar_style(ui);
             menu::submenu(ui, "File", |ui| {
                 if menu::item(ui, "Connect to Telemetry Server...").clicked() {
                     server.open = true;
