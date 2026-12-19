@@ -1,3 +1,4 @@
 [alias]
 xtask = "run --package xtask --"
 replay = "run --package replay --"
+trtt-server = "run --package trtt-server --"

@@ -4614,6 +4614,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "trtt-server"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "orng-acmi",
+ "orng-assets",
+ "orng-world",
+]
+
+[[package]]
 name = "ttf-parser"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
