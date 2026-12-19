@@ -4,6 +4,7 @@
 //! and checks a timeline semaphore for completion.
 
 use std::fs::File;
+use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -70,6 +71,7 @@ struct Job {
 
 enum Source {
     Ktx(PathBuf),
+    Image(PathBuf),
     Fill(Fill),
 }
 
@@ -136,7 +138,7 @@ impl Textures {
         }
     }
 
-    /// Reads the KTX2 header and starts loading the image in the background.
+    /// Reads the texture header (KTX2 or PNG/JPEG image) and starts loading in the background.
     /// `get(handle)` returns `Some(texture)` once the upload completes.
     /// If loading fails, we log the error and `get(handle)` keeps returning `None`.
     pub fn load(
@@ -148,11 +150,9 @@ impl Textures {
     ) -> TextureHandle {
         let started = Instant::now();
         let handle = self.alloc_slot(name, State::Loading { started });
-        let layout = File::open(path)
-            .map_err(TextureError::from)
-            .and_then(|mut file| ktx::read_layout(&mut file));
-        match layout {
-            Ok(layout) => {
+        let prepared = prepare_file_load(path);
+        match prepared {
+            Ok((format, layout, source)) => {
                 let staging = Staging::new(
                     device,
                     allocator,
@@ -161,10 +161,10 @@ impl Textures {
                 );
                 let job = Job {
                     handle,
-                    format: ktx::FORMAT,
+                    format,
                     layout,
                     staging,
-                    source: Source::Ktx(path.to_owned()),
+                    source,
                 };
                 self.loads
                     .as_ref()
@@ -625,6 +625,9 @@ fn produce(decompressor: &mut zstd::bulk::Decompressor, job: &mut Job) -> Result
             let file = std::fs::read(&path)?;
             ktx::inflate_into(decompressor, &file, &job.layout, &mut pixels)?;
         }
+        Source::Image(path) => {
+            decode_image_mips(&path, &job.layout, &mut pixels)?;
+        }
         Source::Fill(fill) => {
             // Keep the thread alive for later jobs if the closure panics.
             let filled = catch_unwind(AssertUnwindSafe(|| fill(&mut pixels)));
@@ -638,4 +641,178 @@ fn produce(decompressor: &mut zstd::bulk::Decompressor, job: &mut Job) -> Result
         .expect("Staging memory is host-visible.");
     staging[..pixels.len()].copy_from_slice(&pixels);
     Ok(())
+}
+
+const KTX2_MAGIC: [u8; 12] = [
+    0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A,
+];
+
+fn prepare_file_load(path: &Path) -> Result<(vk::Format, Layout, Source), TextureError> {
+    let mut magic = [0u8; 12];
+    let mut file = File::open(path)?;
+    let n = file.read(&mut magic)?;
+    if n == KTX2_MAGIC.len() && magic == KTX2_MAGIC {
+        let mut reader = File::open(path)?;
+        let layout = ktx::read_layout(&mut reader)?;
+        Ok((ktx::FORMAT, layout, Source::Ktx(path.to_owned())))
+    } else {
+        let layout = read_image_layout(path)?;
+        Ok((
+            vk::Format::R8G8B8A8_SRGB,
+            layout,
+            Source::Image(path.to_owned()),
+        ))
+    }
+}
+
+fn read_image_layout(path: &Path) -> Result<Layout, TextureError> {
+    let reader = ::image::ImageReader::open(path)?
+        .with_guessed_format()
+        .map_err(|e| TextureError::Image(e.to_string()))?;
+    let (width, height) = reader
+        .into_dimensions()
+        .map_err(|e| TextureError::Image(e.to_string()))?;
+    if width == 0 || height == 0 {
+        return Err(TextureError::Image("image has zero dimensions".into()));
+    }
+    let mip_count = 32 - width.max(height).leading_zeros();
+    let mut levels = Vec::with_capacity(mip_count as usize);
+    let mut staging_offset = 0u64;
+    for i in 0..mip_count {
+        let extent = vk::Extent2D {
+            width: (width >> i).max(1),
+            height: (height >> i).max(1),
+        };
+        let len = extent.width as u64 * extent.height as u64 * 4;
+        levels.push(Level {
+            extent,
+            file_offset: 0,
+            file_len: 0,
+            staging_offset,
+            len,
+        });
+        staging_offset += len;
+    }
+    Ok(Layout {
+        extent: vk::Extent2D { width, height },
+        levels,
+        staging_size: staging_offset,
+    })
+}
+
+fn decode_image_mips(path: &Path, layout: &Layout, dst: &mut [u8]) -> Result<(), TextureError> {
+    let rgba = ::image::ImageReader::open(path)?
+        .with_guessed_format()
+        .map_err(|e| TextureError::Image(e.to_string()))?
+        .decode()
+        .map_err(|e| TextureError::Image(e.to_string()))?
+        .into_rgba8();
+    if rgba.width() != layout.extent.width || rgba.height() != layout.extent.height {
+        return Err(TextureError::Corrupt(format!(
+            "decoded {}x{}, expected {}x{}",
+            rgba.width(),
+            rgba.height(),
+            layout.extent.width,
+            layout.extent.height
+        )));
+    }
+    let level0 = layout.levels[0];
+    dst[level0.staging_offset as usize..][..level0.len as usize].copy_from_slice(rgba.as_raw());
+
+    // Build sRGB-to-linear LUT once for gamma-correct 2x2 mipmap downsampling.
+    let mut to_lin = [0.0_f32; 256];
+    for (i, v) in to_lin.iter_mut().enumerate() {
+        let c = i as f32 / 255.0;
+        *v = if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        };
+    }
+
+    for pair in layout.levels.windows(2) {
+        let src_lvl = pair[0];
+        let dst_lvl = pair[1];
+        let sw = src_lvl.extent.width as usize;
+        let sh = src_lvl.extent.height as usize;
+        let dw = dst_lvl.extent.width as usize;
+        let dh = dst_lvl.extent.height as usize;
+        let (before, after) = dst.split_at_mut(dst_lvl.staging_offset as usize);
+        let src = &before[src_lvl.staging_offset as usize..][..src_lvl.len as usize];
+        let out = &mut after[..dst_lvl.len as usize];
+
+        for y in 0..dh {
+            let sy0 = (y * 2).min(sh - 1);
+            let sy1 = (y * 2 + 1).min(sh - 1);
+            for x in 0..dw {
+                let sx0 = (x * 2).min(sw - 1);
+                let sx1 = (x * 2 + 1).min(sw - 1);
+                let p00 = (sy0 * sw + sx0) * 4;
+                let p10 = (sy0 * sw + sx1) * 4;
+                let p01 = (sy1 * sw + sx0) * 4;
+                let p11 = (sy1 * sw + sx1) * 4;
+
+                let mut lin = [0.0_f32; 3];
+                for c in 0..3 {
+                    lin[c] = 0.25
+                        * (to_lin[src[p00 + c] as usize]
+                            + to_lin[src[p10 + c] as usize]
+                            + to_lin[src[p01 + c] as usize]
+                            + to_lin[src[p11 + c] as usize]);
+                }
+                let a = ((src[p00 + 3] as u32
+                    + src[p10 + 3] as u32
+                    + src[p01 + 3] as u32
+                    + src[p11 + 3] as u32
+                    + 2)
+                    / 4) as u8;
+
+                let di = (y * dw + x) * 4;
+                for c in 0..3 {
+                    let srgb = if lin[c] <= 0.003_130_8 {
+                        lin[c] * 12.92
+                    } else {
+                        1.055 * lin[c].powf(1.0 / 2.4) - 0.055
+                    };
+                    out[di + c] = (srgb.clamp(0.0, 1.0) * 255.0).round() as u8;
+                }
+                out[di + 3] = a;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_png_into_full_rgba_mip_chain() {
+        let dir = std::env::temp_dir().join(format!("orng-gpu-img-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("custom_map.png");
+        let img = ::image::RgbaImage::from_fn(20, 12, |x, y| {
+            ::image::Rgba([(x * 12) as u8, (y * 20) as u8, 160, 255])
+        });
+        img.save(&path).unwrap();
+
+        let (format, layout, _) = prepare_file_load(&path).unwrap();
+        assert_eq!(format, vk::Format::R8G8B8A8_SRGB);
+        assert_eq!((layout.extent.width, layout.extent.height), (20, 12));
+        // 20x12 -> 10x6 -> 5x3 -> 2x1 -> 1x1 (5 mip levels)
+        assert_eq!(layout.levels.len(), 5);
+
+        let mut buf = vec![0u8; layout.staging_size as usize];
+        decode_image_mips(&path, &layout, &mut buf).unwrap();
+        // Top-left pixel of mip 0 matches (0, 0, 160, 255).
+        assert_eq!(&buf[0..4], &[0, 0, 160, 255]);
+        // Final 1x1 mip has blue ~160 and full alpha 255.
+        let last = layout.levels.last().unwrap();
+        let px = &buf[last.staging_offset as usize..][..4];
+        assert_eq!(px[2], 160);
+        assert_eq!(px[3], 255);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

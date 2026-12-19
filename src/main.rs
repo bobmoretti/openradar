@@ -101,6 +101,8 @@ enum UserEvent {
     RecordingPicked(Option<PathBuf>),
     /// User picked a Falcon BMS `.ini` file from the native file dialog (or cancelled).
     IniPicked(Option<PathBuf>),
+    /// User picked a custom map image file from the native file dialog (or cancelled).
+    MapPicked(Option<PathBuf>),
 }
 
 struct App {
@@ -438,6 +440,25 @@ impl App {
             .expect("Failed to spawn file dialog thread");
     }
 
+    fn open_map_file_dialog(&self) {
+        if self.file_dialog_open.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let proxy = self.proxy.clone();
+        let flag = Arc::clone(&self.file_dialog_open);
+        std::thread::Builder::new()
+            .name("file-dialog".into())
+            .spawn(move || {
+                let picked = rfd::FileDialog::new()
+                    .set_title("Select Custom Map Image")
+                    .add_filter("Map Images", &["png", "jpg", "jpeg", "ktx2"])
+                    .pick_file();
+                flag.store(false, Ordering::Release);
+                let _ = proxy.send_event(UserEvent::MapPicked(picked));
+            })
+            .expect("Failed to spawn file dialog thread");
+    }
+
     fn load_ini(&mut self, path: &Path) {
         match bms_ini::MissionAnnotations::load(path) {
             Ok(ann) => {
@@ -476,6 +497,7 @@ impl App {
                     log::info!("Cleared mission INI {}", ann.name);
                 }
             }
+            gui::Command::OpenMapFileDialog => self.open_map_file_dialog(),
             gui::Command::TogglePause => {
                 if let Some(replay) = self.session.as_mut().and_then(ActiveSession::as_replay_mut) {
                     replay.session.toggle_paused();
@@ -684,7 +706,11 @@ impl Running {
         let name = &config.map.current;
         match assets.texture(name) {
             Ok(path) => self.map = Some(self.renderer.load_texture(&path, name)),
-            Err(err) => log::error!("Can't load map {name}: {err}"),
+            Err(err) => {
+                let msg = format!("Can't load map {name}: {err}");
+                log::error!("{msg}");
+                self.gui.show_notice(msg);
+            }
         }
         let theater = theater::Theater::for_map(name, &config.maps);
         self.view.set_theater(theater.rect());
@@ -786,6 +812,12 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::RecordingPicked(None) => (),
             UserEvent::IniPicked(Some(path)) => self.load_ini(&path),
             UserEvent::IniPicked(None) => (),
+            UserEvent::MapPicked(Some(path)) => {
+                if let Some(state) = &mut self.state {
+                    state.gui.set_picked_map_path(&path, &self.config.maps);
+                }
+            }
+            UserEvent::MapPicked(None) => (),
         }
     }
 
@@ -991,6 +1023,8 @@ impl ApplicationHandler<UserEvent> for App {
                         .and_then(ActiveSession::as_replay)
                         .map_or(1.0, |r| r.session.speed());
                     self.open_recording(&path, speed);
+                } else if is_map_image_path(&path) {
+                    state.gui.set_picked_map_path(&path, &self.config.maps);
                 }
             }
             WindowEvent::Resized(size) => {
@@ -1617,6 +1651,17 @@ fn is_ini_path(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("ini"))
+}
+
+fn is_map_image_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("png")
+                || ext.eq_ignore_ascii_case("jpg")
+                || ext.eq_ignore_ascii_case("jpeg")
+                || ext.eq_ignore_ascii_case("ktx2")
+        })
 }
 
 #[allow(clippy::too_many_arguments)]

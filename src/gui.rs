@@ -2,6 +2,7 @@
 
 mod alerts;
 mod contact_menu;
+mod custom_map;
 mod hud;
 mod menu;
 mod playback;
@@ -9,6 +10,7 @@ mod server;
 mod settings;
 mod track_info;
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 pub use contact_menu::ContextTarget;
@@ -18,11 +20,12 @@ use winit::window::Window;
 
 use crate::cluster::AffiliationCounts;
 use crate::config::{
-    AlertBeacons, BullseyeLabelMode, BullseyePointer, Color, ColorMode, Config, Controller, Server,
-    TrailScope, TrailStyle,
+    AlertBeacons, BullseyeLabelMode, BullseyePointer, Color, ColorMode, Config, Controller,
+    MapInfo, Server, TrailScope, TrailStyle,
 };
 use crate::render::GuiFrame;
 use crate::tactical::{self, Affiliation, TrackSnapshot};
+use crate::theater;
 use crate::threats::{GciAlert, ThreatCallout, ThreatTier};
 
 /// User request for the application to execute.
@@ -36,6 +39,7 @@ pub enum Command {
     CloseReplay,
     OpenIniDialog,
     ClearIni,
+    OpenMapFileDialog,
     TogglePause,
     SetPlaybackSpeed(f64),
     /// Jump replay playback to `time` (seconds). When `preview` is true (active scrubber drag),
@@ -207,6 +211,7 @@ pub struct Gui {
     settings: settings::Settings,
     track_info: track_info::TrackInfo,
     server: server::ServerWindow,
+    custom_map: custom_map::CustomMapDialog,
     contact_menu: contact_menu::ContactMenu,
     alerts: alerts::Alerts,
     /// Dismissible notice (e.g. failed recording load) shown below the menu bar.
@@ -232,6 +237,7 @@ impl Gui {
             settings: settings::Settings::default(),
             track_info: track_info::TrackInfo::default(),
             server: server::ServerWindow::default(),
+            custom_map: custom_map::CustomMapDialog::default(),
             contact_menu: contact_menu::ContactMenu::default(),
             alerts: alerts::Alerts::default(),
             notice: None,
@@ -267,6 +273,11 @@ impl Gui {
         self.settings.open = !self.settings.open;
     }
 
+    /// Opens the Custom Map dialog pre-populated with a picked or drag-and-dropped image file.
+    pub fn set_picked_map_path(&mut self, path: &Path, overrides: &BTreeMap<String, MapInfo>) {
+        self.custom_map.set_picked_path(path, overrides);
+    }
+
     /// Displays an error from saving or validating settings.
     pub fn show_problem(&mut self, problem: String) {
         self.settings.problem = Some(problem);
@@ -285,17 +296,27 @@ impl Gui {
         let settings = &mut self.settings;
         let track_info = &mut self.track_info;
         let server = &mut self.server;
+        let custom_map = &mut self.custom_map;
         let contact_menu = &mut self.contact_menu;
         let alerts = &mut self.alerts;
         let notice = &mut self.notice;
         let output = self.ctx.run_ui(input, |ui| {
-            menu_bar(ui, status, settings, track_info, server, &mut commands);
+            menu_bar(
+                ui,
+                status,
+                settings,
+                track_info,
+                server,
+                custom_map,
+                &mut commands,
+            );
             notice_bar(ui, notice);
             playback::show(ui, status, server, &mut commands);
             hud::show(ui, status, &mut commands);
             alerts.show(ui, status, &mut commands);
             track_info.show(ui, status, contact_menu, &mut commands);
             server.show(ui, status, &mut commands);
+            custom_map.show(ui, status, &mut commands);
             contact_menu.show(ui, &mut commands);
             settings.show(ui, status, &mut commands);
         });
@@ -332,6 +353,7 @@ fn menu_bar(
     settings: &mut settings::Settings,
     track_info: &mut track_info::TrackInfo,
     server: &mut server::ServerWindow,
+    custom_map: &mut custom_map::CustomMapDialog,
     commands: &mut Vec<Command>,
 ) {
     let keys = &status.config.keys;
@@ -374,6 +396,11 @@ fn menu_bar(
                     ui.close();
                 }
                 ui.separator();
+                if menu::item(ui, "Load Custom Map...").clicked() {
+                    custom_map.open_new();
+                    ui.close();
+                }
+                ui.separator();
                 if menu::item(ui, "Quit").clicked() {
                     commands.push(Command::Quit);
                     ui.close();
@@ -412,6 +439,73 @@ fn menu_bar(
                     settings.open = !settings.open;
                     ui.close();
                 }
+            });
+            menu::submenu(ui, "Map", |ui| {
+                if menu::item_indented(ui, true, "Load Custom Map...").clicked() {
+                    custom_map.open_new();
+                    ui.close();
+                }
+                if menu::item_indented(ui, true, "Edit Current Map Settings...").clicked() {
+                    custom_map.open_for_path(&status.config.map.current, &status.config.maps);
+                    ui.close();
+                }
+                let current_is_custom = !status
+                    .available_maps
+                    .iter()
+                    .any(|m| m == &status.config.map.current)
+                    && status.config.maps.contains_key(&status.config.map.current);
+                if current_is_custom
+                    && menu::item_indented(ui, true, "Remove Current Custom Map").clicked()
+                {
+                    let mut next = status.config.clone();
+                    next.maps.remove(&status.config.map.current);
+                    if let Some(fallback) = status.available_maps.first() {
+                        next.map.current = fallback.clone();
+                    }
+                    commands.push(Command::SetConfig(Box::new(next)));
+                    commands.push(Command::FitTheater);
+                    ui.close();
+                }
+                ui.separator();
+                if menu::item_shortcut_indented(ui, "Toggle Map", &shortcut(&keys.toggle_map))
+                    .clicked()
+                {
+                    commands.push(Command::ToggleMap);
+                    ui.close();
+                }
+                if menu::item_shortcut_indented(ui, "Fit Theater", &shortcut(&keys.fit_theater))
+                    .clicked()
+                {
+                    commands.push(Command::FitTheater);
+                    ui.close();
+                }
+                ui.separator();
+
+                let maps = theater::catalog(
+                    status.available_maps,
+                    &status.config.map.current,
+                    &status.config.maps,
+                );
+                egui::ScrollArea::vertical()
+                    .max_height(420.0)
+                    .show(ui, |ui| {
+                        for entry in &maps {
+                            let selected = entry.path == status.config.map.current;
+                            let is_builtin =
+                                status.available_maps.iter().any(|m| m == &entry.path);
+                            let label = if is_builtin {
+                                entry.name.clone()
+                            } else {
+                                format!("{} ({:.0} km)", entry.name, entry.size_km)
+                            };
+                            if menu::radio_row(ui, selected, &label).clicked() && !selected {
+                                let mut next = status.config.clone();
+                                next.map.current = entry.path.clone();
+                                commands.push(Command::SetConfig(Box::new(next)));
+                                ui.close();
+                            }
+                        }
+                    });
             });
             menu::submenu(ui, "Layers", |ui| {
                 let mut layers = status.config.layers;

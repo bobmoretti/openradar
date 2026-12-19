@@ -82,6 +82,8 @@ pub enum TextureError {
     Io(#[from] std::io::Error),
     #[error("not a KTX2 file ({0:?})")]
     Parse(::ktx2::ParseError),
+    #[error("invalid image: {0}")]
+    Image(String),
     #[error("unsupported texture: {0}")]
     Unsupported(String),
     #[error("corrupt texture: {0}")]

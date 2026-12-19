@@ -58,19 +58,23 @@ pub struct MapEntry {
 }
 
 impl MapEntry {
+    /// Default human-friendly display name derived from a map path (handles `/` and `\`).
+    pub fn default_name_for_path(path: &str) -> String {
+        let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
+        let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+        stem.replace('_', " ")
+    }
+
     /// Resolves map metadata from user overrides, then built-in metadata.
     /// Falls back to the file name and default theater size.
     pub fn new(path: &str, overrides: &BTreeMap<String, MapInfo>) -> Self {
-        let file = path.rsplit('/').next().unwrap_or(path);
+        let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
         let known = KNOWN_MAPS.iter().find(|(known, ..)| *known == file);
         let user = overrides.get(path);
         let name = user
             .and_then(|info| info.name.clone())
             .or_else(|| known.map(|(_, theater, style, ..)| format!("{theater} \u{2013} {style}")))
-            .unwrap_or_else(|| {
-                let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
-                stem.replace('_', " ")
-            });
+            .unwrap_or_else(|| Self::default_name_for_path(path));
         let size_km = user
             .and_then(|info| info.size_km)
             .or(known.map(|&(_, _, _, km, _)| km))
@@ -95,7 +99,8 @@ impl MapEntry {
     }
 }
 
-/// Returns named map choices, including `current` even if it is unavailable.
+/// Returns named map choices: built-in maps, any custom entries in `overrides`, and `current`
+/// even if unavailable.
 pub fn catalog(
     available: &[String],
     current: &str,
@@ -105,7 +110,12 @@ pub fn catalog(
         .iter()
         .map(|path| MapEntry::new(path, overrides))
         .collect();
-    if !available.iter().any(|path| path == current) {
+    for path in overrides.keys() {
+        if !maps.iter().any(|m| m.path == *path) {
+            maps.push(MapEntry::new(path, overrides));
+        }
+    }
+    if !maps.iter().any(|m| m.path == current) {
         maps.push(MapEntry::new(current, overrides));
     }
     maps.sort_by(|a, b| a.name.cmp(&b.name));
@@ -148,6 +158,10 @@ mod tests {
         let entry = MapEntry::new("maps/My_New_Theater.png", &BTreeMap::new());
         assert_eq!(entry.name, "My New Theater");
         assert_eq!(entry.size_km, 1024.0);
+
+        let win = MapEntry::new(r"C:\Charts\Sinai_4k_Chart.png", &BTreeMap::new());
+        assert_eq!(win.name, "Sinai 4k Chart");
+        assert_eq!(win.size_km, 1024.0);
     }
 
     #[test]
@@ -193,5 +207,17 @@ mod tests {
             catalog(&available, "maps/Korea.jpg", &BTreeMap::new()).len(),
             2
         );
+
+        let custom = BTreeMap::from([(
+            r"C:\Maps\Sinai.png".to_owned(),
+            MapInfo {
+                name: Some("Sinai Custom".into()),
+                size_km: Some(2048.0),
+                magnetic_variation_deg: Some(4.5),
+            },
+        )]);
+        let with_custom = catalog(&available, "maps/Korea.jpg", &custom);
+        assert_eq!(with_custom.len(), 3);
+        assert!(with_custom.iter().any(|m| m.name == "Sinai Custom" && m.size_km == 2048.0));
     }
 }

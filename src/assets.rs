@@ -38,6 +38,10 @@ impl Assets {
     }
 
     pub fn texture(&self, name: &str) -> Result<PathBuf, String> {
+        let local = Path::new(name);
+        if local.is_file() {
+            return Ok(local.to_path_buf());
+        }
         self.0.texture(name).map_err(|e| e.to_string())
     }
 
@@ -87,6 +91,10 @@ impl Assets {
 
     /// Must match `orng_assets::texture::bundled_name`.
     pub fn texture(&self, name: &str) -> Result<PathBuf, String> {
+        let local = Path::new(name);
+        if local.is_file() {
+            return Ok(local.to_path_buf());
+        }
         let path = self.0.join(format!("{name}.ktx2"));
         if path.is_file() {
             Ok(path)
