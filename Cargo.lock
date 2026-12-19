@@ -2914,6 +2914,7 @@ dependencies = [
  "env_logger",
  "garde",
  "glam",
+ "image",
  "log",
  "notify",
  "orng-acmi",

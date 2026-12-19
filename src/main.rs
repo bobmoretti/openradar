@@ -30,7 +30,7 @@ use winit::{
     event::{ElementState, MouseButton, WindowEvent},
     event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy},
     raw_window_handle::{HasDisplayHandle, HasWindowHandle},
-    window::Window,
+    window::{Window, WindowAttributes},
 };
 
 use config::Config;
@@ -345,7 +345,11 @@ impl App {
         let live_cfg = live_config_from_server(server);
         match LiveSession::connect(live_cfg) {
             Ok(live) => {
-                log::info!("Starting live telemetry session to {}:{}", server.address, server.port);
+                log::info!(
+                    "Starting live telemetry session to {}:{}",
+                    server.address,
+                    server.port
+                );
                 self.session = Some(ActiveSession::Live(Box::new(live)));
                 self.clear_scope_selection();
             }
@@ -534,13 +538,12 @@ impl App {
             gui::Command::ZoomToPoint(pos) => {
                 if let Some(state) = &mut self.state {
                     let scale_factor = state.window.scale_factor();
-                    let target_px_per_nm = (self.config.clustering.kinematic_below_px_per_nm * 1.4)
-                        .max(18.0);
+                    let target_px_per_nm =
+                        (self.config.clustering.kinematic_below_px_per_nm * 1.4).max(18.0);
                     let target_scale = target_px_per_nm * scale_factor / tactical::NM_TO_METERS;
-                    state.view.fly_to(
-                        DVec2::new(pos[0] as f64, pos[1] as f64),
-                        target_scale.ln(),
-                    );
+                    state
+                        .view
+                        .fly_to(DVec2::new(pos[0] as f64, pos[1] as f64), target_scale.ln());
                 }
             }
             gui::Command::FocusAlert { pos, ids } => {
@@ -553,10 +556,9 @@ impl App {
                     let min_px_per_nm = 10.0;
                     let min_scale = min_px_per_nm * scale_factor / tactical::NM_TO_METERS;
                     let target_log_zoom = state.view.camera().log_zoom().max(min_scale.ln());
-                    state.view.fly_to(
-                        DVec2::new(pos[0] as f64, pos[1] as f64),
-                        target_log_zoom,
-                    );
+                    state
+                        .view
+                        .fly_to(DVec2::new(pos[0] as f64, pos[1] as f64), target_log_zoom);
                 }
             }
             gui::Command::CycleAlertBeacons => self.cycle_alert_beacons(),
@@ -726,7 +728,15 @@ impl Running {
 impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         let config = &self.config;
-        let mut attributes = Window::default_attributes();
+        let mut attributes = WindowAttributes::default().with_title("OpenRadar");
+        if let Some(icon) = load_window_icon() {
+            attributes = attributes.with_window_icon(Some(icon.clone()));
+            #[cfg(target_os = "windows")]
+            {
+                use winit::platform::windows::WindowAttributesExtWindows;
+                attributes = attributes.with_taskbar_icon(Some(icon));
+            }
+        }
         if let Some(remembered) = self.window_state {
             let [width, height] = remembered.size;
             attributes = attributes
@@ -970,7 +980,10 @@ impl ApplicationHandler<UserEvent> for App {
             } => {
                 if let Some(press_px) = state.right_press.take() {
                     let was_drag = std::mem::take(&mut state.right_dragged);
-                    if !was_drag && !ui_consumed && let Some(session) = &self.session {
+                    if !was_drag
+                        && !ui_consumed
+                        && let Some(session) = &self.session
+                    {
                         let cursor_px = state.view.cursor().unwrap_or(press_px);
                         let scale_factor = state.window.scale_factor();
                         let pos_logical = [
@@ -1185,10 +1198,8 @@ impl ApplicationHandler<UserEvent> for App {
                     };
                 let viewport = camera.viewport();
                 let is_onscreen = |world_pos: [f32; 2]| {
-                    let p = camera.world_to_screen(DVec2::new(
-                        world_pos[0] as f64,
-                        world_pos[1] as f64,
-                    ));
+                    let p = camera
+                        .world_to_screen(DVec2::new(world_pos[0] as f64, world_pos[1] as f64));
                     p.x >= 0.0 && p.x <= viewport.x && p.y >= 0.0 && p.y <= viewport.y
                 };
                 let alert_summary = match world {
@@ -1641,10 +1652,7 @@ fn is_acmi_path(path: &Path) -> bool {
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
         return false;
     };
-    matches!(
-        ext.to_ascii_lowercase().as_str(),
-        "acmi" | "zip" | "txt"
-    )
+    matches!(ext.to_ascii_lowercase().as_str(), "acmi" | "zip" | "txt")
 }
 
 fn is_ini_path(path: &Path) -> bool {
@@ -1662,6 +1670,15 @@ fn is_map_image_path(path: &Path) -> bool {
                 || ext.eq_ignore_ascii_case("jpeg")
                 || ext.eq_ignore_ascii_case("ktx2")
         })
+}
+
+fn load_window_icon() -> Option<winit::window::Icon> {
+    const ICON_PNG: &[u8] = include_bytes!("../resources/icons/OpenRadarIcon.png");
+    let img = image::load_from_memory_with_format(ICON_PNG, image::ImageFormat::Png)
+        .ok()?
+        .into_rgba8();
+    let (w, h) = img.dimensions();
+    winit::window::Icon::from_rgba(img.into_raw(), w, h).ok()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2056,5 +2073,10 @@ mod cli_tests {
         assert!(apply_connect_spec(&mut s, "host:0").is_err());
         assert!(apply_connect_spec(&mut s, "host:notaport").is_err());
         assert!(Cli::try_parse_from(["orng", "--connect", "localhost", "--replay"]).is_err());
+    }
+
+    #[test]
+    fn app_window_icon_decodes_cleanly() {
+        assert!(load_window_icon().is_some());
     }
 }
