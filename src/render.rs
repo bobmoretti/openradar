@@ -288,22 +288,43 @@ fn build_annotations(
     circles: &mut Vec<CircleInstance>,
     lines: &mut Vec<LineInstance>,
 ) {
-    let mut color = style.color.to_linear();
-    color[3] = 0.88;
     let line_width_px = (style.line_width * scale_factor) as f32;
     let line_stroke_px = (style.line_stroke_width * scale_factor) as f32;
-    let line_stroke_alpha = if style.line_stroke_width > 0.0 { 0.88 } else { 0.0 };
 
+    // Draw connected steerpoint polylines in two passes (all outer borders first, then all inner
+    // fills on top) so round segment caps join seamlessly without dark borders cutting across
+    // interior vertices.
+    if line_stroke_px > 0.0 {
+        let border_color = [0.008, 0.012, 0.020, 0.88];
+        let border_width_px = line_width_px + 2.0 * line_stroke_px;
+        for poly in &annotations.lines {
+            for pair in poly.windows(2) {
+                lines.push(LineInstance {
+                    color: border_color,
+                    a: pair[0],
+                    b: pair[1],
+                    width_px: border_width_px,
+                    flags: 0,
+                    stroke_px: 0.0,
+                    stroke_alpha: 0.0,
+                });
+            }
+        }
+    }
+
+    let mut fill_color = style.color.to_linear();
+    // Use opaque fill over the border pass so overlapping round caps at vertices don't double-blend.
+    fill_color[3] = if line_stroke_px > 0.0 { 1.0 } else { 0.88 };
     for poly in &annotations.lines {
         for pair in poly.windows(2) {
             lines.push(LineInstance {
-                color,
+                color: fill_color,
                 a: pair[0],
                 b: pair[1],
                 width_px: line_width_px,
                 flags: 0,
-                stroke_px: line_stroke_px,
-                stroke_alpha: line_stroke_alpha,
+                stroke_px: 0.0,
+                stroke_alpha: 0.0,
             });
         }
     }
