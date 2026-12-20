@@ -34,7 +34,6 @@ use winit::{
     dpi::{PhysicalPosition, PhysicalSize},
     event::WindowEvent,
     event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy},
-    raw_window_handle::{HasDisplayHandle, HasWindowHandle},
     window::{Window, WindowAttributes},
 };
 
@@ -806,9 +805,8 @@ impl App {
 }
 
 struct Running {
-    // Drop the renderer before the window.
     renderer: render::Renderer,
-    window: Window,
+    window: Arc<Window>,
     map: Option<etch_gpu::TextureHandle>,
     view: view::Controller,
     input: view::Input,
@@ -891,14 +889,13 @@ impl ApplicationHandler<UserEvent> for App {
                     attributes.with_position(PhysicalPosition::new(position[0], position[1]));
             }
         }
-        let window = event_loop.create_window(attributes).unwrap();
+        let window = Arc::new(event_loop.create_window(attributes).unwrap());
         let size = window.inner_size();
         let font_path = self.assets.path(LABEL_FONT);
         let label_font = std::fs::read(&font_path)
             .unwrap_or_else(|err| panic!("Can't read {}: {err}", font_path.display()));
         let renderer = render::Renderer::new(
-            window.window_handle().unwrap(),
-            window.display_handle().unwrap(),
+            Arc::clone(&window),
             [size.width, size.height],
             render::RendererConfig {
                 clear_color: config.map.background.to_linear(),

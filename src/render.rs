@@ -10,7 +10,7 @@ use etch_egui::GuiRenderer;
 use etch_gpu::ash::vk;
 use etch_gpu::{PresentMode, Texture, TextureHandle, Validation, VulkanCore};
 use orng_world::{ObjectId, World};
-use winit::raw_window_handle::{DisplayHandle, WindowHandle};
+use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
 mod bullseye;
 mod labels;
@@ -85,15 +85,12 @@ pub struct RendererConfig {
 }
 
 impl Renderer {
-    pub fn new(
-        window: WindowHandle,
-        display: DisplayHandle,
-        extent: [u32; 2],
-        config: RendererConfig,
-    ) -> Self {
+    pub fn new<W>(window: W, extent: [u32; 2], config: RendererConfig) -> Self
+    where
+        W: HasWindowHandle + HasDisplayHandle + Send + 'static,
+    {
         let mut core = VulkanCore::new(
             window,
-            display,
             extent[0],
             extent[1],
             present_mode(config.vsync),

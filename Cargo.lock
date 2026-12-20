@@ -52,7 +52,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
 dependencies = [
  "cfg-if",
- "getrandom 0.3.4",
  "getrandom 0.4.4",
  "once_cell",
  "serde",
@@ -1276,7 +1275,7 @@ dependencies = [
 [[package]]
 name = "etch-2d"
 version = "0.1.0"
-source = "git+https://github.com/bobmoretti/etch#3f8c6b021f45beda03f6eb0757f86a9712bde4d9"
+source = "git+https://github.com/bobmoretti/etch#67506fca4ee717c34568116e592ff320120df50f"
 dependencies = [
  "bytemuck",
  "etch-gpu",
@@ -1287,7 +1286,7 @@ dependencies = [
 [[package]]
 name = "etch-egui"
 version = "0.1.0"
-source = "git+https://github.com/bobmoretti/etch#3f8c6b021f45beda03f6eb0757f86a9712bde4d9"
+source = "git+https://github.com/bobmoretti/etch#67506fca4ee717c34568116e592ff320120df50f"
 dependencies = [
  "bytemuck",
  "egui",
@@ -1298,7 +1297,7 @@ dependencies = [
 [[package]]
 name = "etch-gpu"
 version = "0.1.0"
-source = "git+https://github.com/bobmoretti/etch#3f8c6b021f45beda03f6eb0757f86a9712bde4d9"
+source = "git+https://github.com/bobmoretti/etch#67506fca4ee717c34568116e592ff320120df50f"
 dependencies = [
  "ash",
  "ash-window",
@@ -1315,12 +1314,12 @@ dependencies = [
 [[package]]
 name = "etch-gpu-build"
 version = "0.1.0"
-source = "git+https://github.com/bobmoretti/etch#3f8c6b021f45beda03f6eb0757f86a9712bde4d9"
+source = "git+https://github.com/bobmoretti/etch#67506fca4ee717c34568116e592ff320120df50f"
 
 [[package]]
 name = "etch-text"
 version = "0.1.0"
-source = "git+https://github.com/bobmoretti/etch#3f8c6b021f45beda03f6eb0757f86a9712bde4d9"
+source = "git+https://github.com/bobmoretti/etch#67506fca4ee717c34568116e592ff320120df50f"
 dependencies = [
  "bytemuck",
  "etagere",
