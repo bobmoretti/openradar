@@ -20,3 +20,6 @@ zstd = { version = "0.14.3", features = ["zstdmt"], optional = true }
 # Local BC7/KTX2 texture conversion (intel_tex_2 ships prebuilt x86_64 and aarch64 kernels).
 # Without it, textures can only come from the derived-texture bucket.
 convert = ["dep:intel_tex_2", "dep:image", "dep:ktx2", "dep:zstd"]
+
+[lints]
+workspace = true

@@ -9,3 +9,6 @@ orng-world = { version = "0.1.0", path = "../orng-world" }
 ratatui = "0.30.2"
 rtrb = "0.4.1"
 triple_buffer = "9.0.1"
+
+[lints]
+workspace = true

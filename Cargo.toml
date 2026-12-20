@@ -6,6 +6,12 @@ edition = "2024"
 [workspace]
 members = [".", "crates/orng-acmi", "crates/orng-world", "crates/orng-inspector", "tools/replay", "tools/trtt-server", "crates/orng-assets", "xtask"]
 
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[lints]
+workspace = true
+
 [features]
 default = ["dev-assets"]
 # Fetch missing assets and convert textures on demand. Release builds (`cargo xtask dist`)
@@ -47,14 +53,12 @@ etch-gpu-build = { version = "0.1.0", git = "https://github.com/bobmoretti/etch"
 [dev-dependencies]
 orng-acmi = { path = "crates/orng-acmi" }
 
-# Release optimizations with debug assertions on, which enables Vulkan validation,
-# the debug messenger and object names. Use: cargo run --profile release-checked
+# Release optimizations with debug assertions on. Use: cargo run --profile release-checked
 [profile.release-checked]
 inherits = "release"
 debug-assertions = true
 
-# Make plain `cargo build` / `cargo run` optimized. dev keeps debug-assertions on, so Vulkan
-# validation, the debug messenger and object names stay enabled.
+# Make plain `cargo build` / `cargo run` optimized while keeping debug assertions on.
 [profile.dev]
 opt-level = 3
 

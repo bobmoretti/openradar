@@ -83,9 +83,20 @@ struct Cli {
     /// Logging level: off, error, warn, info, debug or trace. Overrides RUST_LOG.
     ///
     /// Use debug for Vulkan validation information or trace for verbose messages.
-    /// Validation requires debug assertions and VK_LAYER_KHRONOS_validation.
+    /// Validation requires `--vk-validation` (or OS layer configuration) and
+    /// VK_LAYER_KHRONOS_validation.
     #[arg(long, value_name = "LEVEL")]
     log_level: Option<log::LevelFilter>,
+
+    /// Enable Vulkan validation (`VK_LAYER_KHRONOS_validation`, if present on the system).
+    /// Omit both flags to leave layer selection to standard OS Vulkan layer discovery (e.g.
+    /// `vkconfig` or `VK_INSTANCE_LAYERS`).
+    #[arg(long, visible_alias = "vk-val", conflicts_with = "no_vk_validation")]
+    vk_validation: bool,
+
+    /// Disable Vulkan validation checks, even if enabled via standard OS Vulkan layer discovery.
+    #[arg(long, visible_alias = "no-vk-val", conflicts_with = "vk_validation")]
+    no_vk_validation: bool,
 
     /// Log file to use while the inspector has the terminal [default: orng.log in the temp dir]
     #[arg(long, value_name = "FILE", requires = "inspector")]
@@ -99,6 +110,18 @@ struct Cli {
     /// directory.
     #[arg(long, value_name = "FILE")]
     config: Option<PathBuf>,
+}
+
+impl Cli {
+    fn vulkan_validation(&self) -> etch_gpu::Validation {
+        if self.vk_validation {
+            etch_gpu::Validation::Enabled
+        } else if self.no_vk_validation {
+            etch_gpu::Validation::Disabled
+        } else {
+            etch_gpu::Validation::Auto
+        }
+    }
 }
 
 enum UserEvent {
@@ -131,6 +154,7 @@ struct App {
     annotations: Option<bms_ini::MissionAnnotations>,
     /// Preserved across closing/reopening a recording when launched with `--inspector`.
     detached_inspector: Option<orng_inspector::Host>,
+    vulkan_validation: etch_gpu::Validation,
     state: Option<Running>,
 }
 
@@ -876,10 +900,13 @@ impl ApplicationHandler<UserEvent> for App {
             window.window_handle().unwrap(),
             window.display_handle().unwrap(),
             [size.width, size.height],
-            config.map.background.to_linear(),
-            config.graphics.vsync,
-            label_font,
-            label_style(&config.text, window.scale_factor()),
+            render::RendererConfig {
+                clear_color: config.map.background.to_linear(),
+                vsync: config.graphics.vsync,
+                validation: self.vulkan_validation,
+                label_font,
+                label_style: label_style(&config.text, window.scale_factor()),
+            },
         );
         let theater = theater::Theater::for_map(&config.map.current, &config.maps);
         let view = view::Controller::new(
@@ -1233,6 +1260,7 @@ fn main() -> ExitCode {
         overrides: tactical::ContactOverrides::default(),
         annotations,
         detached_inspector: None,
+        vulkan_validation: cli.vulkan_validation(),
         state: None,
     };
     let result = event_loop.run_app(&mut app);
@@ -1308,6 +1336,34 @@ mod cli_tests {
         assert_eq!(Cli::try_parse_from(["orng"]).unwrap().log_level, None);
         assert!(Cli::try_parse_from(["orng", "--log-level", "verbose"]).is_err());
         assert!(Cli::try_parse_from(["orng", "--connect", "localhost", "--replay"]).is_err());
+    }
+
+    #[test]
+    fn vulkan_validation_flags_and_aliases_are_tristate() {
+        assert_eq!(
+            Cli::try_parse_from(["orng"]).unwrap().vulkan_validation(),
+            etch_gpu::Validation::Auto
+        );
+        for flag in ["--vk-validation", "--vk-val"] {
+            assert_eq!(
+                Cli::try_parse_from(["orng", flag])
+                    .unwrap()
+                    .vulkan_validation(),
+                etch_gpu::Validation::Enabled
+            );
+        }
+        for flag in ["--no-vk-validation", "--no-vk-val"] {
+            assert_eq!(
+                Cli::try_parse_from(["orng", flag])
+                    .unwrap()
+                    .vulkan_validation(),
+                etch_gpu::Validation::Disabled
+            );
+        }
+        assert!(Cli::try_parse_from(["orng", "--vk-validation", "--no-vk-validation"]).is_err());
+        assert!(Cli::try_parse_from(["orng", "--vk-val", "--no-vk-validation"]).is_err());
+        assert!(Cli::try_parse_from(["orng", "--vk-validation", "--no-vk-val"]).is_err());
+        assert!(Cli::try_parse_from(["orng", "--vk-val", "--no-vk-val"]).is_err());
     }
 
     #[test]

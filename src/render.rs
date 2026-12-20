@@ -8,7 +8,7 @@ pub use etch_2d::Quad;
 pub use etch_egui::GuiFrame;
 use etch_egui::GuiRenderer;
 use etch_gpu::ash::vk;
-use etch_gpu::{PresentMode, Texture, TextureHandle, VulkanCore};
+use etch_gpu::{PresentMode, Texture, TextureHandle, Validation, VulkanCore};
 use orng_world::{ObjectId, World};
 use winit::raw_window_handle::{DisplayHandle, WindowHandle};
 
@@ -75,22 +75,35 @@ pub struct Renderer {
     core: VulkanCore,
 }
 
+/// Configuration passed when creating a [`Renderer`].
+pub struct RendererConfig {
+    pub clear_color: [f32; 4],
+    pub vsync: Vsync,
+    pub validation: Validation,
+    pub label_font: Vec<u8>,
+    pub label_style: LabelStyle,
+}
+
 impl Renderer {
     pub fn new(
         window: WindowHandle,
         display: DisplayHandle,
         extent: [u32; 2],
-        clear_color: [f32; 4],
-        vsync: Vsync,
-        label_font: Vec<u8>,
-        label_style: LabelStyle,
+        config: RendererConfig,
     ) -> Self {
-        let mut core = VulkanCore::new(window, display, extent[0], extent[1], present_mode(vsync));
+        let mut core = VulkanCore::new(
+            window,
+            display,
+            extent[0],
+            extent[1],
+            present_mode(config.vsync),
+            config.validation,
+        );
         let map = Quads::new(&mut core);
         let circles = Circles::new(&mut core);
         let lines = Lines::new(&mut core);
         let markers = Markers::new(&mut core);
-        let labels = Labels::new(&mut core, label_font, label_style);
+        let labels = Labels::new(&mut core, config.label_font, config.label_style);
         let gui = GuiRenderer::new(&mut core);
         Self {
             gui,
@@ -99,7 +112,7 @@ impl Renderer {
             lines,
             markers,
             labels,
-            clear_color,
+            clear_color: config.clear_color,
             circle_buf: Vec::new(),
             line_buf: Vec::new(),
             core,

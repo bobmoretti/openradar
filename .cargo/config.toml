@@ -1,3 +1,6 @@
+# Optional untracked local overrides (e.g. local `[patch]` entries for `etch`).
+include = [{ path = "config.local.toml", optional = true }]
+
 [alias]
 xtask = "run --package xtask --"
 replay = "run --package replay --"

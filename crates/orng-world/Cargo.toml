@@ -16,3 +16,6 @@ orng-assets = { path = "../orng-assets" }
 [[bench]]
 name = "replay"
 harness = false
+
+[lints]
+workspace = true
