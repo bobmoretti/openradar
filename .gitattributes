@@ -1,0 +1,3 @@
+# Check out as-is, commit as-is: prevent Git for Windows (core.autocrlf=true)
+# from rewriting LF to CRLF on checkout.
+* -text

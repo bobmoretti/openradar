@@ -56,7 +56,11 @@ fn merged(existing: &str, config: &Config) -> Result<String, String> {
         new.as_table(),
         old.as_ref().map(|old| old.as_table() as &dyn TableLike),
     );
-    Ok(doc.to_string())
+    let mut out = doc.to_string();
+    if existing.contains("\r\n") {
+        out = out.replace("\r\n", "\n").replace('\n', "\r\n");
+    }
+    Ok(out)
 }
 
 fn document(config: &Config) -> DocumentMut {
@@ -142,6 +146,11 @@ mod tests {
     #[test]
     fn unchanged_config_leaves_the_file_alone() {
         assert_eq!(merged(TEMPLATE, &Config::default()).unwrap(), TEMPLATE);
+        let crlf_template = TEMPLATE.replace('\n', "\r\n");
+        assert_eq!(
+            merged(&crlf_template, &Config::default()).unwrap(),
+            crlf_template
+        );
         let sparse = "# mine\n[camera]\nwheel_step = 1.5 # snappy\n";
         assert_eq!(merged(sparse, &loaded(sparse)).unwrap(), sparse);
         assert_eq!(merged("", &Config::default()).unwrap(), "");
