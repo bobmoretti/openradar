@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 
 use glam::DVec2;
 
-use super::camera::{Camera, Rect, ScreenQuad};
+use etch_2d::{Camera, Rect, ScreenQuad};
 use super::fly_to::{FlyTo, View};
 use crate::config;
 use crate::theater::BMS_FT_PER_M;

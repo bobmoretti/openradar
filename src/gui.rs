@@ -5,13 +5,14 @@ mod contact_menu;
 mod custom_map;
 mod hud;
 mod label_completion;
-mod menu;
 mod notepad;
 mod playback;
 mod server;
 mod settings;
 mod track_info;
 mod track_labels;
+
+pub(crate) use etch_egui::menu;
 
 use std::collections::BTreeMap;
 use std::path::Path;

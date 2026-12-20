@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [workspace]
-members = [".", "crates/orng-acmi", "crates/orng-world", "crates/orng-inspector", "tools/replay", "tools/trtt-server", "crates/orng-assets", "crates/orng-gpu", "crates/orng-gpu-build", "crates/orng-text", "xtask"]
+members = [".", "crates/orng-acmi", "crates/orng-world", "crates/orng-inspector", "tools/replay", "tools/trtt-server", "crates/orng-assets", "xtask"]
 
 [features]
 default = ["dev-assets"]
@@ -17,18 +17,19 @@ bytemuck = { version = "1.25.2", features = ["derive"] }
 clap = { version = "4.6.4", features = ["derive"] }
 directories = "6.0.0"
 egui = "0.36"
-egui-ash-renderer = "0.13"
 egui-winit = "0.36"
 env_logger = "0.11.11"
+etch-2d = { version = "0.1.0", git = "https://github.com/bobmoretti/etch" }
+etch-egui = { version = "0.1.0", git = "https://github.com/bobmoretti/etch" }
+etch-gpu = { version = "0.1.0", git = "https://github.com/bobmoretti/etch" }
+etch-text = { version = "0.1.0", git = "https://github.com/bobmoretti/etch" }
 garde = { version = "0.23.0", features = ["derive"] }
 glam = "0.34.2"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 log = "0.4.35"
 notify = "8.2.2"
 orng-assets = { path = "crates/orng-assets", features = ["convert"], optional = true }
-orng-gpu = { version = "0.1.0", path = "crates/orng-gpu" }
 orng-inspector = { version = "0.1.0", path = "crates/orng-inspector" }
-orng-text = { version = "0.1.0", path = "crates/orng-text" }
 orng-world = { version = "0.1.0", path = "crates/orng-world" }
 rfd = "0.18.0"
 schemars = { version = "1.2.3", features = ["preserve_order"] }
@@ -41,7 +42,7 @@ toml_edit = "0.25.19"
 winit = { version = "0.30.13", features = ["serde"] }
 
 [build-dependencies]
-orng-gpu-build = { version = "0.1.0", path = "crates/orng-gpu-build" }
+etch-gpu-build = { version = "0.1.0", git = "https://github.com/bobmoretti/etch" }
 
 [dev-dependencies]
 orng-acmi = { path = "crates/orng-acmi" }

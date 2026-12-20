@@ -785,7 +785,7 @@ struct Running {
     // Drop the renderer before the window.
     renderer: render::Renderer,
     window: Window,
-    map: Option<orng_gpu::TextureHandle>,
+    map: Option<etch_gpu::TextureHandle>,
     view: view::Controller,
     input: view::Input,
     gui: gui::Gui,

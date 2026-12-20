@@ -2,8 +2,8 @@
 
 use bytemuck::{Pod, Zeroable};
 use glam::DVec2;
-use orng_gpu::ash::vk;
-use orng_gpu::{Blend, GpuSlice, Pass, PipelineDesc, PipelineHandle, VulkanCore, shader};
+use etch_gpu::ash::vk;
+use etch_gpu::{Blend, GpuSlice, Pass, PipelineDesc, PipelineHandle, VulkanCore, shader};
 use orng_world::{ObjectId, World};
 
 use crate::cluster::{DisplayPicture, GroupKind, PickTarget};

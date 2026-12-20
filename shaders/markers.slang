@@ -1,7 +1,7 @@
 // Draws anti-aliased SDF tactical radar symbols with dark contrast halos, translucent fills,
 // crisp MIL-STD-2525 / Link-16-inspired frames, and optional hover/selection brackets.
 
-import orng_gpu;
+import etch_gpu;
 
 struct MarkerInstance {
     float4 color;       // linear RGBA

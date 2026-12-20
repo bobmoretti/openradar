@@ -8,7 +8,7 @@ description: Workspace rules for orng (jj VCS, egui menu/HUD conventions, config
 - This repository uses **Jujutsu (`jj`)**. Always inspect and commit with `jj` (`jj status`, `jj diff`, `jj commit -m "..."`); never run mutating `git` commands.
 
 ## UI & egui Conventions
-- **Traditional menus**: Build all menus with `src/gui/menu.rs` helpers (`menu::bar`, `menu::bar_menu`, `menu::submenu`, `menu::submenu_indented`, `menu::item*`, `menu::checkbox*`, `menu::radio*`) rather than default egui pill buttons.
+- **Traditional menus**: Build all menus with `etch_egui::menu` (re-exported as `gui::menu`: `menu::bar`, `menu::bar_menu`, `menu::submenu`, `menu::submenu_indented`, `menu::item*`, `menu::checkbox*`, `menu::radio*`) rather than default egui pill buttons.
 - **Menu padding**: Keep `visuals.button_frame = true` (with transparent inactive fills/strokes) so egui reserves `button_padding`, and apply top-bar styling *inside* `egui::MenuBar::new().ui(...)`.
 - **HUD layout**: Position scope HUD overlays relative to `ui.available_rect_before_wrap()` rather than `ctx.content_rect()` with hardcoded bottom offsets so overlays never collide with stacked top/bottom panels (e.g. status bar + replay timeline scrubber).
 

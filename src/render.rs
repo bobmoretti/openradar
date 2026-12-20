@@ -3,28 +3,22 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use orng_gpu::ash::vk;
-use orng_gpu::{PresentMode, Texture, TextureHandle, VulkanCore};
+use etch_2d::{CircleInstance, Circles, FLAG_PULSE, FLAG_SCREEN_OFFSET, LineInstance, Lines, Quads};
+pub use etch_2d::Quad;
+pub use etch_egui::GuiFrame;
+use etch_egui::GuiRenderer;
+use etch_gpu::ash::vk;
+use etch_gpu::{PresentMode, Texture, TextureHandle, VulkanCore};
 use orng_world::{ObjectId, World};
 use winit::raw_window_handle::{DisplayHandle, WindowHandle};
 
 mod bullseye;
-mod circles;
-mod gui;
 mod labels;
-mod lines;
-mod map;
 mod markers;
 
 use bullseye::BullseyeGrid;
-use circles::{CircleInstance, Circles};
-pub use gui::GuiFrame;
-use gui::GuiRenderer;
 pub use labels::LabelStyle;
 use labels::Labels;
-use lines::{FLAG_PULSE, FLAG_SCREEN_OFFSET, LineInstance, Lines};
-use map::MapPipeline;
-pub use map::Quad;
 use markers::Markers;
 
 use crate::bms_ini::MissionAnnotations;
@@ -68,7 +62,7 @@ pub struct FrameView<'a> {
 pub struct Renderer {
     // Drop before `core` while the Vulkan device is still valid.
     gui: GuiRenderer,
-    map: MapPipeline,
+    map: Quads,
     circles: Circles,
     lines: Lines,
     markers: Markers,
@@ -93,7 +87,7 @@ impl Renderer {
         label_style: LabelStyle,
     ) -> Self {
         let mut core = VulkanCore::new(window, display, width, height, present_mode(vsync));
-        let map = MapPipeline::new(&mut core);
+        let map = Quads::new(&mut core);
         let circles = Circles::new(&mut core);
         let lines = Lines::new(&mut core);
         let markers = Markers::new(&mut core);

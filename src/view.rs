@@ -1,10 +1,9 @@
 //! Map camera, motion control and winit event handling.
 
-mod camera;
 mod controller;
 mod fly_to;
 mod input;
 
-pub use camera::{Camera, Rect};
 pub use controller::Controller;
+pub use etch_2d::{Camera, Rect};
 pub use input::{Bindings, Input};

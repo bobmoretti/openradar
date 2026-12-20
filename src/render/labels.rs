@@ -2,8 +2,8 @@
 //! threat labels with independent per-category scaling and crisp per-size glyph rasterization.
 
 use glam::DVec2;
-use orng_gpu::{Pass, VulkanCore};
-use orng_text::{Style, Text};
+use etch_gpu::{Pass, VulkanCore};
+use etch_text::{Style, Text};
 use orng_world::{ObjectId, World};
 
 use super::bullseye::BullseyeGrid;
@@ -18,7 +18,7 @@ use crate::view::Camera;
 /// Space between a marker and the box behind its label, in pixels.
 const GAP_PX: f32 = 5.0;
 
-/// Padding of the box to the left of the text, in ems. Matches `orng_text`.
+/// Padding of the box to the left of the text, in ems. Matches `etch_text`.
 const BOX_PADDING_EMS: f32 = 0.4;
 
 /// Appearance of map labels.

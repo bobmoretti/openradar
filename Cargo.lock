@@ -1290,6 +1290,63 @@ dependencies = [
 ]
 
 [[package]]
+name = "etch-2d"
+version = "0.1.0"
+source = "git+https://github.com/bobmoretti/etch#b7a4703e8c44d97e5454381daa4ed5682245ca3e"
+dependencies = [
+ "bytemuck",
+ "etch-gpu",
+ "etch-gpu-build",
+ "glam",
+]
+
+[[package]]
+name = "etch-egui"
+version = "0.1.0"
+source = "git+https://github.com/bobmoretti/etch#b7a4703e8c44d97e5454381daa4ed5682245ca3e"
+dependencies = [
+ "egui",
+ "egui-ash-renderer",
+ "etch-gpu",
+]
+
+[[package]]
+name = "etch-gpu"
+version = "0.1.0"
+source = "git+https://github.com/bobmoretti/etch#b7a4703e8c44d97e5454381daa4ed5682245ca3e"
+dependencies = [
+ "ash",
+ "ash-window",
+ "bytemuck",
+ "gpu-allocator",
+ "image",
+ "ktx2",
+ "log",
+ "raw-window-handle",
+ "thiserror 2.0.21",
+ "zstd",
+]
+
+[[package]]
+name = "etch-gpu-build"
+version = "0.1.0"
+source = "git+https://github.com/bobmoretti/etch#b7a4703e8c44d97e5454381daa4ed5682245ca3e"
+
+[[package]]
+name = "etch-text"
+version = "0.1.0"
+source = "git+https://github.com/bobmoretti/etch#b7a4703e8c44d97e5454381daa4ed5682245ca3e"
+dependencies = [
+ "bytemuck",
+ "etagere",
+ "etch-gpu",
+ "etch-gpu-build",
+ "fontique",
+ "log",
+ "swash",
+]
+
+[[package]]
 name = "euclid"
 version = "0.22.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2909,9 +2966,13 @@ dependencies = [
  "clap",
  "directories",
  "egui",
- "egui-ash-renderer",
  "egui-winit",
  "env_logger",
+ "etch-2d",
+ "etch-egui",
+ "etch-gpu",
+ "etch-gpu-build",
+ "etch-text",
  "garde",
  "glam",
  "image",
@@ -2919,10 +2980,7 @@ dependencies = [
  "notify",
  "orng-acmi",
  "orng-assets",
- "orng-gpu",
- "orng-gpu-build",
  "orng-inspector",
- "orng-text",
  "orng-world",
  "rfd",
  "schemars",
@@ -2956,27 +3014,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "orng-gpu"
-version = "0.1.0"
-dependencies = [
- "ash",
- "ash-window",
- "bytemuck",
- "gpu-allocator",
- "image",
- "ktx2",
- "log",
- "orng-assets",
- "raw-window-handle",
- "thiserror 2.0.21",
- "zstd",
-]
-
-[[package]]
-name = "orng-gpu-build"
-version = "0.1.0"
-
-[[package]]
 name = "orng-inspector"
 version = "0.1.0"
 dependencies = [
@@ -2985,20 +3022,6 @@ dependencies = [
  "ratatui",
  "rtrb",
  "triple_buffer",
-]
-
-[[package]]
-name = "orng-text"
-version = "0.1.0"
-dependencies = [
- "bytemuck",
- "etagere",
- "fontique",
- "log",
- "orng-assets",
- "orng-gpu",
- "orng-gpu-build",
- "swash",
 ]
 
 [[package]]

@@ -3,8 +3,7 @@
 
 use glam::DVec2;
 
-use super::circles::CircleInstance;
-use super::lines::LineInstance;
+use etch_2d::{CircleInstance, LineInstance};
 use crate::config::{BullseyeLabelMode, Layers, Radar};
 use crate::tactical::NM_TO_METERS;
 use crate::view::Camera;
