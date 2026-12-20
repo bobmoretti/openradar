@@ -574,11 +574,11 @@ fn minor_step_for(major_nm: f64) -> Option<f64> {
         Some(100.0)
     } else if major_nm >= 100.0 {
         Some(50.0)
-    } else if major_nm >= 20.0 && major_nm < 50.0 {
+    } else if (20.0..50.0).contains(&major_nm) {
         Some(10.0)
-    } else if major_nm >= 10.0 && major_nm < 20.0 {
+    } else if (10.0..20.0).contains(&major_nm) {
         Some(5.0)
-    } else if major_nm >= 2.0 && major_nm < 5.0 {
+    } else if (2.0..5.0).contains(&major_nm) {
         Some(1.0)
     } else {
         None

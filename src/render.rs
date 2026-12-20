@@ -79,14 +79,13 @@ impl Renderer {
     pub fn new(
         window: WindowHandle,
         display: DisplayHandle,
-        width: u32,
-        height: u32,
+        extent: [u32; 2],
         clear_color: [f32; 4],
         vsync: Vsync,
         label_font: Vec<u8>,
         label_style: LabelStyle,
     ) -> Self {
-        let mut core = VulkanCore::new(window, display, width, height, present_mode(vsync));
+        let mut core = VulkanCore::new(window, display, extent[0], extent[1], present_mode(vsync));
         let map = Quads::new(&mut core);
         let circles = Circles::new(&mut core);
         let lines = Lines::new(&mut core);

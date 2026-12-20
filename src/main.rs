@@ -875,8 +875,7 @@ impl ApplicationHandler<UserEvent> for App {
         let renderer = render::Renderer::new(
             window.window_handle().unwrap(),
             window.display_handle().unwrap(),
-            size.width,
-            size.height,
+            [size.width, size.height],
             config.map.background.to_linear(),
             config.graphics.vsync,
             label_font,

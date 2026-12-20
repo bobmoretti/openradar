@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  ci:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfontconfig1-dev pkg-config fonts-dejavu-core
+
+      - name: Install Vulkan SDK (includes slangc)
+        uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          cache: true
+          install_runtime: false
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify slangc
+        shell: bash
+        run: slangc -version
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Cache assets
+        uses: actions/cache@v6
+        with:
+          path: .assets
+          key: assets-${{ hashFiles('assets.toml') }}
+          restore-keys: assets-
+
+      - name: Clippy
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo clippy --package orng --no-default-features -- -D warnings
+
+      - name: Run all tests
+        run: cargo test --workspace
+
+      - name: Build release bundle
+        id: dist
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo xtask dist
+          zip=$(ls target/dist/orng-*.zip | head -n 1)
+          test -n "$zip"
+          echo "zip=$zip" >> "$GITHUB_OUTPUT"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.dist.outputs.zip }}
+          archive: false
+          if-no-files-found: error
