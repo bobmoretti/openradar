@@ -109,6 +109,56 @@ struct Cli {
     /// directory.
     #[arg(long, value_name = "FILE")]
     config: Option<PathBuf>,
+
+    /// Force initial window client size in physical pixels (e.g. `1920x1080`).
+    /// Opens unmaximized without overwriting saved window state.
+    #[arg(long, value_name = "WIDTHxHEIGHT", value_parser = parse_window_size)]
+    size: Option<[u32; 2]>,
+
+    /// Hide OS window title bar and borders; drag empty space on the menu bar to move the window.
+    #[arg(long)]
+    borderless: bool,
+
+    /// Force UI and radar scale factor instead of the OS display scale (0.25 to 4.0, e.g. `1.0`).
+    #[arg(long, value_name = "FACTOR", value_parser = parse_scale_factor)]
+    scale: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct WindowOverrides {
+    size: Option<[u32; 2]>,
+    borderless: bool,
+    scale: Option<f64>,
+}
+
+fn parse_window_size(raw: &str) -> Result<[u32; 2], String> {
+    let (w, h) = raw
+        .split_once(['x', 'X'])
+        .ok_or_else(|| format!("expected WIDTHxHEIGHT (e.g. 1920x1080), got '{raw}'"))?;
+    let width: u32 = w
+        .parse()
+        .map_err(|_| format!("invalid width '{w}' in '{raw}'"))?;
+    let height: u32 = h
+        .parse()
+        .map_err(|_| format!("invalid height '{h}' in '{raw}'"))?;
+    if !(1..=16384).contains(&width) || !(1..=16384).contains(&height) {
+        return Err(format!(
+            "window size must be between 1x1 and 16384x16384, got {width}x{height}"
+        ));
+    }
+    Ok([width, height])
+}
+
+fn parse_scale_factor(raw: &str) -> Result<f64, String> {
+    let value: f64 = raw
+        .parse()
+        .map_err(|_| format!("invalid scale factor '{raw}'"))?;
+    if !value.is_finite() || !(0.25..=4.0).contains(&value) {
+        return Err(format!(
+            "scale factor must be between 0.25 and 4.0, got '{raw}'"
+        ));
+    }
+    Ok(value)
 }
 
 impl Cli {
@@ -146,6 +196,7 @@ struct App {
     available_maps: Vec<String>,
     /// Window state to restore on the next launch; `None` until geometry is available.
     window_state: Option<state::WindowState>,
+    window_overrides: WindowOverrides,
     proxy: EventLoopProxy<UserEvent>,
     file_dialog_open: Arc<AtomicBool>,
     session: Option<ActiveSession>,
@@ -294,6 +345,9 @@ impl App {
 
     // Keep the unmaximized geometry for restoring the window.
     fn track_window(&mut self) {
+        if self.window_overrides.size.is_some() {
+            return;
+        }
         let Some(state) = &self.state else { return };
         let window = &state.window;
         let size = window.inner_size();
@@ -545,7 +599,7 @@ impl App {
             }
             gui::Command::ZoomToPoint(pos) => {
                 let Some(state) = &mut self.state else { return };
-                let scale_factor = state.window.scale_factor();
+                let scale_factor = state.scale_factor();
                 let target_px_per_nm =
                     (self.config.clustering.kinematic_below_px_per_nm * 1.4).max(18.0);
                 let target_scale = target_px_per_nm * scale_factor / tactical::NM_TO_METERS;
@@ -558,7 +612,7 @@ impl App {
                 if state.interaction.select_ids(ids) {
                     state.gui.open_track_info();
                 }
-                let scale_factor = state.window.scale_factor();
+                let scale_factor = state.scale_factor();
                 let min_scale = 10.0 * scale_factor / tactical::NM_TO_METERS;
                 let target_log_zoom = state.view.camera().log_zoom().max(min_scale.ln());
                 state
@@ -572,6 +626,14 @@ impl App {
                 }
             }
             gui::Command::ToggleMap => self.toggle_map(),
+            gui::Command::DragWindow => {
+                if let Some(state) = &self.state
+                    && state.window.has_focus()
+                    && let Err(err) = state.window.drag_window()
+                {
+                    log::warn!("Can't start window drag: {err}");
+                }
+            }
             gui::Command::Quit => event_loop.exit(),
         }
     }
@@ -587,7 +649,7 @@ impl App {
             state.fps += (1.0 / dt - state.fps) * 0.05;
         }
 
-        let scale_factor = state.window.scale_factor();
+        let scale_factor = state.scale_factor();
         let camera = *state.view.camera();
         let theater = theater::Theater::for_map(&self.config.map.current, &self.config.maps);
         let world = self.session.as_ref().map(ActiveSession::world);
@@ -759,6 +821,7 @@ impl App {
             pixels_per_meter: camera.scale() / scale_factor,
             time_s,
             mode_toast,
+            borderless: self.window_overrides.borderless,
         };
         let (gui, commands) = state.gui.frame(&state.window, &status);
         state.last_picture = picture;
@@ -807,6 +870,7 @@ impl App {
 struct Running {
     renderer: render::Renderer,
     window: Arc<Window>,
+    scale_override: Option<f64>,
     map: Option<etch_gpu::TextureHandle>,
     view: view::Controller,
     input: view::Input,
@@ -828,9 +892,14 @@ struct Running {
 }
 
 impl Running {
+    fn scale_factor(&self) -> f64 {
+        self.scale_override
+            .unwrap_or_else(|| self.window.scale_factor())
+    }
+
     /// Applies the label style; marks `resized` when the size changed so glyphs re-rasterize.
     fn restyle_labels(&mut self, config: &config::Text, resized: bool) {
-        let style = label_style(config, self.window.scale_factor());
+        let style = label_style(config, self.scale_factor());
         self.renderer.set_label_style(style);
         if resized {
             self.labels_resized = Some(Instant::now());
@@ -862,6 +931,9 @@ impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         let config = &self.config;
         let mut attributes = WindowAttributes::default().with_title("OpenRadar");
+        if self.window_overrides.borderless {
+            attributes = attributes.with_decorations(false);
+        }
         if let Some(icon) = load_window_icon() {
             attributes = attributes.with_window_icon(Some(icon.clone()));
             #[cfg(target_os = "windows")]
@@ -870,7 +942,18 @@ impl ApplicationHandler<UserEvent> for App {
                 attributes = attributes.with_taskbar_icon(Some(icon));
             }
         }
-        if let Some(remembered) = self.window_state {
+        if let Some([width, height]) = self.window_overrides.size {
+            attributes = attributes
+                .with_inner_size(PhysicalSize::new(width, height))
+                .with_maximized(false);
+            if let Some(monitor) = event_loop.primary_monitor() {
+                let origin = monitor.position();
+                let msize = monitor.size();
+                let x = origin.x + (msize.width.saturating_sub(width) / 2) as i32;
+                let y = origin.y + (msize.height.saturating_sub(height) / 2) as i32;
+                attributes = attributes.with_position(PhysicalPosition::new(x, y));
+            }
+        } else if let Some(remembered) = self.window_state {
             let [width, height] = remembered.size;
             attributes = attributes
                 .with_inner_size(PhysicalSize::new(width.max(1), height.max(1)))
@@ -891,6 +974,10 @@ impl ApplicationHandler<UserEvent> for App {
         }
         let window = Arc::new(event_loop.create_window(attributes).unwrap());
         let size = window.inner_size();
+        let scale_factor = self
+            .window_overrides
+            .scale
+            .unwrap_or_else(|| window.scale_factor());
         let font_path = self.assets.path(LABEL_FONT);
         let label_font = std::fs::read(&font_path)
             .unwrap_or_else(|err| panic!("Can't read {}: {err}", font_path.display()));
@@ -902,7 +989,7 @@ impl ApplicationHandler<UserEvent> for App {
                 vsync: config.graphics.vsync,
                 validation: self.vulkan_validation,
                 label_font,
-                label_style: label_style(&config.text, window.scale_factor()),
+                label_style: label_style(&config.text, scale_factor),
             },
         );
         let theater = theater::Theater::for_map(&config.map.current, &config.maps);
@@ -913,11 +1000,12 @@ impl ApplicationHandler<UserEvent> for App {
         );
         let bindings = view::Bindings::new(&config.keys, &config.mouse);
         let input = view::Input::new(&window, bindings);
-        let gui = gui::Gui::new(&window);
+        let gui = gui::Gui::new(&window, self.window_overrides.scale);
         let now = Instant::now();
         let state = self.state.insert(Running {
             renderer,
             window,
+            scale_override: self.window_overrides.scale,
             map: None,
             view,
             input,
@@ -1004,7 +1092,7 @@ impl ApplicationHandler<UserEvent> for App {
             &event,
             ui_consumed,
             self.config.camera.drag_threshold,
-            state.window.scale_factor(),
+            state.scale_factor(),
             &state.view,
             self.session.as_ref().map(ActiveSession::world),
             &state.last_picture,
@@ -1039,7 +1127,9 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::Moved(_) => self.track_window(),
             WindowEvent::ScaleFactorChanged { .. } => {
-                state.restyle_labels(&self.config.text, true);
+                if state.scale_override.is_none() {
+                    state.restyle_labels(&self.config.text, true);
+                }
             }
             WindowEvent::RedrawRequested => self.redraw(event_loop),
             _ => (),
@@ -1251,6 +1341,11 @@ fn main() -> ExitCode {
         config_path,
         unsaved_since: None,
         window_state: remembered.window,
+        window_overrides: WindowOverrides {
+            size: cli.size,
+            borderless: cli.borderless,
+            scale: cli.scale,
+        },
         proxy,
         file_dialog_open: Arc::new(AtomicBool::new(false)),
         session,
@@ -1366,5 +1461,39 @@ mod cli_tests {
     #[test]
     fn app_window_icon_decodes_cleanly() {
         assert!(load_window_icon().is_some());
+    }
+
+    #[test]
+    fn window_override_flags_parse_and_validate() {
+        let cli = Cli::try_parse_from([
+            "orng",
+            "--size",
+            "1920x1080",
+            "--borderless",
+            "--scale",
+            "1.25",
+        ])
+        .unwrap();
+        assert_eq!(cli.size, Some([1920, 1080]));
+        assert!(cli.borderless);
+        assert_eq!(cli.scale, Some(1.25));
+
+        let upper = Cli::try_parse_from(["orng", "--size", "1280X720"]).unwrap();
+        assert_eq!(upper.size, Some([1280, 720]));
+        assert!(!upper.borderless);
+        assert_eq!(upper.scale, None);
+
+        for bad_size in ["1920", "0x1080", "1920x0", "1920x1080x60", "axb", "20000x1080"] {
+            assert!(
+                Cli::try_parse_from(["orng", "--size", bad_size]).is_err(),
+                "expected --size {bad_size} to fail"
+            );
+        }
+        for bad_scale in ["0", "-1", "0.1", "5.0", "NaN", "inf", "abc"] {
+            assert!(
+                Cli::try_parse_from(["orng", "--scale", bad_scale]).is_err(),
+                "expected --scale {bad_scale} to fail"
+            );
+        }
     }
 }

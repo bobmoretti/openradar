@@ -75,6 +75,7 @@ pub enum Command {
     CycleAlertBeacons,
     FitTheater,
     ToggleMap,
+    DragWindow,
     Quit,
 }
 
@@ -207,11 +208,14 @@ pub struct Status<'a> {
     pub time_s: f32,
     /// Brief fading HUD status pill shown after toggling a mode via hotkey `(text, opacity 0..1)`.
     pub mode_toast: Option<(String, f32)>,
+    /// True when OS window decorations are hidden (`--borderless`).
+    pub borderless: bool,
 }
 
 pub struct Gui {
     ctx: egui::Context,
     winit: egui_winit::State,
+    scale_override: Option<f64>,
     settings: settings::Settings,
     track_info: track_info::TrackInfo,
     track_labels: track_labels::TrackLabelsWindow,
@@ -225,10 +229,15 @@ pub struct Gui {
 }
 
 impl Gui {
-    pub fn new(window: &Window) -> Self {
+    pub fn new(window: &Window, scale_override: Option<f64>) -> Self {
         let ctx = egui::Context::default();
         // The config has its own file; egui's zoom shortcuts would fight the map's zoom keys.
-        ctx.options_mut(|options| options.zoom_with_keyboard = false);
+        ctx.options_mut(|options| {
+            options.zoom_with_keyboard = false;
+            if let Some(scale) = scale_override {
+                options.zoom_factor = (scale / window.scale_factor()) as f32;
+            }
+        });
         let winit = egui_winit::State::new(
             ctx.clone(),
             egui::ViewportId::ROOT,
@@ -240,6 +249,7 @@ impl Gui {
         Self {
             ctx,
             winit,
+            scale_override,
             settings: settings::Settings::default(),
             track_info: track_info::TrackInfo::default(),
             track_labels: track_labels::TrackLabelsWindow::default(),
@@ -255,6 +265,11 @@ impl Gui {
     /// Passes an event to the interface. Returns true if the interface consumes it.
     pub fn window_event(&mut self, window: &Window, event: &WindowEvent) -> bool {
         let consumed = self.winit.on_window_event(window, event).consumed;
+        if let WindowEvent::ScaleFactorChanged { scale_factor, .. } = event
+            && let Some(scale) = self.scale_override
+        {
+            self.ctx.set_zoom_factor((scale / *scale_factor) as f32);
+        }
         // Forward releases to the map to clear held inputs, even when the UI consumes the event.
         let starts_something = match event {
             WindowEvent::MouseInput { state, .. } => *state == ElementState::Pressed,
@@ -422,6 +437,16 @@ fn menu_bar(
                         .color(side_color),
                 )
                 .on_hover_text("Controlled GCI side (change in Controller menu)");
+                if status.borderless {
+                    let available = ui.available_size();
+                    if available.x > 0.0 && available.y > 0.0 {
+                        let drag =
+                            ui.allocate_response(available, egui::Sense::click_and_drag());
+                        if drag.drag_started_by(egui::PointerButton::Primary) {
+                            commands.push(Command::DragWindow);
+                        }
+                    }
+                }
             });
         });
     });

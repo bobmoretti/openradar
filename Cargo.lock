@@ -1275,7 +1275,7 @@ dependencies = [
 [[package]]
 name = "etch-2d"
 version = "0.1.0"
-source = "git+https://github.com/bobmoretti/etch#67506fca4ee717c34568116e592ff320120df50f"
+source = "git+https://github.com/bobmoretti/etch#e0c6fecb73adc8d45cea24f40a81132325870660"
 dependencies = [
  "bytemuck",
  "etch-gpu",
@@ -1286,7 +1286,7 @@ dependencies = [
 [[package]]
 name = "etch-egui"
 version = "0.1.0"
-source = "git+https://github.com/bobmoretti/etch#67506fca4ee717c34568116e592ff320120df50f"
+source = "git+https://github.com/bobmoretti/etch#e0c6fecb73adc8d45cea24f40a81132325870660"
 dependencies = [
  "bytemuck",
  "egui",
@@ -1297,7 +1297,7 @@ dependencies = [
 [[package]]
 name = "etch-gpu"
 version = "0.1.0"
-source = "git+https://github.com/bobmoretti/etch#67506fca4ee717c34568116e592ff320120df50f"
+source = "git+https://github.com/bobmoretti/etch#e0c6fecb73adc8d45cea24f40a81132325870660"
 dependencies = [
  "ash",
  "ash-window",
@@ -1314,12 +1314,12 @@ dependencies = [
 [[package]]
 name = "etch-gpu-build"
 version = "0.1.0"
-source = "git+https://github.com/bobmoretti/etch#67506fca4ee717c34568116e592ff320120df50f"
+source = "git+https://github.com/bobmoretti/etch#e0c6fecb73adc8d45cea24f40a81132325870660"
 
 [[package]]
 name = "etch-text"
 version = "0.1.0"
-source = "git+https://github.com/bobmoretti/etch#67506fca4ee717c34568116e592ff320120df50f"
+source = "git+https://github.com/bobmoretti/etch#e0c6fecb73adc8d45cea24f40a81132325870660"
 dependencies = [
  "bytemuck",
  "etagere",
@@ -4673,9 +4673,9 @@ dependencies = [
 
 [[package]]
 name = "tokio"
-version = "1.54.2"
+version = "1.55.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f7702d3d4e86c25d85d951165f46c3ca888d603a63ed730268bec62f60d67312"
+checksum = "ecb21a858e7bdbe77dd1bc4a733743458aa1264d26f127ee7de297c57de2af1e"
 dependencies = [
  "pin-project-lite",
 ]
