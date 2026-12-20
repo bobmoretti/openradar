@@ -66,6 +66,8 @@ bullseye_pointer = "both"
 bullseye_labels = "sticky"
 # Contact color scheme: "affiliation" (MIL-STD-2525) or "tacview" (per-team ACMI colors).
 color_mode = "affiliation"
+# Contact symbology set: "modern" (MIL-STD-2525), "ntds" (Naval Tactical), or "classic" (OpenRadar).
+icon_set = "modern"
 
 [radar.colors]
 # High-contrast tactical colors mapped from Tacview's color names.

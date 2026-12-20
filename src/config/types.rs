@@ -317,6 +317,39 @@ impl TrailScope {
     }
 }
 
+/// Tactical contact symbology set rendered on the radar scope.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum IconSet {
+    /// MIL-STD-2525 / Link-16 framed symbology with translucent fills.
+    #[default]
+    Modern,
+    /// Naval Tactical Data System (NTDS) high-contrast upper-half air and full-frame surface symbology.
+    Ntds,
+    /// Classic OpenRadar geometric plots (squares for air, small diamonds for missiles, circles for ground, ship hulls).
+    Classic,
+}
+
+impl IconSet {
+    pub const ALL: [Self; 3] = [Self::Modern, Self::Ntds, Self::Classic];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Modern => "Modern (MIL-STD-2525)",
+            Self::Ntds => "NTDS (Naval Tactical)",
+            Self::Classic => "Classic OpenRadar",
+        }
+    }
+
+    pub fn as_u32(self) -> u32 {
+        match self {
+            Self::Modern => 0,
+            Self::Ntds => 1,
+            Self::Classic => 2,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -368,5 +401,18 @@ mod tests {
         );
         assert!("".parse::<KeyChord>().is_err());
         assert!("Ctrl+".parse::<KeyChord>().is_err());
+    }
+
+    #[test]
+    fn icon_set_serializes_and_maps_to_shader_ids() {
+        for (idx, set) in IconSet::ALL.into_iter().enumerate() {
+            assert_eq!(set.as_u32(), idx as u32);
+            let json = serde_json::to_string(&set).unwrap();
+            let back: IconSet = serde_json::from_str(&json).unwrap();
+            assert_eq!(back, set);
+        }
+        assert_eq!(serde_json::to_string(&IconSet::Modern).unwrap(), "\"modern\"");
+        assert_eq!(serde_json::to_string(&IconSet::Ntds).unwrap(), "\"ntds\"");
+        assert_eq!(serde_json::to_string(&IconSet::Classic).unwrap(), "\"classic\"");
     }
 }

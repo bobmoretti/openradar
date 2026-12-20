@@ -8,7 +8,7 @@ use egui::{
 
 use super::label_completion;
 use super::{Command, Status, menu};
-use crate::config::{CategoryLabels, LabelGroup, LabelSlot, LabelsConfig};
+use crate::config::{CategoryLabels, IconSet, LabelGroup, LabelSlot, LabelsConfig};
 use crate::label_template::{CompiledTemplate, LabelContext, LabelPreset, TOKEN_DOCS};
 
 const MAX_UNDO: usize = 50;
@@ -82,7 +82,7 @@ impl TrackLabelsWindow {
                 ui.separator();
 
                 ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                    self.grid_preview(ui, &edited);
+                    self.grid_preview(ui, &edited, status.config.radar.icon_set);
                     ui.add_space(8.0);
                     changed |= self.slot_editor(ui, &original, &mut edited);
                     ui.add_space(8.0);
@@ -210,7 +210,7 @@ impl TrackLabelsWindow {
         changed
     }
 
-    fn grid_preview(&mut self, ui: &mut Ui, labels: &LabelsConfig) {
+    fn grid_preview(&mut self, ui: &mut Ui, labels: &LabelsConfig, icon_set: IconSet) {
         let sample = LabelContext::sample(self.active_group);
         let category = labels.group(self.active_group);
 
@@ -257,7 +257,7 @@ impl TrackLabelsWindow {
                                     );
                                 }
                                 None => {
-                                    self.center_cell(ui, Vec2::new(cell_w, cell_h));
+                                    self.center_cell(ui, Vec2::new(cell_w, cell_h), icon_set);
                                 }
                             }
                         }
@@ -402,11 +402,11 @@ impl TrackLabelsWindow {
         }
     }
 
-    fn center_cell(&mut self, ui: &mut Ui, size: Vec2) {
+    fn center_cell(&mut self, ui: &mut Ui, size: Vec2, icon_set: IconSet) {
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
         let painter = ui.painter_at(rect);
         let sym_center = Pos2::new(rect.center().x, rect.top() + 22.0);
-        paint_sample_symbol(&painter, sym_center, self.active_group);
+        paint_sample_symbol(&painter, sym_center, self.active_group, icon_set);
 
         // Compact hover-preview toggle pinned at bottom of center cell.
         // Use `new_child` so this overlay doesn't mutate the parent horizontal row's cursor.
@@ -568,62 +568,170 @@ fn group_has_error(cat: &CategoryLabels) -> bool {
     })
 }
 
-fn paint_sample_symbol(painter: &egui::Painter, center: Pos2, group: LabelGroup) {
+fn paint_sample_symbol(
+    painter: &egui::Painter,
+    center: Pos2,
+    group: LabelGroup,
+    icon_set: IconSet,
+) {
+    let blue = Color32::from_rgb(0x42, 0xb8, 0xff);
+    let red = Color32::from_rgb(0xff, 0x4b, 0x55);
+    let yellow = Color32::from_rgb(0xff, 0xc9, 0x47);
+    let color = match group {
+        LabelGroup::FixedWingFriendly | LabelGroup::RotaryWing | LabelGroup::Sea => blue,
+        LabelGroup::FixedWingHostile | LabelGroup::Ground => red,
+        LabelGroup::Missile | LabelGroup::Other => yellow,
+    };
+    let stroke = Stroke::new(2.0, color);
+    let r = 9.0_f32;
+
+    if icon_set == IconSet::Classic {
+        match group {
+            LabelGroup::FixedWingFriendly | LabelGroup::FixedWingHostile => {
+                let rect = Rect::from_center_size(center, Vec2::splat(r * 1.7));
+                painter.rect_stroke(rect, CornerRadius::ZERO, stroke, StrokeKind::Middle);
+                painter.circle_filled(center, 1.8, color);
+            }
+            LabelGroup::RotaryWing => {
+                let rect = Rect::from_center_size(center, Vec2::splat(r * 1.7));
+                painter.rect_stroke(rect, CornerRadius::ZERO, stroke, StrokeKind::Middle);
+                painter.line_segment(
+                    [center + Vec2::new(-4.5, -3.5), center + Vec2::new(4.5, -3.5)],
+                    Stroke::new(1.5, color),
+                );
+            }
+            LabelGroup::Missile => {
+                let pts = vec![
+                    center + Vec2::new(0.0, -7.0),
+                    center + Vec2::new(7.0, 0.0),
+                    center + Vec2::new(0.0, 7.0),
+                    center + Vec2::new(-7.0, 0.0),
+                ];
+                painter.add(egui::Shape::closed_line(pts, stroke));
+            }
+            LabelGroup::Ground => {
+                painter.circle_stroke(center, r * 0.85, stroke);
+                painter.circle_filled(center, 1.6, color);
+            }
+            LabelGroup::Sea => {
+                let hull = vec![
+                    center + Vec2::new(-9.0, 0.0),
+                    center + Vec2::new(9.0, 0.0),
+                    center + Vec2::new(5.5, 5.5),
+                    center + Vec2::new(-5.5, 5.5),
+                ];
+                painter.add(egui::Shape::closed_line(hull, stroke));
+                painter.line_segment(
+                    [center + Vec2::new(0.0, 0.0), center + Vec2::new(0.0, -7.5)],
+                    Stroke::new(1.6, color),
+                );
+            }
+            LabelGroup::Other => {
+                let pts = vec![
+                    center + Vec2::new(0.0, -7.0),
+                    center + Vec2::new(8.0, 4.0),
+                    center + Vec2::new(-8.0, 4.0),
+                ];
+                painter.add(egui::Shape::closed_line(pts, stroke));
+            }
+        }
+        return;
+    }
+
+    let skirt = if icon_set == IconSet::Ntds { 0.0 } else { 3.5 };
     match group {
-        LabelGroup::FixedWingFriendly => {
-            let color = Color32::from_rgb(0x42, 0xb8, 0xff);
-            painter.circle_stroke(center, 9.0, Stroke::new(2.0, color));
-            painter.line_segment(
-                [center + Vec2::new(0.0, -9.0), center + Vec2::new(0.0, -16.0)],
-                Stroke::new(1.5, color),
-            );
+        LabelGroup::FixedWingFriendly | LabelGroup::RotaryWing => {
+            // Semicircular top arch (plus optional skirts for Modern) + center dot.
+            let mut pts: Vec<Pos2> = (0..=12)
+                .map(|i| {
+                    let a = std::f32::consts::PI * (i as f32 / 12.0);
+                    center + Vec2::new(-a.cos() * r, -a.sin() * r)
+                })
+                .collect();
+            if skirt > 0.0 {
+                pts.insert(0, center + Vec2::new(-r, skirt));
+                pts.push(center + Vec2::new(r, skirt));
+            }
+            painter.add(egui::Shape::line(pts, stroke));
+            painter.circle_filled(center, 1.8, color);
+            if group == LabelGroup::RotaryWing {
+                painter.line_segment(
+                    [center + Vec2::new(-4.5, -3.5), center + Vec2::new(4.5, -3.5)],
+                    Stroke::new(1.5, color),
+                );
+            }
         }
         LabelGroup::FixedWingHostile => {
-            let color = Color32::from_rgb(0xff, 0x4b, 0x55);
-            let pts = vec![
-                center + Vec2::new(0.0, -10.0),
-                center + Vec2::new(10.0, 0.0),
-                center + Vec2::new(0.0, 10.0),
-                center + Vec2::new(-10.0, 0.0),
+            let mut pts = vec![
+                center + Vec2::new(-r, 0.0),
+                center + Vec2::new(0.0, -r),
+                center + Vec2::new(r, 0.0),
             ];
-            painter.add(egui::Shape::closed_line(pts, Stroke::new(2.0, color)));
-        }
-        LabelGroup::RotaryWing => {
-            let color = Color32::from_rgb(0x42, 0xb8, 0xff);
-            let pts = vec![
-                center + Vec2::new(0.0, -9.0),
-                center + Vec2::new(9.0, 8.0),
-                center + Vec2::new(-9.0, 8.0),
-            ];
-            painter.add(egui::Shape::closed_line(pts, Stroke::new(2.0, color)));
+            if skirt > 0.0 {
+                pts.insert(0, center + Vec2::new(-r, skirt));
+                pts.push(center + Vec2::new(r, skirt));
+            }
+            painter.add(egui::Shape::line(pts, stroke));
+            painter.circle_filled(center, 1.8, color);
         }
         LabelGroup::Missile => {
-            let color = Color32::from_rgb(0xff, 0xc9, 0x47);
-            let pts = vec![
-                center + Vec2::new(0.0, -9.0),
-                center + Vec2::new(5.0, 7.0),
-                center + Vec2::new(0.0, 3.0),
-                center + Vec2::new(-5.0, 7.0),
-            ];
-            painter.add(egui::Shape::closed_line(pts, Stroke::new(2.0, color)));
+            if icon_set == IconSet::Ntds {
+                painter.line_segment(
+                    [center + Vec2::new(0.0, -8.5), center + Vec2::new(0.0, 7.5)],
+                    stroke,
+                );
+                painter.add(egui::Shape::line(
+                    vec![
+                        center + Vec2::new(-5.5, -1.5),
+                        center + Vec2::new(0.0, -8.5),
+                        center + Vec2::new(5.5, -1.5),
+                    ],
+                    stroke,
+                ));
+            } else {
+                let pts = vec![
+                    center + Vec2::new(0.0, -9.0),
+                    center + Vec2::new(5.0, 7.0),
+                    center + Vec2::new(0.0, 3.0),
+                    center + Vec2::new(-5.0, 7.0),
+                ];
+                painter.add(egui::Shape::closed_line(pts, stroke));
+            }
         }
         LabelGroup::Ground => {
-            let color = Color32::from_rgb(0xff, 0x4b, 0x55);
-            let r = Rect::from_center_size(center, Vec2::splat(14.0));
-            painter.rect_stroke(r, CornerRadius::ZERO, Stroke::new(2.0, color), StrokeKind::Middle);
+            let pts = vec![
+                center + Vec2::new(0.0, -9.0),
+                center + Vec2::new(9.0, 0.0),
+                center + Vec2::new(0.0, 9.0),
+                center + Vec2::new(-9.0, 0.0),
+            ];
+            painter.add(egui::Shape::closed_line(pts, stroke));
+            if icon_set == IconSet::Ntds {
+                painter.line_segment(
+                    [center + Vec2::new(-6.0, 10.5), center + Vec2::new(6.0, 10.5)],
+                    Stroke::new(1.5, color),
+                );
+            }
         }
         LabelGroup::Sea => {
-            let color = Color32::from_rgb(0x42, 0xb8, 0xff);
-            painter.circle_stroke(center, 8.0, Stroke::new(2.0, color));
-            painter.line_segment(
-                [center + Vec2::new(-8.0, 0.0), center + Vec2::new(8.0, 0.0)],
-                Stroke::new(1.5, color),
-            );
+            painter.circle_stroke(center, 8.0, stroke);
+            if icon_set == IconSet::Ntds {
+                painter.circle_filled(center, 1.8, color);
+            } else {
+                painter.line_segment(
+                    [center + Vec2::new(-5.0, 0.0), center + Vec2::new(5.0, 0.0)],
+                    Stroke::new(1.5, color),
+                );
+            }
         }
         LabelGroup::Other => {
-            let color = Color32::from_rgb(0xff, 0xc9, 0x47);
-            let r = Rect::from_center_size(center, Vec2::splat(13.0));
-            painter.rect_stroke(r, CornerRadius::same(2), Stroke::new(2.0, color), StrokeKind::Middle);
+            let pts = vec![
+                center + Vec2::new(0.0, -7.5),
+                center + Vec2::new(7.5, 0.0),
+                center + Vec2::new(0.0, 7.5),
+                center + Vec2::new(-7.5, 0.0),
+            ];
+            painter.add(egui::Shape::closed_line(pts, stroke));
         }
     }
 }

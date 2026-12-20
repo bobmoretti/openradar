@@ -1,5 +1,6 @@
 // Draws anti-aliased SDF tactical radar symbols with dark contrast halos, translucent fills,
-// crisp MIL-STD-2525 / Link-16-inspired frames, and optional hover/selection brackets.
+// selectable icon sets (Modern MIL-STD-2525, NTDS Naval Tactical, Classic OpenRadar),
+// and optional hover/selection brackets.
 
 import etch_gpu;
 
@@ -20,10 +21,14 @@ struct Markers {
     float radiusPx;     // base icon half-size in physical pixels
     float linePx;       // frame line thickness in physical pixels
     float strokePx;     // outer contrast border thickness in physical pixels (0 = none)
-    float padding;
+    uint iconSet;       // 0 = Modern (MIL-STD-2525), 1 = NTDS, 2 = Classic OpenRadar
 };
 
 [[vk::push_constant]] ConstantBuffer<Markers> markers;
+
+static const uint ICON_MODERN  = 0u;
+static const uint ICON_NTDS    = 1u;
+static const uint ICON_CLASSIC = 2u;
 
 static const uint CAT_FIXED_WING  = 0u;
 static const uint CAT_ROTARY_WING = 1u;
@@ -149,6 +154,111 @@ float2 airFrame(float2 p, float r, uint aff) {
     }
 }
 
+// Open-bottom NTDS upper-half air frame (semicircle / caret / bracket / notched arch).
+float2 airFrameNtds(float2 p, float r, uint aff) {
+    float2 q = float2(abs(p.x), p.y);
+    if (aff == AFF_FRIENDLY) {
+        // Pure upper semicircle arch terminating on the horizontal centerline.
+        float topArc = (p.y >= 0.0)
+            ? abs(length(p) - r)
+            : length(q - float2(r, 0.0));
+        float fill = max(length(float2(p.x, max(p.y, 0.0))) - r, -p.y);
+        return float2(topArc, fill);
+    } else if (aff == AFF_HOSTILE) {
+        // Classic NTDS upper inverted-V caret.
+        float stroke = sdSegment(q, float2(0.0, r), float2(r, 0.0));
+        float fill = max((q.x + p.y - r) * 0.70710678, -p.y);
+        return float2(stroke, fill);
+    } else if (aff == AFF_NEUTRAL) {
+        // Upper open-bottom square bracket.
+        float w = 0.88 * r;
+        float top = 0.88 * r;
+        float bar = sdSegment(q, float2(0.0, top), float2(w, top));
+        float leg = sdSegment(q, float2(w, top), float2(w, 0.0));
+        float fill = sdBox(p - float2(0.0, 0.5 * top), float2(w, 0.5 * top));
+        return float2(min(bar, leg), fill);
+    } else {
+        // Unknown: upper chamfered open-bottom arch.
+        float w = 0.92 * r;
+        float top = 0.92 * r;
+        float cut = 0.46 * r;
+        float s0 = sdSegment(q, float2(0.0, top), float2(cut, top));
+        float s1 = sdSegment(q, float2(cut, top), float2(w, cut));
+        float s2 = sdSegment(q, float2(w, cut), float2(w, 0.0));
+        float fill = max(
+            max(q.x - w, p.y - top),
+            max((q.x + p.y - (w + cut)) * 0.70710678, -p.y)
+        );
+        return float2(min(s0, min(s1, s2)), fill);
+    }
+}
+
+// Classic ship silhouette (inverted trapezoid hull + bridge cabin + mast).
+float2 sdShipHull(float2 p, float r) {
+    float2 q = float2(abs(p.x), p.y);
+    float hullTop = 0.05 * r;
+    float hullBot = -0.58 * r;
+    float topW = 0.96 * r;
+    float botW = 0.60 * r;
+    float deck = sdSegment(q, float2(0.0, hullTop), float2(topW, hullTop));
+    float side = sdSegment(q, float2(topW, hullTop), float2(botW, hullBot));
+    float keel = sdSegment(q, float2(botW, hullBot), float2(0.0, hullBot));
+    float hullStroke = min(deck, min(side, keel));
+
+    // Superstructure cabin + vertical mast above the deck.
+    float cabW = 0.36 * r;
+    float cabTop = 0.46 * r;
+    float cabRoof = sdSegment(q, float2(0.0, cabTop), float2(cabW, cabTop));
+    float cabWall = sdSegment(q, float2(cabW, cabTop), float2(cabW, hullTop));
+    float mast = sdSegment(q, float2(0.0, cabTop), float2(0.0, 0.86 * r));
+    float accent = min(cabRoof, min(cabWall, mast));
+
+    float hullFill = max(
+        max(p.y - hullTop, hullBot - p.y),
+        (q.x - lerp(botW, topW, saturate((p.y - hullBot) / (hullTop - hullBot)))) * 0.85
+    );
+    return float2(min(hullStroke, accent), hullFill);
+}
+
+// Heading-aligned NTDS missile chevron + center stem.
+float sdNtdsMissile(float2 p, float r, float headingRad) {
+    float s = sin(headingRad);
+    float c = cos(headingRad);
+    float2 m = float2(p.x * c - p.y * s, p.x * s + p.y * c);
+    float2 q = float2(abs(m.x), m.y);
+    float head = sdSegment(q, float2(0.0, 0.96 * r), float2(0.58 * r, 0.14 * r));
+    float stem = sdSegment(q, float2(0.0, 0.96 * r), float2(0.0, -0.82 * r));
+    float fin = sdSegment(q, float2(0.0, -0.44 * r), float2(0.36 * r, -0.78 * r));
+    return min(head, min(stem, fin));
+}
+
+// Half-diamond upper triangle (Classic OpenRadar "Other" symbol).
+float2 sdHalfDiamond(float2 p, float r) {
+    float2 q = float2(abs(p.x), p.y);
+    float baseY = -0.30 * r;
+    float topY = 0.72 * r;
+    float halfW = 0.86 * r;
+    float slope = sdSegment(q, float2(0.0, topY), float2(halfW, baseY));
+    float base = sdSegment(q, float2(0.0, baseY), float2(halfW, baseY));
+    float fill = max(
+        baseY - p.y,
+        (q.x * (topY - baseY) + (p.y - topY) * halfW) / length(float2(topY - baseY, halfW))
+    );
+    return float2(min(slope, base), fill);
+}
+
+// Active air cluster frame helper matching the chosen icon set.
+float2 clusterEchoFrame(float2 p, float r, uint aff, uint iconSet) {
+    if (iconSet == ICON_NTDS) {
+        return airFrameNtds(p, r, aff);
+    }
+    if (iconSet == ICON_CLASSIC) {
+        float box = sdBox(p, float2(0.82 * r, 0.82 * r));
+        return float2(abs(box), box);
+    }
+    return airFrame(p, r, aff);
+}
+
 // Swept heading-oriented missile dart SDF (negative inside).
 float sdMissileDart(float2 p, float r, float headingRad) {
     float s = sin(headingRad);
@@ -207,8 +317,110 @@ float4 fragmentMain(VertexOut in) : SV_Target {
     float dAccent = 1e6;
     float fillStrength = 0.34;
     float backingStrength = 0.44;
+    uint iconSet = markers.iconSet;
 
-    if (cat == CAT_FIXED_WING || cat == CAT_ROTARY_WING) {
+    if (cat == CAT_BULLSEYE) {
+        float outerRing = abs(length(p) - 0.92 * r);
+        float innerRing = abs(length(p) - 0.44 * r);
+        float2 aq = abs(p);
+        float tickH = sdSegment(aq, float2(0.74 * r, 0.0), float2(1.28 * r, 0.0));
+        float tickV = sdSegment(aq, float2(0.0, 0.74 * r), float2(0.0, 1.28 * r));
+        dStroke = min(min(outerRing, innerRing), min(tickH, tickV));
+        dPip = length(p) - max(1.8, halfLine * 1.4);
+        backingStrength = 0.0;
+    } else if (iconSet == ICON_NTDS) {
+        // NTDS (Naval Tactical Data System): crisp open vector linework, upper-half air frames,
+        // full closed surface frames, baseline-ticked land frames, and needle-chevron missiles.
+        fillStrength = 0.12;
+        backingStrength = 0.28;
+        if (cat == CAT_FIXED_WING || cat == CAT_ROTARY_WING) {
+            float2 frame = airFrameNtds(p, r, aff);
+            dStroke = frame.x;
+            dFill = frame.y;
+            if (!stacked) {
+                dPip = length(p) - max(1.9, halfLine * 1.45);
+            }
+            if (cat == CAT_ROTARY_WING && !stacked) {
+                float blade = sdSegment(q, float2(0.0, 0.42 * r), float2(0.46 * r, 0.42 * r));
+                float mast = sdSegment(q, float2(0.0, 0.24 * r), float2(0.0, 0.56 * r));
+                dAccent = min(blade, mast);
+            }
+        } else if (cat == CAT_MISSILE) {
+            dStroke = sdNtdsMissile(p, r, in.headingRad);
+            fillStrength = 0.0;
+            backingStrength = 0.0;
+        } else if (cat == CAT_GROUND) {
+            if (aff == AFF_FRIENDLY) {
+                dFill = length(p) - 0.80 * r;
+            } else if (aff == AFF_HOSTILE) {
+                dFill = sdDiamond(p, 0.94 * r);
+            } else if (aff == AFF_NEUTRAL) {
+                dFill = sdBox(p, float2(0.74 * r, 0.74 * r));
+            } else {
+                dFill = sdOctagon(p, 0.82 * r);
+            }
+            float baseTick = sdSegment(q, float2(0.0, -0.96 * r), float2(0.68 * r, -0.96 * r));
+            dStroke = min(abs(dFill), baseTick);
+            if (airDefense) {
+                dAccent = sdSegment(q, float2(0.0, 0.36 * r), float2(0.42 * r, -0.22 * r));
+            } else {
+                dPip = length(p) - max(1.4, halfLine * 1.1);
+            }
+        } else if (cat == CAT_SEA) {
+            if (aff == AFF_FRIENDLY) {
+                dFill = length(p) - 0.88 * r;
+            } else if (aff == AFF_HOSTILE) {
+                dFill = sdDiamond(p, 1.0 * r);
+            } else if (aff == AFF_NEUTRAL) {
+                dFill = sdBox(p, float2(0.80 * r, 0.80 * r));
+            } else {
+                dFill = sdOctagon(p, 0.90 * r);
+            }
+            dStroke = abs(dFill);
+            dPip = length(p) - max(1.6, halfLine * 1.2);
+        } else {
+            dFill = sdDiamond(p, 0.76 * r);
+            dStroke = abs(dFill);
+        }
+    } else if (iconSet == ICON_CLASSIC) {
+        // Classic OpenRadar symbology: squares for air, small diamonds for missiles, circles for
+        // ground, ship hulls for sea, half-diamonds for other.
+        fillStrength = 0.22;
+        backingStrength = 0.36;
+        if (cat == CAT_FIXED_WING || cat == CAT_ROTARY_WING) {
+            dFill = sdBox(p, float2(0.82 * r, 0.82 * r));
+            dStroke = abs(dFill);
+            if (!stacked) {
+                dPip = length(p) - max(1.6, halfLine * 1.25);
+            }
+            if (cat == CAT_ROTARY_WING && !stacked) {
+                float blade = sdSegment(q, float2(0.0, 0.36 * r), float2(0.46 * r, 0.36 * r));
+                float mast = sdSegment(q, float2(0.0, 0.20 * r), float2(0.0, 0.50 * r));
+                dAccent = min(blade, mast);
+            }
+        } else if (cat == CAT_MISSILE) {
+            dFill = sdDiamond(p, 0.72 * r);
+            dStroke = abs(dFill);
+            fillStrength = 0.78;
+            backingStrength = 0.72;
+        } else if (cat == CAT_GROUND) {
+            dFill = length(p) - 0.78 * r;
+            dStroke = abs(dFill);
+            if (airDefense) {
+                dAccent = sdSegment(q, float2(0.0, 0.36 * r), float2(0.40 * r, -0.22 * r));
+            } else {
+                dPip = length(p) - max(1.3, halfLine * 1.0);
+            }
+        } else if (cat == CAT_SEA) {
+            float2 ship = sdShipHull(p, r);
+            dStroke = ship.x;
+            dFill = ship.y;
+        } else {
+            float2 halfDia = sdHalfDiamond(p, r);
+            dStroke = halfDia.x;
+            dFill = halfDia.y;
+        }
+    } else if (cat == CAT_FIXED_WING || cat == CAT_ROTARY_WING) {
         float2 frame = airFrame(p, r, aff);
         dStroke = frame.x;
         dFill = frame.y;
@@ -262,15 +474,6 @@ float4 fragmentMain(VertexOut in) : SV_Target {
         fillStrength = 0.36;
         backingStrength = 0.48;
         dAccent = sdSegment(q, float2(0.0, 0.0), float2(0.54 * r, 0.0));
-    } else if (cat == CAT_BULLSEYE) {
-        float outerRing = abs(length(p) - 0.92 * r);
-        float innerRing = abs(length(p) - 0.44 * r);
-        float2 aq = abs(p);
-        float tickH = sdSegment(aq, float2(0.74 * r, 0.0), float2(1.28 * r, 0.0));
-        float tickV = sdSegment(aq, float2(0.0, 0.74 * r), float2(0.0, 1.28 * r));
-        dStroke = min(min(outerRing, innerRing), min(tickH, tickV));
-        dPip = length(p) - max(1.8, halfLine * 1.4);
-        backingStrength = 0.0;
     } else {
         // Other (chaff, flares, scenery): subtle small diamond.
         dFill = sdDiamond(p, 0.84 * r);
@@ -291,7 +494,7 @@ float4 fragmentMain(VertexOut in) : SV_Target {
     // 0. Echoed secondary frame behind stacked multi-ship formation clusters.
     if (stacked && (cat == CAT_FIXED_WING || cat == CAT_ROTARY_WING)) {
         float2 echoP = p - float2(-3.4, 2.8);
-        float2 echoFrame = airFrame(echoP, r, aff);
+        float2 echoFrame = clusterEchoFrame(echoP, r, aff, iconSet);
         float dEchoLine = echoFrame.x - halfLine * 0.88;
         if (borderPx > 0.001) {
             float eh = saturate(0.5 - (dEchoLine - borderPx * 0.85)) * 0.82;

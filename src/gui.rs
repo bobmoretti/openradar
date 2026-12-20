@@ -25,7 +25,7 @@ use winit::window::Window;
 use crate::cluster::AffiliationCounts;
 use crate::config::{
     AlertBeacons, BullseyeLabelMode, BullseyePointer, Color, ColorMode, Config, Controller,
-    MapInfo, Server, TrailScope, TrailStyle,
+    IconSet, MapInfo, Server, TrailScope, TrailStyle,
 };
 use crate::render::GuiFrame;
 use crate::tactical::{self, Affiliation, TrackSnapshot};
@@ -634,6 +634,13 @@ fn layers_menu(
             (ColorMode::Tacview, "Tacview Team Colors"),
         ] {
             if menu::radio(ui, &mut radar.color_mode, mode, label).changed() {
+                changed = true;
+            }
+        }
+    });
+    menu::submenu_indented(ui, "Icon Set", |ui| {
+        for set in IconSet::ALL {
+            if menu::radio(ui, &mut radar.icon_set, set, set.label()).changed() {
                 changed = true;
             }
         }

@@ -39,7 +39,7 @@ struct PushConstants {
     radius_px: f32,
     line_px: f32,
     stroke_px: f32,
-    padding: f32,
+    icon_set: u32,
 }
 
 /// Relative symbol scale per tactical category so air tracks and missiles lead visually while
@@ -216,7 +216,7 @@ impl Markers {
             radius_px,
             line_px,
             stroke_px,
-            padding: 0.0,
+            icon_set: radar.icon_set.as_u32(),
         };
         pass.bind(self.pipeline, &constants);
         pass.draw(4, self.instances.len() as u32);
