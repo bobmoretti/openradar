@@ -24,7 +24,7 @@ pub fn show(ui: &mut Ui, status: &Status, commands: &mut Vec<Command>) {
     // 0a. Theater summary badges & Furball Pills drawn below floating windows/menus.
     if !status.summary_pills.is_empty() {
         let bg_painter =
-            ctx.layer_painter(LayerId::new(Order::Background, egui::Id::new("cluster pills")));
+            ctx.layer_painter(LayerId::new(Order::Background, egui::Id::NULL.with("cluster pills")));
         let pill_scale = status.config.text.scale.aircraft as f32;
         for pill in &status.summary_pills {
             draw_summary_pill(
@@ -41,7 +41,7 @@ pub fn show(ui: &mut Ui, status: &Status, commands: &mut Vec<Command>) {
     // 0b. Flashing/pulsating priority beacons around alerted friendlies onscreen.
     if beacon_mode == AlertBeacons::All && status.alert_beacons.iter().any(|b| !b.offscreen) {
         let beacon_painter =
-            ctx.layer_painter(LayerId::new(Order::Background, egui::Id::new("alert beacons")));
+            ctx.layer_painter(LayerId::new(Order::Background, egui::Id::NULL.with("alert beacons")));
         for beacon in status.alert_beacons.iter().filter(|b| !b.offscreen) {
             draw_onscreen_alert_beacon(&beacon_painter, beacon, hud_scale, status.time_s);
         }
@@ -52,11 +52,11 @@ pub fn show(ui: &mut Ui, status: &Status, commands: &mut Vec<Command>) {
         && let Some(links) = &status.threat_links
     {
         let link_painter =
-            ctx.layer_painter(LayerId::new(Order::Background, egui::Id::new("threat links")));
+            ctx.layer_painter(LayerId::new(Order::Background, egui::Id::NULL.with("threat links")));
         draw_threat_links(&link_painter, screen, links, hud_scale, status.time_s);
     }
 
-    let painter = ctx.layer_painter(LayerId::new(Order::Foreground, egui::Id::new("scope hud")));
+    let painter = ctx.layer_painter(LayerId::new(Order::Foreground, egui::Id::NULL.with("scope hud")));
 
     // 0d. Offscreen screen-edge flashing/pulsating priority indicators pointing toward
     //     threatened friendlies outside the current viewport (clickable to fly to the flight).
@@ -656,7 +656,7 @@ fn draw_offscreen_alert_beacon(
     let tip_rect = Rect::from_center_size(tip, Vec2::splat(16.0 * s));
     let hit_rect = bg_rect.union(emblem_rect).union(tip_rect).expand(3.0);
     let beacon_key = beacon.ids.first().map_or(idx as u64, |id| id.0);
-    let area = egui::Area::new(egui::Id::new(("edge_alert_beacon", beacon_key)))
+    let area = egui::Area::new(egui::Id::NULL.with(("edge_alert_beacon", beacon_key)))
         .fixed_pos(hit_rect.min)
         .order(Order::Middle)
         .interactable(true)

@@ -103,7 +103,7 @@ impl Settings {
                     &status.config.map.current,
                     &status.config.maps,
                 );
-                let map_choice = egui::Id::new("map").with("current");
+                let map_choice = egui::Id::NULL.with("map").with("current");
                 let mut special = |ui: &mut Ui, id: egui::Id, value: &mut Value| {
                     id == map_choice && map_picker(ui, id, &maps, value)
                 };
@@ -135,7 +135,7 @@ impl Settings {
                                 &schema,
                                 section,
                                 value,
-                                egui::Id::new(name),
+                                egui::Id::NULL.with(name),
                                 &mut special,
                                 query.as_ref(),
                                 &section_ctx,

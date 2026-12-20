@@ -45,7 +45,7 @@ impl Alerts {
             .corner_radius(CornerRadius::same(6))
             .inner_margin(Margin::symmetric(9, 7));
 
-        egui::Area::new(Id::new("gci threat alerts"))
+        egui::Area::new(Id::NULL.with("gci threat alerts"))
             .anchor(Align2::RIGHT_TOP, Vec2::new(-10.0, 34.0))
             .order(Order::Middle)
             .interactable(true)
@@ -140,7 +140,7 @@ fn draw_alert_card(ui: &mut Ui, alert: &GciAlert, show_bullseye: bool) -> bool {
     let (tier_fg, pill_bg, _) = tier_colors(t.tier);
     let [tr, tg, tb, _] = tier_fg.to_array();
 
-    let card_id = ui.id().with(("alert", idx_key(alert)));
+    let card_id = ui.scope_id().with(("alert", idx_key(alert)));
     let response = ui
         .scope_builder(
             egui::UiBuilder::new().id_salt(card_id).sense(Sense::click()),

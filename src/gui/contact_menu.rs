@@ -132,7 +132,7 @@ impl ContactMenu {
             .corner_radius(CornerRadius::same(5))
             .inner_margin(Margin::symmetric(4, 5));
 
-        let area_resp = egui::Area::new(Id::new("contact context menu"))
+        let area_resp = egui::Area::new(Id::NULL.with("contact context menu"))
             .fixed_pos(clamped_pos)
             .order(Order::Foreground)
             .interactable(true)

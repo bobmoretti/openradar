@@ -3,10 +3,10 @@
 
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Frame, Key, Layout, Modifiers, Pos2, Rect,
-    RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2,
+    RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 
-use super::label_completion::BraceCompletion;
+use super::label_completion;
 use super::{Command, Status, menu};
 use crate::config::{CategoryLabels, LabelGroup, LabelSlot, LabelsConfig};
 use crate::label_template::{CompiledTemplate, LabelContext, LabelPreset, TOKEN_DOCS};
@@ -35,7 +35,6 @@ pub struct TrackLabelsWindow {
     undo_stack: Vec<LabelsConfig>,
     /// Tracks whether the current text-edit focus burst has already recorded an undo snapshot.
     typing_snapshot_taken: bool,
-    completion: BraceCompletion,
 }
 
 impl Default for TrackLabelsWindow {
@@ -47,7 +46,6 @@ impl Default for TrackLabelsWindow {
             preview_hover: false,
             undo_stack: Vec::new(),
             typing_snapshot_taken: false,
-            completion: BraceCompletion::default(),
         }
     }
 }
@@ -470,36 +468,25 @@ impl TrackLabelsWindow {
 
         let editor_id =
             ui.make_persistent_id(("label_editor_text", self.active_group, self.selected_slot));
-        if self.completion.handle_keys(ui, editor_id, &mut slot_cfg.format) {
+        let completion = label_completion::show_with_completion(
+            ui,
+            editor_id,
+            &mut slot_cfg.format,
+            "Empty slot — type { for token suggestions or click chips below, e.g.\n{name}\n{fl} {spd}",
+        );
+        if completion.accepted.is_some() {
             self.push_undo(original);
             self.typing_snapshot_taken = false;
             changed = true;
-        }
-
-        let output = TextEdit::multiline(&mut slot_cfg.format)
-            .id(editor_id)
-            .code_editor()
-            .desired_rows(3)
-            .desired_width(f32::INFINITY)
-            .hint_text(
-                "Empty slot — type { for token suggestions or click chips below, e.g.\n{name}\n{fl} {spd}",
-            )
-            .show(ui);
-        if output.response.changed() {
+        } else if completion.text_edit.response.changed() {
             if !self.typing_snapshot_taken {
                 self.push_undo(original);
                 self.typing_snapshot_taken = true;
             }
-            self.completion.on_text_changed();
             changed = true;
         }
-        if output.response.lost_focus() {
+        if completion.text_edit.response.lost_focus() {
             self.typing_snapshot_taken = false;
-        }
-        if self.completion.show_popup(ui, editor_id, &output, &mut slot_cfg.format) {
-            self.push_undo(original);
-            self.typing_snapshot_taken = false;
-            changed = true;
         }
 
         // Syntax validation & live single-line summary.

@@ -92,7 +92,7 @@ impl Renderer {
         let lines = Lines::new(&mut core);
         let markers = Markers::new(&mut core);
         let labels = Labels::new(&mut core, label_font, label_style);
-        let gui = GuiRenderer::new(&core);
+        let gui = GuiRenderer::new(&mut core);
         Self {
             gui,
             map,
@@ -165,7 +165,7 @@ impl Renderer {
         // may return without drawing if no swapchain image is available
         // (minimized etc.)
         if let Some(frame) = &mut view.gui {
-            gui.update_textures(core.device(), &mut frame.textures);
+            gui.update_textures(core, &mut frame.textures);
         }
 
         circle_buf.clear();
