@@ -52,7 +52,17 @@ pub fn classify_kind(kind: Kind) -> Category {
         Category::Sea
     } else if kind.intersects(Kind::VEHICLE | Kind::ARMOR | Kind::ANTI_AIRCRAFT)
         || (kind.contains(Kind::GROUND)
-            && !kind.intersects(Kind::BUILDING | Kind::AERODROME | Kind::MISC))
+            && !kind.intersects(
+                Kind::BUILDING
+                    | Kind::AERODROME
+                    | Kind::MISC
+                    | Kind::PARACHUTIST
+                    | Kind::HUMAN
+                    | Kind::DECOY
+                    | Kind::FLARE
+                    | Kind::CHAFF
+                    | Kind::EXPLOSION,
+            ))
     {
         Category::Ground
     } else {
@@ -62,6 +72,9 @@ pub fn classify_kind(kind: Kind) -> Category {
 
 /// Returns whether `kind` should be displayed under the current layer toggles.
 pub fn is_visible(kind: Kind, layers: &Layers) -> bool {
+    if kind.contains(Kind::PARACHUTIST) {
+        return false;
+    }
     match classify_kind(kind) {
         Category::FixedWing => layers.fixed_wing,
         Category::RotaryWing => layers.rotary_wing,
@@ -699,6 +712,14 @@ mod tests {
             classify_kind(Kind::from_tags("Ground+Static+Aerodrome")),
             Category::Other
         );
+        let chute = Kind::from_tags("Ground+Air+Light+Human+Parachutist");
+        assert_eq!(classify_kind(chute), Category::Other);
+        assert!(!is_visible(chute, &Layers::default()));
+        let all_on = Layers {
+            other: true,
+            ..Default::default()
+        };
+        assert!(!is_visible(chute, &all_on));
     }
 
     #[test]
