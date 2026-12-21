@@ -64,6 +64,10 @@ pub struct ContactMenu {
 }
 
 impl ContactMenu {
+    pub fn is_open(&self) -> bool {
+        self.popup.is_some()
+    }
+
     pub fn open_context(&mut self, target: ContextTarget) {
         self.popup = Some(target);
     }
