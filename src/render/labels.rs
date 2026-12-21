@@ -169,6 +169,7 @@ impl Labels {
         selected_ids: &[ObjectId],
         overrides: &ContactOverrides,
         scale_factor: f64,
+        sim_moving: bool,
     ) {
         if self.cached_labels_cfg.as_ref() != Some(labels_cfg) {
             self.compiled_labels = CompiledLabelSet::compile(labels_cfg);
@@ -234,6 +235,7 @@ impl Labels {
         let ids = entities.ids();
         let kinematics = world.display_kinematics();
         let visuals = entities.visual();
+        let flights = entities.flight();
         let locks = entities.locks();
 
         for &row in &picture.single_rows {
@@ -253,7 +255,19 @@ impl Labels {
                 }
             };
 
+            let is_moving = sim_moving
+                && matches!(
+                    category,
+                    Category::FixedWing | Category::RotaryWing | Category::Missile
+                )
+                && (category == Category::Missile
+                    || kin.cas > 2.0
+                    || flights[row].tas > 2.0
+                    || flights[row].mach > 0.02
+                    || kin.alt > 20.0);
+
             let text = &mut self.texts[bucket as usize];
+            text.set_pixel_snap(!is_moving);
             let size = text.size();
             let margin = DVec2::new(40.0 * size as f64, 6.0 * size as f64);
             let marker = camera.world_to_screen(DVec2::from(kin.pos.map(f64::from)));
@@ -341,6 +355,9 @@ impl Labels {
                 continue;
             }
 
+            let is_moving = sim_moving && (g.cas > 2.0 || g.mean_mach > 0.02 || g.max_alt_m > 20.0);
+            air_text.set_pixel_snap(!is_moving);
+
             let count_str = format!("{}", group.members.len());
             air_text.add_centered(&count_str, [marker.x as f32, marker.y as f32], &count_style);
 
@@ -355,6 +372,8 @@ impl Labels {
                 air_text.add(&g.title, anchor, &self.style);
             }
         }
+        air_text.set_pixel_snap(true);
+        self.texts[Bucket::Missiles as usize].set_pixel_snap(true);
     }
 
     /// Draws all label buckets back-to-front.

@@ -14,6 +14,17 @@ const SCALE_STEPS_NM: &[f64] = &[
     0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 40.0, 50.0, 100.0, 200.0, 400.0, 500.0, 1000.0, 2000.0,
 ];
 
+#[inline]
+fn round_px(painter: &Painter, v: f32) -> f32 {
+    let ppp = painter.pixels_per_point().max(0.25);
+    (v * ppp).round() / ppp
+}
+
+#[inline]
+fn round_pos_px(painter: &Painter, pos: Pos2) -> Pos2 {
+    Pos2::new(round_px(painter, pos.x), round_px(painter, pos.y))
+}
+
 pub fn show(ui: &mut Ui, status: &Status, commands: &mut Vec<Command>) {
     let ctx = ui.ctx();
     let screen = ctx.content_rect();
@@ -118,7 +129,7 @@ pub fn show(ui: &mut Ui, status: &Status, commands: &mut Vec<Command>) {
             ),
             None => match readout.bullseye {
                 Some((brg, dist_nm)) => (
-                    format!("BE {:03.0}\u{00b0} / {:.0} NM", brg.round() % 360.0, dist_nm),
+                    format!("BE {:03.0}\u{00b0} / {:>3.0} NM", brg.round() % 360.0, dist_nm),
                     Color32::from_rgb(0xe8, 0xf0, 0xfa),
                 ),
                 None => (String::new(), Color32::WHITE),
@@ -136,6 +147,7 @@ pub fn show(ui: &mut Ui, status: &Status, commands: &mut Vec<Command>) {
             if pos.y < screen.top() + 30.0 {
                 pos.y = cursor.y + 20.0;
             }
+            pos = round_pos_px(&painter, pos);
             let bg_rect = Rect::from_min_size(pos, galley.size() + pad * 2.0);
             painter.rect_filled(
                 bg_rect,
@@ -288,7 +300,7 @@ fn draw_summary_pill(
     palette: &RadarColors,
     scale: f32,
 ) {
-    let center = Pos2::new(pill.screen_logical[0], pill.screen_logical[1]);
+    let center = round_pos_px(painter, Pos2::new(pill.screen_logical[0], pill.screen_logical[1]));
     let font = FontId::monospace((12.5 * scale).clamp(8.0, 48.0));
     let to_c32 = |c: crate::config::Color| Color32::from_rgb(c.0[0], c.0[1], c.0[2]);
 
@@ -929,7 +941,7 @@ fn draw_hover_card(
             let text = if m.telemetry.is_empty() {
                 m.label.clone()
             } else {
-                format!("{:<14} {}", m.label, m.telemetry)
+                format!("{:<14} {:<10}", m.label, m.telemetry)
             };
             let color = Color32::from_rgb(m.color.0[0], m.color.0[1], m.color.0[2]);
             let g = painter.layout_no_wrap(text, row_font.clone(), color);
@@ -979,6 +991,25 @@ fn draw_hover_card(
     let mut table_hdr_h = 0.0_f32;
 
     if !card.threats.is_empty() {
+        // Reserve stable minimum widths for numeric/brevity columns so live updates (score crossing
+        // 55/100, range crossing 10 NM, BM<->HOT, LCK toggling) never bounce columns horizontally.
+        let thr_min_g = painter.layout_no_wrap("CRIT 100".to_owned(), pill_font.clone(), title_color);
+        let lck_min_g = painter.layout_no_wrap("LCK".to_owned(), pill_font.clone(), title_color);
+        let braa_min_g = painter.layout_no_wrap("000\u{00b0}/00.0".to_owned(), row_font.clone(), title_color);
+        let alt_min_g = painter.layout_no_wrap("00-00k".to_owned(), row_font.clone(), title_color);
+        let asp_min_g = painter.layout_no_wrap("HOT".to_owned(), row_font.clone(), title_color);
+        let grp_min_g = painter.layout_no_wrap("4\u{00d7} F-16CM".to_owned(), row_font.clone(), title_color);
+        col_w[1] = col_w[1].max(
+            thr_min_g.size().x + thr_pad.x * 2.0 + lck_gap + lck_min_g.size().x + thr_pad.x * 1.4,
+        );
+        col_w[2] = col_w[2].max(braa_min_g.size().x);
+        col_w[3] = col_w[3].max(alt_min_g.size().x);
+        col_w[4] = col_w[4].max(arrow_r * 2.0 + 5.0 * s + asp_min_g.size().x);
+        col_w[5] = col_w[5].max(grp_min_g.size().x);
+        if show_be_col {
+            col_w[6] = col_w[6].max(braa_min_g.size().x);
+        }
+
         let hdr_labels = if show_be_col {
             vec!["#", "THR", "BRAA", "ALT", "ASP", "GROUP", "BE"]
         } else {
@@ -1075,7 +1106,10 @@ fn draw_hover_card(
     }
 
     let pad = Vec2::new(9.0 * s, 7.0 * s);
-    let box_size = Vec2::new(max_w + pad.x * 2.0, total_h + pad.y * 2.0);
+    let box_size = Vec2::new(
+        round_px(painter, max_w + pad.x * 2.0),
+        round_px(painter, total_h + pad.y * 2.0),
+    );
     let cursor = Pos2::new(card.cursor_logical[0], card.cursor_logical[1]);
     let mut pos = cursor + Vec2::new(18.0, 18.0);
     if pos.x + box_size.x > screen.right() - 8.0 {
@@ -1084,6 +1118,7 @@ fn draw_hover_card(
     if pos.y + box_size.y > screen.bottom() - 36.0 {
         pos.y = (cursor.y - box_size.y - 18.0).max(screen.top() + 30.0);
     }
+    pos = round_pos_px(painter, pos);
 
     let rect = Rect::from_min_size(pos, box_size);
     let border_accent = card.threats.first().map_or(
@@ -1106,8 +1141,8 @@ fn draw_hover_card(
         egui::StrokeKind::Inside,
     );
 
-    let x0 = rect.left() + pad.x;
-    let mut y = rect.top() + pad.y;
+    let x0 = round_px(painter, rect.left() + pad.x);
+    let mut y = round_px(painter, rect.top() + pad.y);
 
     // Header.
     let tw = title_g.size().x;
@@ -1147,7 +1182,7 @@ fn draw_hover_card(
         let mut col_x = [0.0_f32; 7];
         col_x[0] = x0;
         for i in 1..7 {
-            col_x[i] = col_x[i - 1] + col_w[i - 1] + col_gap;
+            col_x[i] = round_px(painter, col_x[i - 1] + col_w[i - 1] + col_gap);
         }
 
         // Column headers.

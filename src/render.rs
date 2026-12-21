@@ -50,6 +50,9 @@ pub struct FrameView<'a> {
     pub scale_factor: f64,
     /// Elapsed wall time in seconds, for radar lock pulse animation.
     pub time_s: f32,
+    /// True when the active telemetry session is advancing (replay playing or live stream active),
+    /// allowing moving track labels to render with sub-pixel positioning instead of pixel-snapping.
+    pub sim_moving: bool,
     pub hovered: Option<PickTarget>,
     pub selected_ids: &'a [ObjectId],
     pub overrides: &'a ContactOverrides,
@@ -239,6 +242,7 @@ impl Renderer {
                 view.selected_ids,
                 view.overrides,
                 view.scale_factor,
+                view.sim_moving,
             );
         }
 

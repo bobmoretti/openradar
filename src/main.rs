@@ -736,17 +736,17 @@ impl App {
             None => cluster::DisplayPicture::default(),
         };
 
-        let map_cursor = (!state.gui.wants_pointer())
+        let raw_map_cursor = (!state.gui.wants_pointer())
             .then(|| state.view.cursor())
             .flatten();
-        state.interaction.update_hover(
+        let map_cursor = state.interaction.update_hover(
             &state.window,
             interaction::HoverContext {
                 mode: self.config.mouse.hover_follow,
                 world,
                 picture: &picture,
                 camera: &camera,
-                cursor: map_cursor,
+                cursor: raw_map_cursor,
                 scale_factor,
             },
         );
@@ -891,6 +891,13 @@ impl App {
         let (gui, commands) = state.gui.frame(&state.window, &status);
         state.last_picture = picture;
 
+        let sim_moving = match &self.session {
+            Some(ActiveSession::Replay(r)) => {
+                r.session.status().playback == orng_world::Playback::Playing
+            }
+            Some(ActiveSession::Live(_)) => true,
+            None => false,
+        };
         let mut frame = render::FrameView {
             map: state.map.zip(state.view.theater_quad()).map(|(map, quad)| {
                 (
@@ -917,6 +924,7 @@ impl App {
             mag_var_deg,
             scale_factor,
             time_s,
+            sim_moving,
             hovered: state.interaction.hovered,
             selected_ids: &state.interaction.selected,
             overrides: &self.overrides,

@@ -47,8 +47,9 @@ impl ScopeInteraction {
         self.hover_follow.on_window_event(event, scale_factor);
     }
 
-    /// Updates `self.hovered` according to `ctx.mode` and applies any OS cursor warp on `window`.
-    pub fn update_hover(&mut self, window: &Window, ctx: HoverContext<'_>) {
+    /// Updates `self.hovered` according to `ctx.mode`, applies any OS cursor warp on `window`, and
+    /// returns the effective cursor position (reflecting an applied warp on the same frame).
+    pub fn update_hover(&mut self, window: &Window, ctx: HoverContext<'_>) -> Option<DVec2> {
         let update = self.hover_follow.update(&ctx, window.has_focus());
         self.hovered = update.hovered;
         if let Some(warp_px) = update.warp_to {
@@ -56,7 +57,11 @@ impl ScopeInteraction {
                 .set_cursor_position(PhysicalPosition::new(warp_px.x, warp_px.y))
                 .is_ok();
             self.hover_follow.record_warp_result(warp_px, ok);
+            if ok {
+                return Some(warp_px);
+            }
         }
+        ctx.cursor
     }
 
     pub fn select_track(&mut self, id: Option<ObjectId>) -> bool {

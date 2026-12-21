@@ -63,9 +63,13 @@ struct HoverLatch {
 pub struct HoverFollowTracker {
     latch: Option<HoverLatch>,
     buttons_held: u32,
-    pending_warp: Option<DVec2>,
+    /// Maximum consecutive frames to wait for a synthetic `CursorMoved` event after warping before
+    /// assuming the OS dropped/clamped it and allowing the next warp.
+    pending_warp: Option<(DVec2, u8)>,
     warp_supported: bool,
 }
+
+const MAX_PENDING_WARP_FRAMES: u8 = 4;
 
 impl Default for HoverFollowTracker {
     fn default() -> Self {
@@ -91,7 +95,7 @@ impl HoverFollowTracker {
         match event {
             WindowEvent::CursorMoved { position, .. } => {
                 let pos = DVec2::new(position.x, position.y);
-                if let Some(expected) = self.pending_warp
+                if let Some((expected, _)) = self.pending_warp
                     && pos.distance(expected) <= SYNTHETIC_WARP_TOLERANCE_LOGICAL_PX * sf
                 {
                     self.pending_warp = None;
@@ -128,7 +132,7 @@ impl HoverFollowTracker {
     /// Records the result of calling `Window::set_cursor_position(target_px)`.
     pub fn record_warp_result(&mut self, target_px: DVec2, succeeded: bool) {
         if succeeded {
-            self.pending_warp = Some(target_px);
+            self.pending_warp = Some((target_px, 0));
             if let Some(latch) = &mut self.latch {
                 latch.cursor_anchor = target_px;
             }
@@ -227,9 +231,21 @@ impl HoverFollowTracker {
             && self.warp_supported
             && window_focused
             && self.buttons_held == 0
-            && self.pending_warp.is_none()
         {
-            compute_warp_step(latch, cursor, delta, viewport, sf)
+            // Keep accumulating sub-pixel contact motion even while waiting for the OS to deliver
+            // the synthetic `CursorMoved` event from our previous warp.
+            latch.warp_accum += delta;
+            if let Some((_, age)) = &mut self.pending_warp {
+                *age = age.saturating_add(1);
+                if *age >= MAX_PENDING_WARP_FRAMES {
+                    self.pending_warp = None;
+                }
+            }
+            if self.pending_warp.is_none() {
+                compute_warp_step(latch, cursor, viewport, sf)
+            } else {
+                None
+            }
         } else {
             latch.warp_accum = DVec2::ZERO;
             None
@@ -245,11 +261,9 @@ impl HoverFollowTracker {
 fn compute_warp_step(
     latch: &mut HoverLatch,
     cursor: DVec2,
-    delta: DVec2,
     viewport: DVec2,
     sf: f64,
 ) -> Option<DVec2> {
-    latch.warp_accum += delta;
     let step = DVec2::new(latch.warp_accum.x.trunc(), latch.warp_accum.y.trunc());
     if step.x == 0.0 && step.y == 0.0 {
         return None;
@@ -519,5 +533,45 @@ mod tests {
         let u5 = tracker.update(&ctx(HoverFollow::Cursor, &world, &pic5, &cam, cursor), true);
         assert_eq!(u5.hovered, Some(PickTarget::Track(ObjectId(1))));
         assert_eq!(u5.warp_to, None);
+    }
+
+    #[test]
+    fn cursor_mode_preserves_subpixel_deltas_while_warp_is_pending() {
+        let mut world = world_with_plane(50_000.0, 40_000.0);
+        let cam = camera_at(50_000.0, 40_000.0);
+        let mut tracker = HoverFollowTracker::default();
+        let mut cursor = DVec2::new(500.0, 400.0);
+
+        let pic0 = build_picture(&world, &cam);
+        tracker.update(&ctx(HoverFollow::Cursor, &world, &pic0, &cam, cursor), true);
+
+        // Move 1.4 px east -> triggers a +1 px warp with 0.4 px remainder, now pending.
+        move_plane(&mut world, 1.5, 50_140.0, 40_000.0);
+        let pic1 = build_picture(&world, &cam);
+        let u1 = tracker.update(&ctx(HoverFollow::Cursor, &world, &pic1, &cam, cursor), true);
+        let warp1 = u1.warp_to.expect("expected initial +1px warp");
+        assert!((warp1.x - 501.0).abs() < 1e-6);
+        tracker.record_warp_result(warp1, true);
+
+        // While synthetic CursorMoved has not arrived yet, plane moves another 0.7 px east.
+        // Delta must be accumulated rather than wiped!
+        move_plane(&mut world, 2.0, 50_210.0, 40_000.0);
+        let pic2 = build_picture(&world, &cam);
+        let u2 = tracker.update(&ctx(HoverFollow::Cursor, &world, &pic2, &cam, cursor), true);
+        assert_eq!(u2.warp_to, None, "must wait for pending warp ack before warping again");
+
+        // Now synthetic CursorMoved arrives for warp1 -> next tick immediately warps by +1 px
+        // from the preserved 0.4 + 0.7 = 1.1 px accumulator!
+        cursor = warp1;
+        tracker.on_window_event(
+            &WindowEvent::CursorMoved {
+                device_id: winit::event::DeviceId::dummy(),
+                position: PhysicalPosition::new(cursor.x, cursor.y),
+            },
+            1.0,
+        );
+        let u3 = tracker.update(&ctx(HoverFollow::Cursor, &world, &pic2, &cam, cursor), true);
+        let warp2 = u3.warp_to.expect("preserved accumulator should immediately emit next +1px warp");
+        assert!((warp2.x - 502.0).abs() < 1e-6);
     }
 }
