@@ -2,8 +2,8 @@
 //! controller is immediately warned about critical or locked friendly flights (even offscreen).
 
 use egui::{
-    Align, Align2, Color32, CornerRadius, Frame, Id, Layout, Margin, Order, RichText, Sense,
-    Stroke, Ui, Vec2,
+    Align, Align2, Color32, CornerRadius, Frame, Id, Layout, Margin, Order, Rect, RichText, Sense,
+    Stroke, StrokeKind, Ui, Vec2,
 };
 
 use super::hud::{aspect_color, draw_aspect_arrow, tier_colors};
@@ -134,50 +134,66 @@ impl Alerts {
     }
 }
 
+const CARD_MARGIN: Margin = Margin::symmetric(7, 5);
+
 /// Renders one clickable alert card; returns true when clicked to fly-to & select the friendly.
 fn draw_alert_card(ui: &mut Ui, alert: &GciAlert, show_bullseye: bool) -> bool {
+    draw_alert_card_rect(ui, alert, show_bullseye).0
+}
+
+fn draw_alert_card_rect(ui: &mut Ui, alert: &GciAlert, show_bullseye: bool) -> (bool, Rect) {
     let t = &alert.threat;
     let (tier_fg, pill_bg, _) = tier_colors(t.tier);
     let [tr, tg, tb, _] = tier_fg.to_array();
 
+    // Measure and allocate with a fixed stroke-free frame so hovering never changes card height
+    // or shifts lower cards in the alert stack, and stretch every card to the panel's full width
+    // so non-offscreen cards match offscreen cards without inflating the Area on sizing passes.
+    let target_w = if ui.is_sizing_pass() {
+        ui.min_rect().width()
+    } else {
+        ui.available_width()
+    };
+    let mut prepared = Frame::NONE
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(CARD_MARGIN)
+        .begin(ui);
+    prepared
+        .content_ui
+        .set_min_width((target_w - CARD_MARGIN.sum().x).max(0.0));
+    draw_alert_header(&mut prepared.content_ui, alert, tier_fg, pill_bg);
+    prepared.content_ui.add_space(2.0);
+    draw_alert_threat_line(&mut prepared.content_ui, &alert.threat, show_bullseye);
+
+    let rect = prepared.allocate_space(ui).rect;
     let card_id = ui.scope_id().with(("alert", idx_key(alert)));
-    let response = ui
-        .scope_builder(
-            egui::UiBuilder::new().id_salt(card_id).sense(Sense::click()),
-            |ui| {
-                let hovered = ui.rect_contains_pointer(ui.max_rect());
-                let bg = if hovered {
-                    Color32::from_rgba_unmultiplied(28, 36, 48, 235)
-                } else {
-                    Color32::from_rgba_unmultiplied(18, 24, 34, 215)
-                };
-                let stroke = if hovered {
-                    Stroke::new(1.1, tier_fg)
-                } else {
-                    Stroke::new(
-                        0.9,
-                        Color32::from_rgba_unmultiplied(tr, tg, tb, if t.locked_on_ref { 170 } else { 85 }),
-                    )
-                };
+    let response = ui.interact(rect, card_id, Sense::click());
+    let hovered = response.hovered();
 
-                Frame::NONE
-                    .fill(bg)
-                    .stroke(stroke)
-                    .corner_radius(CornerRadius::same(4))
-                    .inner_margin(Margin::symmetric(7, 5))
-                    .show(ui, |ui| {
-                        draw_alert_header(ui, alert, tier_fg, pill_bg);
-                        ui.add_space(2.0);
-                        draw_alert_threat_line(ui, &alert.threat, show_bullseye);
-                    });
-            },
+    prepared.frame.fill = if hovered {
+        Color32::from_rgba_unmultiplied(28, 36, 48, 235)
+    } else {
+        Color32::from_rgba_unmultiplied(18, 24, 34, 215)
+    };
+    prepared.paint(ui);
+
+    // Draw the border strictly inside the allocated rect so hover emphasis never alters layout.
+    let border = if hovered {
+        Stroke::new(1.5, tier_fg)
+    } else {
+        Stroke::new(
+            1.0,
+            Color32::from_rgba_unmultiplied(tr, tg, tb, if t.locked_on_ref { 170 } else { 85 }),
         )
-        .response;
+    };
+    ui.painter()
+        .rect_stroke(rect, CornerRadius::same(4), border, StrokeKind::Inside);
 
-    response
+    let clicked = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text("Click to jump camera to this flight and inspect")
-        .clicked()
+        .clicked();
+    (clicked, rect)
 }
 
 fn draw_badge(
@@ -324,4 +340,96 @@ fn draw_alert_threat_line(
 
 fn idx_key(alert: &GciAlert) -> u64 {
     alert.friendly_ids.first().map_or(0, |id| id.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use orng_world::ObjectId;
+
+    use super::*;
+    use crate::threats::ThreatCallout;
+
+    fn sample_alert(id: u64, label: &str, offscreen: bool) -> GciAlert {
+        GciAlert {
+            friendly_ids: vec![ObjectId(id)],
+            friendly_label: label.into(),
+            friendly_pos: [0.0, 0.0],
+            offscreen,
+            threat: ThreatCallout {
+                rank: 1,
+                tier: ThreatTier::Critical,
+                score: 92,
+                count: 2,
+                type_label: "MiG-29S".into(),
+                alt_str: "24k".into(),
+                aspect_brevity: "HOT",
+                aspect_rel_deg: 0.0,
+                braa: (045.0, 22.0),
+                bullseye: Some((270.0, 35.0)),
+                locked_on_ref: true,
+                group_pos: [1000.0, 1000.0],
+            },
+        }
+    }
+
+    #[test]
+    fn alert_cards_keep_uniform_width_and_do_not_shift_on_hover() {
+        let ctx = egui::Context::default();
+        let alerts = [
+            sample_alert(1, "Viper11", false),
+            sample_alert(2, "Viper12", true),
+        ];
+
+        let run = |input: egui::RawInput| {
+            let mut rects = [Rect::NOTHING; 2];
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::Area::new(Id::NULL.with("test alerts"))
+                    .anchor(Align2::RIGHT_TOP, Vec2::new(-10.0, 34.0))
+                    .show(ui.ctx(), |ui| {
+                        Frame::NONE
+                            .inner_margin(Margin::symmetric(9, 7))
+                            .show(ui, |ui| {
+                                ui.set_min_width(296.0);
+                                ui.set_max_width(400.0);
+                                rects[0] = draw_alert_card_rect(ui, &alerts[0], true).1;
+                                ui.add_space(4.0);
+                                rects[1] = draw_alert_card_rect(ui, &alerts[1], true).1;
+                            });
+                    });
+            });
+            out.textures_delta.clear();
+            rects
+        };
+
+        // Run one warmup pass so the auto-sizing Area settles, then capture idle layout.
+        run(egui::RawInput::default());
+        let idle = run(egui::RawInput::default());
+
+        assert!(
+            (idle[0].width() - idle[1].width()).abs() < 0.5,
+            "onscreen and offscreen alert cards must share uniform full width ({} vs {})",
+            idle[0].width(),
+            idle[1].width()
+        );
+        assert!(
+            idle[0].width() >= 295.0,
+            "alert card should fill the panel min width (got {})",
+            idle[0].width()
+        );
+
+        let mut hover_first = egui::RawInput::default();
+        hover_first
+            .events
+            .push(egui::Event::PointerMoved(idle[0].center()));
+        let hovered = run(hover_first);
+
+        assert_eq!(
+            idle[0], hovered[0],
+            "hovering top alert card must not change its allocated rect"
+        );
+        assert_eq!(
+            idle[1], hovered[1],
+            "hovering top alert card must not shift lower alert cards"
+        );
+    }
 }
