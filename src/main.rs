@@ -47,6 +47,46 @@ const AUTOSAVE_DELAY: Duration = Duration::from_millis(500);
 // Timeout when dragging a font size slider before we rasterize a new set of glyphs
 const LABEL_SETTLE_DELAY: Duration = Duration::from_millis(200);
 
+// Interval between menu-bar FPS readout updates (windowed frame count / elapsed time).
+const FPS_UPDATE_INTERVAL: Duration = Duration::from_millis(500);
+const FPS_INITIAL_INTERVAL: Duration = Duration::from_millis(100);
+
+struct FpsCounter {
+    window_start: Instant,
+    frames: u32,
+    fps: f64,
+}
+
+impl FpsCounter {
+    fn new(now: Instant) -> Self {
+        Self {
+            window_start: now,
+            frames: 0,
+            fps: 0.0,
+        }
+    }
+
+    fn tick(&mut self, now: Instant) -> f64 {
+        self.frames += 1;
+        let elapsed = now.saturating_duration_since(self.window_start);
+        let interval = if self.fps == 0.0 {
+            FPS_INITIAL_INTERVAL
+        } else {
+            FPS_UPDATE_INTERVAL
+        };
+        if elapsed >= interval {
+            self.fps = self.frames as f64 / elapsed.as_secs_f64();
+            self.window_start = now;
+            self.frames = 0;
+        }
+        self.fps
+    }
+
+    fn value(&self) -> f64 {
+        self.fps
+    }
+}
+
 const LABEL_FONT: &str = "fonts/B612-Regular.ttf";
 
 fn label_style(config: &config::Text, scale_factor: f64) -> render::LabelStyle {
@@ -645,9 +685,7 @@ impl App {
         let dt = (now - state.last_frame).as_secs_f64().min(0.1);
         state.last_frame = now;
         state.view.update(dt);
-        if dt > 0.0 {
-            state.fps += (1.0 / dt - state.fps) * 0.05;
-        }
+        state.fps.tick(now);
 
         let scale_factor = state.scale_factor();
         let camera = *state.view.camera();
@@ -802,7 +840,7 @@ impl App {
             config: &self.config,
             config_path: self.config_path.as_deref(),
             available_maps: &self.available_maps,
-            fps: state.fps,
+            fps: state.fps.value(),
             can_open_file: !self.file_dialog_open.load(Ordering::Relaxed),
             world_time,
             replay: replay_status,
@@ -877,8 +915,8 @@ struct Running {
     gui: gui::Gui,
     started_at: Instant,
     last_frame: Instant,
-    /// Smoothed for display.
-    fps: f64,
+    /// Windowed frame rate for display.
+    fps: FpsCounter,
     /// Last size change; cleared when rasterization is requested.
     labels_resized: Option<Instant>,
     /// Persistent air-contact clustering state (hysteresis across frames).
@@ -1012,7 +1050,7 @@ impl ApplicationHandler<UserEvent> for App {
             gui,
             started_at: now,
             last_frame: now,
-            fps: 0.0,
+            fps: FpsCounter::new(now),
             labels_resized: None,
             clusters: cluster::ClusterState::default(),
             last_picture: cluster::DisplayPicture::default(),
@@ -1495,5 +1533,23 @@ mod cli_tests {
                 "expected --scale {bad_scale} to fail"
             );
         }
+    }
+
+    #[test]
+    fn fps_counter_is_unbiased_under_frame_jitter() {
+        let start = Instant::now();
+        let mut counter = FpsCounter::new(start);
+        let mut t = start;
+        // Alternate 3.0 ms and 5.3333... ms intervals: true average is 4.1667 ms = 240.0 fps.
+        let mut fps = 0.0;
+        for i in 0..240 {
+            let step_us = if i % 2 == 0 { 3_000 } else { 5_333 };
+            t += Duration::from_micros(step_us);
+            fps = counter.tick(t);
+        }
+        assert!(
+            (fps - 240.0).abs() < 1.0,
+            "expected ~240 fps under alternating jitter, got {fps:.2}"
+        );
     }
 }

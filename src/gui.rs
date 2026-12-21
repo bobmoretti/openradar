@@ -427,7 +427,11 @@ fn menu_bar(
                 controller_menu(ui, status, commands);
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.weak(format!("{:.0} fps", status.fps));
+                ui.label(
+                    egui::RichText::new(format!("{:>3.0} fps", status.fps))
+                        .monospace()
+                        .weak(),
+                );
                 ui.separator();
                 let (side_text, side_color) = controller_badge(&status.config.controller);
                 ui.label(
