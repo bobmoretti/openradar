@@ -5,6 +5,7 @@
 //! [`OwnedRecord`]s through a lock-free ring buffer into a [`World`].
 
 use std::{
+    collections::VecDeque,
     io::{self, BufReader, Read, Write},
     net::{Shutdown, TcpStream, ToSocketAddrs},
     sync::{
@@ -18,7 +19,17 @@ use std::{
 use orng_acmi::{Lines, OwnedRecord, parse_line};
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 
-use crate::{World, session::{QUEUE_CAPACITY, TickStats}};
+use crate::{
+    MotionSmoother, World,
+    session::{QUEUE_CAPACITY, TickStats},
+};
+
+/// Minimum adaptive jitter/interpolation buffer for live TRTT streams (seconds).
+const LIVE_MIN_BUFFER_S: f64 = 0.18;
+/// Maximum adaptive jitter/interpolation buffer for live TRTT streams (seconds).
+const LIVE_MAX_BUFFER_S: f64 = 0.90;
+/// Short capped extrapolation fallback (seconds) while awaiting a slightly late live packet.
+const LIVE_MAX_EXTRAP_S: f32 = 0.40;
 
 pub const DEFAULT_TRTT_PORT: u16 = 42674;
 pub const TRTT_PROTO_LOW: &str = "XtraLib.Stream.0";
@@ -117,11 +128,59 @@ impl Shared {
     }
 }
 
+/// Adaptive live jitter-buffer and interpolation state (allocated only when smoothing is enabled).
+struct LiveSmoothState {
+    smoother: MotionSmoother,
+    lookahead: VecDeque<(f64, OwnedRecord)>,
+    stream_time: f64,
+    latest_frame_t: Option<f64>,
+    render_time: Option<f64>,
+    last_tick: Instant,
+    last_frame_wall: Instant,
+    ewma_frame_dt: f64,
+    rate_window_wall: Instant,
+    rate_window_sim: Option<f64>,
+    est_sim_rate: f64,
+}
+
+impl LiveSmoothState {
+    fn new(now: Instant) -> Self {
+        Self {
+            smoother: MotionSmoother::new(),
+            lookahead: VecDeque::new(),
+            stream_time: f64::NEG_INFINITY,
+            latest_frame_t: None,
+            render_time: None,
+            last_tick: now,
+            last_frame_wall: now,
+            ewma_frame_dt: 0.25,
+            rate_window_wall: now,
+            rate_window_sim: None,
+            est_sim_rate: 1.0,
+        }
+    }
+
+    fn reset(&mut self, world: &mut World, now: Instant) {
+        self.lookahead.clear();
+        self.stream_time = f64::NEG_INFINITY;
+        self.latest_frame_t = None;
+        self.render_time = None;
+        self.last_tick = now;
+        self.last_frame_wall = now;
+        self.ewma_frame_dt = 0.25;
+        self.rate_window_wall = now;
+        self.rate_window_sim = None;
+        self.est_sim_rate = 1.0;
+        self.smoother.reset(world, 0.0);
+    }
+}
+
 /// Live Tacview Real-Time Telemetry session owning a [`World`] updated by a background reader.
 pub struct LiveSession {
     endpoint: String,
     world: World,
     queue: Consumer<LiveEvent>,
+    smooth: Option<Box<LiveSmoothState>>,
     worker: Option<JoinHandle<()>>,
     shared: Arc<Shared>,
 }
@@ -151,9 +210,27 @@ impl LiveSession {
             endpoint,
             world: World::new(),
             queue,
+            smooth: None,
             worker: Some(worker),
             shared,
         })
+    }
+
+    /// Enables adaptive lookahead interpolation (with short capped extrapolation fallback) so
+    /// [`World::display_kinematics`] moves smoothly between discrete live TRTT updates.
+    pub fn enable_smoothing(&mut self) {
+        if self.smooth.is_none() {
+            let now = Instant::now();
+            let mut state = Box::new(LiveSmoothState::new(now));
+            if !self.world.entities().is_empty() {
+                let t = self.world.time();
+                state.stream_time = t;
+                state.latest_frame_t = Some(t);
+                state.render_time = Some(t);
+                state.smoother.reset(&mut self.world, t);
+            }
+            self.smooth = Some(state);
+        }
     }
 
     pub fn world(&self) -> &World {
@@ -164,19 +241,174 @@ impl LiveSession {
         &mut self.world
     }
 
-    /// Applies every record received from the live stream since the last tick.
+    /// Applies every record received from the live stream since the last tick (or advances the
+    /// adaptive lookahead interpolation buffer when smoothing is enabled).
     pub fn tick(&mut self) -> TickStats {
+        let now = Instant::now();
+        let dt = self
+            .smooth
+            .as_ref()
+            .map_or(Duration::ZERO, |s| now.saturating_duration_since(s.last_tick));
+        self.tick_at(dt, now)
+    }
+
+    /// Advances the live session using an explicit wall-clock step (useful for deterministic tests).
+    pub fn tick_at(&mut self, dt: Duration, now_wall: Instant) -> TickStats {
         let start = Instant::now();
-        let mut applied = 0;
+        let Some(mut smooth) = self.smooth.take() else {
+            let mut applied = 0;
+            while let Ok(event) = self.queue.pop() {
+                match event {
+                    LiveEvent::ResetWorld => self.world = World::new(),
+                    LiveEvent::Record(record) => {
+                        self.world.apply_owned(&record);
+                        applied += 1;
+                    }
+                }
+            }
+            return TickStats {
+                applied,
+                apply_time: start.elapsed(),
+            };
+        };
+
+        smooth.last_tick = now_wall;
+
+        // 1. Drain all newly received TCP events into the flat lookahead queue.
+        let mut prev_lookahead_len = smooth.lookahead.len();
+        let mut first_buffered_t: Option<f64> = None;
         while let Ok(event) = self.queue.pop() {
             match event {
-                LiveEvent::ResetWorld => self.world = World::new(),
+                LiveEvent::ResetWorld => {
+                    self.world = World::new();
+                    smooth.reset(&mut self.world, now_wall);
+                    prev_lookahead_len = 0;
+                    first_buffered_t = None;
+                }
                 LiveEvent::Record(record) => {
-                    self.world.apply_owned(&record);
-                    applied += 1;
+                    if let OwnedRecord::Frame(t) = record {
+                        if let Some(prev) = smooth.latest_frame_t {
+                            let frame_dt = t - prev;
+                            if frame_dt > 0.005 && frame_dt <= 3.0 {
+                                smooth.ewma_frame_dt =
+                                    smooth.ewma_frame_dt * 0.85 + frame_dt * 0.15;
+                            }
+                        }
+                        if smooth.latest_frame_t.is_none_or(|prev| t > prev) {
+                            smooth.last_frame_wall = now_wall;
+                            if let Some(win_sim) = smooth.rate_window_sim {
+                                let wall_span = now_wall
+                                    .saturating_duration_since(smooth.rate_window_wall)
+                                    .as_secs_f64();
+                                if wall_span >= 0.75 {
+                                    let sim_span = t - win_sim;
+                                    if sim_span > 0.0 {
+                                        let raw_rate = sim_span / wall_span;
+                                        smooth.est_sim_rate = if (0.90..=1.10).contains(&raw_rate) {
+                                            1.0
+                                        } else {
+                                            (smooth.est_sim_rate * 0.7 + raw_rate * 0.3)
+                                                .clamp(0.25, 64.0)
+                                        };
+                                    }
+                                    smooth.rate_window_wall = now_wall;
+                                    smooth.rate_window_sim = Some(t);
+                                }
+                            } else {
+                                smooth.rate_window_wall = now_wall;
+                                smooth.rate_window_sim = Some(t);
+                            }
+                            smooth.latest_frame_t = Some(t);
+                        }
+                        if first_buffered_t.is_none() {
+                            first_buffered_t = Some(t);
+                        }
+                        smooth.stream_time = t;
+                    }
+                    let t = smooth.stream_time;
+                    smooth.lookahead.push_back((t, record));
                 }
             }
         }
+
+        // 2. Advance the smooth live playback clock with gentle PLL slew toward the adaptive
+        //    jitter buffer target, freezing cleanly if the live host pauses.
+        let dt_s = dt.as_secs_f64().min(0.25);
+        let target_delay = (smooth.ewma_frame_dt * 1.5).clamp(LIVE_MIN_BUFFER_S, LIVE_MAX_BUFFER_S)
+            * smooth.est_sim_rate;
+        let wall_since_frame = now_wall
+            .saturating_duration_since(smooth.last_frame_wall)
+            .as_secs_f64();
+        let stall_threshold = (smooth.ewma_frame_dt * 2.5).max(1.2);
+        let stream_stalled = wall_since_frame > stall_threshold;
+
+        if let Some(latest) = smooth.latest_frame_t {
+            match &mut smooth.render_time {
+                None => {
+                    let first = first_buffered_t.unwrap_or(latest);
+                    let start_t = if latest - first > 2.5 * smooth.est_sim_rate {
+                        (latest - target_delay).max(first)
+                    } else {
+                        first
+                    };
+                    smooth.render_time = Some(start_t);
+                }
+                Some(rt) => {
+                    let lead = latest - *rt;
+                    if lead > target_delay + 2.5 * smooth.est_sim_rate || lead < -5.0 {
+                        *rt = latest - target_delay;
+                    } else if lead > 0.0 {
+                        let err = (lead - target_delay) / smooth.est_sim_rate.max(0.25);
+                        let slew = (1.0 + err * 0.65).clamp(0.75, 1.25);
+                        *rt += dt_s * smooth.est_sim_rate * slew;
+                        if stream_stalled {
+                            *rt = rt.min(latest);
+                        }
+                    } else if !stream_stalled {
+                        let max_rt = latest + LIVE_MAX_EXTRAP_S as f64 * smooth.est_sim_rate;
+                        *rt = (*rt + dt_s * smooth.est_sim_rate).min(max_rt);
+                    }
+                }
+            }
+        }
+
+        // 3. Apply every record whose timestamp is now due (`<= render_time`, plus `-inf` headers).
+        let mut applied = 0;
+        let cutoff = smooth.render_time.unwrap_or(f64::NEG_INFINITY);
+        while let Some((t, _)) = smooth.lookahead.front() {
+            if *t > cutoff {
+                break;
+            }
+            if let Some((_, record)) = smooth.lookahead.pop_front() {
+                self.world.apply_owned(&record);
+                applied += 1;
+            }
+        }
+
+        // 4. Sync smoother with authoritative world state, ingest newly arrived future records
+        //    (after all due records have been applied so partial `T=` deltas resolve cleanly),
+        //    and run the L1 hot evaluation loop.
+        let new_start = prev_lookahead_len.saturating_sub(applied);
+        if let Some(rt) = smooth.render_time {
+            smooth.smoother.sync_world(
+                &mut self.world,
+                rt,
+                smooth.lookahead.range(..new_start).map(|(t, rec)| (*t, rec)),
+            );
+            for (t, rec) in smooth.lookahead.range(new_start..) {
+                if *t > rt {
+                    smooth.smoother.ingest_lookahead(&self.world, *t, rec);
+                }
+            }
+            let max_extrap_s = if stream_stalled {
+                0.0
+            } else {
+                LIVE_MAX_EXTRAP_S
+            };
+            smooth.smoother.evaluate(&mut self.world, rt, max_extrap_s);
+        }
+
+        self.smooth = Some(smooth);
         TickStats {
             applied,
             apply_time: start.elapsed(),
@@ -665,6 +897,68 @@ mod tests {
             "2026-01-01T12:00:00Z"
         );
         assert!(session.status().lines_read >= 6);
+
+        session.disconnect();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn smoothed_live_session_interpolates_between_streamed_frames() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let server = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let payload = concat!(
+                "XtraLib.Stream.0\nTacview.RealTimeTelemetry.0\nHost SmoothBMS\n\0",
+                "FileType=text/acmi/tacview\n",
+                "FileVersion=2.2\n",
+                "0,ReferenceTime=2026-01-01T12:00:00Z,ReferenceLongitude=0,ReferenceLatitude=0\n",
+                "#1.0\n",
+                "a1,T=0|0|7620|0|0|0|500000|500000|90,Type=Air+FixedWing,CallSign=Viper11,Coalition=U.S.\n",
+                "#2.0\n",
+                "a1,T=||||||501000|500000|90\n",
+            );
+            sock.write_all(payload.as_bytes()).unwrap();
+
+            let mut b = [0u8; 1];
+            while sock.read(&mut b).unwrap_or(0) == 1 && b[0] != 0 {}
+            std::thread::sleep(Duration::from_millis(150));
+        });
+
+        let mut session = LiveSession::connect(LiveConfig {
+            host: "127.0.0.1".into(),
+            port,
+            password: String::new(),
+            client_name: "orng".into(),
+            max_retries: 1,
+            retry_delay: Duration::from_millis(50),
+            connect_timeout: Duration::from_secs(2),
+        })
+        .unwrap();
+        session.enable_smoothing();
+
+        let base = Instant::now();
+        let deadline = base + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            session.tick_at(Duration::ZERO, base);
+            if session.world().entities().len() == 1 && session.status().lines_read >= 6 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        session.world_mut().clear_dirty();
+        assert_eq!(session.world().entities().len(), 1);
+        assert_eq!(session.world().display_kinematics()[0].pos[0], 500_000.0);
+
+        // Advance smoothly into the [1.0 .. 2.0] interval: position moves strictly between 500_000 and 501_000.
+        session.tick_at(Duration::from_millis(250), base + Duration::from_millis(250));
+        session.world_mut().clear_dirty();
+        let x = session.world().display_kinematics()[0].pos[0];
+        assert!(
+            x > 500_050.0 && x < 500_950.0,
+            "expected smooth intermediate live x between 500000 and 501000, got {x}"
+        );
 
         session.disconnect();
         server.join().unwrap();

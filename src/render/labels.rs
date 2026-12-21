@@ -232,7 +232,7 @@ impl Labels {
         ];
 
         let ids = entities.ids();
-        let kinematics = entities.kinematics();
+        let kinematics = world.display_kinematics();
         let visuals = entities.visual();
         let locks = entities.locks();
 

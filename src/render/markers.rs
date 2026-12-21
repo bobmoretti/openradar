@@ -109,7 +109,7 @@ impl Markers {
         // Draw lower-priority layers (ground/other/sea/bullseye) first so air tracks, formations,
         // and missiles always sit cleanly on top.
         let ids = entities.ids();
-        let kinematics = entities.kinematics();
+        let kinematics = world.display_kinematics();
         let visuals = entities.visual();
 
         for pass_order in 0..2 {

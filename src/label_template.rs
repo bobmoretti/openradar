@@ -475,7 +475,7 @@ impl<'a> LabelContext<'a> {
     ) -> Self {
         let entities = world.entities();
         let id = entities.ids()[row];
-        let kin = entities.kinematics()[row];
+        let kin = world.display_kinematics()[row];
         let vis = entities.visual()[row];
         let flight = entities.flight()[row];
         let meta = entities.meta()[row];

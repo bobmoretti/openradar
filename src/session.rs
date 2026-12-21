@@ -73,7 +73,8 @@ pub struct Replay {
 }
 
 impl Replay {
-    pub fn new(path: &Path, session: Session, inspector: Option<orng_inspector::Host>) -> Self {
+    pub fn new(path: &Path, mut session: Session, inspector: Option<orng_inspector::Host>) -> Self {
+        session.enable_smoothing();
         Self {
             name: recording_display_name(path),
             session,
@@ -95,13 +96,18 @@ impl Replay {
         };
         if !self.ended {
             match self.session.status().playback {
-                Playback::Ended => log::info!("Replay finished"),
-                Playback::Failed(err) => log::error!("Replay failed: {err}"),
-                _ => return keep_running,
+                Playback::Ended => {
+                    log::info!("Replay finished");
+                    self.ended = true;
+                }
+                Playback::Failed(err) => {
+                    log::error!("Replay failed: {err}");
+                    self.ended = true;
+                }
+                _ => (),
             }
-            self.ended = true;
         }
-        // The markers are drawn afresh every frame, so nothing consumes the change tracking.
+        // Clear dirty tracking after both the smoother and optional inspector have consumed it.
         self.session.world_mut().clear_dirty();
         keep_running
     }

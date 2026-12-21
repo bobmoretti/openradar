@@ -419,17 +419,18 @@ pub fn resolve_visual_with(
 /// Finds the active bullseye world position, preferring Falcon BMS's canonical ID.
 pub fn find_bullseye(world: &World) -> Option<[f32; 2]> {
     let entities = world.entities();
+    let kinematics = world.display_kinematics();
     if let Some(row) = entities.row_of(BMS_BULLSEYE_ID)
         && entities.visual()[row].kind.contains(Kind::BULLSEYE)
     {
-        return Some(entities.kinematics()[row].pos);
+        return Some(kinematics[row].pos);
     }
     entities
         .visual()
         .iter()
         .enumerate()
         .find(|(_, v)| v.kind.contains(Kind::BULLSEYE))
-        .map(|(row, _)| entities.kinematics()[row].pos)
+        .map(|(row, _)| kinematics[row].pos)
 }
 
 /// Effective magnetic variation in degrees (positive East, negative West), or `0.0` when true north
@@ -565,7 +566,7 @@ pub fn snapshot_track(
 ) -> Option<TrackSnapshot> {
     let entities = world.entities();
     let row = entities.row_of(id)?;
-    let kin = entities.kinematics()[row];
+    let kin = world.display_kinematics()[row];
     let vis = entities.visual()[row];
     let flight = entities.flight()[row];
     let meta = entities.meta()[row];

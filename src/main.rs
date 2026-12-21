@@ -436,7 +436,8 @@ impl App {
         }
         let live_cfg = live_config_from_server(server);
         match LiveSession::connect(live_cfg) {
-            Ok(live) => {
+            Ok(mut live) => {
+                live.enable_smoothing();
                 log::info!(
                     "Starting live telemetry session to {}:{}",
                     server.address,
@@ -1368,7 +1369,10 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
             match LiveSession::connect(live_config_from_server(&server)) {
-                Ok(live) => Some(ActiveSession::Live(Box::new(live))),
+                Ok(mut live) => {
+                    live.enable_smoothing();
+                    Some(ActiveSession::Live(Box::new(live)))
+                }
                 Err(err) => {
                     eprintln!("orng: can't start telemetry client: {err}");
                     return ExitCode::from(2);
@@ -1377,7 +1381,10 @@ fn main() -> ExitCode {
         }
         (None, None) if config.server.autoconnect => {
             match LiveSession::connect(live_config_from_server(&config.server)) {
-                Ok(live) => Some(ActiveSession::Live(Box::new(live))),
+                Ok(mut live) => {
+                    live.enable_smoothing();
+                    Some(ActiveSession::Live(Box::new(live)))
+                }
                 Err(err) => {
                     log::error!("Autoconnect failed to start telemetry client: {err}");
                     None

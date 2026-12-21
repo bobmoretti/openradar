@@ -75,6 +75,18 @@ pub struct Handle {
     generation: u32,
 }
 
+impl Handle {
+    #[inline]
+    pub(crate) fn slot_index(self) -> usize {
+        self.slot as usize
+    }
+
+    #[inline]
+    pub(crate) fn generation(self) -> u32 {
+        self.generation
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Slot {
     row: u32,
@@ -212,6 +224,16 @@ impl Entities {
 
     pub fn dirty(&self) -> &Dirty {
         &self.dirty
+    }
+
+    #[inline]
+    pub(crate) fn flags(&self) -> &[u8] {
+        &self.flags
+    }
+
+    #[inline]
+    pub(crate) fn slot_count(&self) -> usize {
+        self.slots.len()
     }
 
     pub fn row_of(&self, id: ObjectId) -> Option<usize> {

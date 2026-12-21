@@ -136,7 +136,7 @@ impl DisplayPicture {
             .get(row)
             .copied()
             .flatten()
-            .unwrap_or_else(|| world.entities().kinematics()[row].pos)
+            .unwrap_or_else(|| world.display_kinematics()[row].pos)
     }
 
     /// Picks the nearest visible individual track or cluster to `cursor_px`.
@@ -149,7 +149,7 @@ impl DisplayPicture {
     ) -> Option<PickTarget> {
         let entities = world.entities();
         let ids = entities.ids();
-        let kinematics = entities.kinematics();
+        let kinematics = world.display_kinematics();
         let visuals = entities.visual();
 
         let mut best: Option<(PickTarget, f64)> = None;
@@ -231,7 +231,7 @@ impl ClusterState {
         pic.tier = tier;
 
         let ids = entities.ids();
-        let kinematics = entities.kinematics();
+        let kinematics = world.display_kinematics();
         let visuals = entities.visual();
         let flights = entities.flight();
 

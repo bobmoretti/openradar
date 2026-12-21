@@ -448,7 +448,7 @@ fn build_tactical_overlays(
         let radius_px = markers::base_radius_px(radar, scale_factor);
         let entities = world.entities();
         let ids = entities.ids();
-        let kinematics = entities.kinematics();
+        let kinematics = world.display_kinematics();
         let visuals = entities.visual();
         for &row in &picture.single_rows {
             let kin = kinematics[row];
@@ -520,7 +520,7 @@ fn emit_track_trails(
     circles: &mut Vec<CircleInstance>,
     lines: &mut Vec<LineInstance>,
 ) {
-    let now = world.time();
+    let now = world.display_time();
     if !now.is_finite() {
         return;
     }
@@ -534,7 +534,7 @@ fn emit_track_trails(
 
     let entities = world.entities();
     let ids = entities.ids();
-    let kinematics = entities.kinematics();
+    let kinematics = world.display_kinematics();
     let visuals = entities.visual();
 
     let mut emit_for = |id: ObjectId,

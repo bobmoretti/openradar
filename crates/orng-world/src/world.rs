@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use orng_acmi::{Extra, Fields, Global, Numbers, ObjectId, OwnedRecord, Record, unescape};
 
 use crate::{
-    Entities, Interner, Kind, Projection, Sym, TrailHistory,
+    Entities, Interner, Kind, Kinematics, Projection, Sym, TrailHistory,
     entities::{HAS_HEADING, HAS_UV},
 };
 
@@ -46,7 +46,7 @@ const EVENT_HISTORY: usize = 64;
 /// Battlefield state at the current recording time.
 #[derive(Debug, Clone, Default)]
 pub struct World {
-    entities: Entities,
+    pub(crate) entities: Entities,
     strings: Interner,
     time: f64,
     globals: Globals,
@@ -56,6 +56,12 @@ pub struct World {
     locks_stale: bool,
     events: VecDeque<EventLog>,
     trails: TrailHistory,
+    /// Optional per-frame interpolated/extrapolated kinematics (1:1 with `entities.kinematics()`).
+    /// Empty unless motion smoothing is active, so headless indexing and keyframe clones pay zero
+    /// heap cost.
+    pub(crate) display_kin: Vec<Kinematics>,
+    /// Continuous render timestamp corresponding to `display_kin`, or `None` when unsmoothed.
+    pub(crate) display_time: Option<f64>,
 }
 
 impl World {
@@ -78,6 +84,30 @@ impl World {
     /// Seconds since the recording's reference time.
     pub fn time(&self) -> f64 {
         self.time
+    }
+
+    /// Continuous display timestamp (seconds) matching [`Self::display_kinematics`], falling back
+    /// to [`Self::time`] when motion smoothing is inactive.
+    #[inline]
+    pub fn display_time(&self) -> f64 {
+        self.display_time.unwrap_or(self.time)
+    }
+
+    /// Smoothed kinematics for rendering, labels, clustering, and picking (1:1 row-indexed with
+    /// `self.entities().kinematics()`). Falls back to authoritative kinematics when smoothing is
+    /// inactive.
+    #[inline]
+    pub fn display_kinematics(&self) -> &[Kinematics] {
+        if self.display_kin.len() == self.entities.len() {
+            &self.display_kin
+        } else {
+            self.entities.kinematics()
+        }
+    }
+
+    #[inline]
+    pub(crate) fn projection(&self) -> Option<Projection> {
+        self.projection
     }
 
     pub fn globals(&self) -> &Globals {

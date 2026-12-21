@@ -146,7 +146,7 @@ pub fn collect_hostile_fixed_wing(
 ) -> Vec<HostileGroup> {
     let entities = world.entities();
     let ids = entities.ids();
-    let kinematics = entities.kinematics();
+    let kinematics = world.display_kinematics();
     let visuals = entities.visual();
     let flights = entities.flight();
     let metas = entities.meta();
@@ -381,7 +381,7 @@ pub fn evaluate_gci_alerts(
 
     let entities = world.entities();
     let ids = entities.ids();
-    let kinematics = entities.kinematics();
+    let kinematics = world.display_kinematics();
     let visuals = entities.visual();
     let flights = entities.flight();
     let metas = entities.meta();

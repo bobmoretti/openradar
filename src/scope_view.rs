@@ -185,7 +185,7 @@ pub fn member_row(
 ) -> Option<gui::GroupMemberRow> {
     let entities = world.entities();
     let row = entities.row_of(id)?;
-    let kin = entities.kinematics()[row];
+    let kin = world.display_kinematics()[row];
     let vis = entities.visual()[row];
     let flight = entities.flight()[row];
     let meta = entities.meta()[row];
@@ -320,7 +320,7 @@ fn evaluate_group_threats(
         return (group.pos, Vec::new());
     }
     let entities = world.entities();
-    let kinematics = entities.kinematics();
+    let kinematics = world.display_kinematics();
     let visuals = entities.visual();
     let flights = entities.flight();
     let mut sum_pos = DVec2::ZERO;
@@ -393,7 +393,7 @@ fn build_track_hover_card(
     if aff == tactical::Affiliation::Hostile {
         return (None, None);
     }
-    let kin = entities.kinematics()[row];
+    let kin = world.display_kinematics()[row];
     let flight = entities.flight()[row];
     let meta = entities.meta()[row];
     let ref_pos = DVec2::new(kin.pos[0] as f64, kin.pos[1] as f64);
@@ -486,7 +486,7 @@ pub fn build_group_snapshot(
         let Some(row) = entities.row_of(id) else {
             continue;
         };
-        let pos = entities.kinematics()[row].pos;
+        let pos = world.display_kinematics()[row].pos;
         sum_x += pos[0] as f64;
         sum_y += pos[1] as f64;
         let vis = entities.visual()[row];

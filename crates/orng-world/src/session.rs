@@ -6,6 +6,7 @@
 //! timestamp forward or backward in milliseconds without re-reading disk.
 
 use std::{
+    collections::VecDeque,
     io::{self, BufRead, BufReader, Write},
     path::{Path, PathBuf},
     sync::{
@@ -20,11 +21,21 @@ use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
 use orng_acmi::{Lines, OwnedRecord, Record, parse_line};
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 
-use crate::{Kind, World, source};
+use crate::{Kind, MotionSmoother, World, source};
 
 /// Records the reader may parse ahead of the clock (~1.8 MB; about 4 s of a busy recording at
 /// 16x). When full, the reader waits; records are never dropped.
 pub const QUEUE_CAPACITY: usize = 16 * 1024;
+
+/// Maximum lookahead records buffered ahead of `sim_now` when motion smoothing is enabled.
+const MAX_LOOKAHEAD_RECORDS: usize = QUEUE_CAPACITY / 2;
+/// Base lookahead time horizon (seconds) ahead of `sim_now` for exact per-entity interpolation.
+const BASE_LOOKAHEAD_HORIZON_S: f64 = 1.5;
+/// Maximum lookahead time horizon (seconds) at high playback speeds.
+const MAX_LOOKAHEAD_HORIZON_S: f64 = 4.0;
+/// Short capped extrapolation fallback (seconds) for sparse entities whose update gap exceeds
+/// the lookahead horizon.
+const REPLAY_MAX_EXTRAP_S: f32 = 0.5;
 
 pub const MIN_SPEED: f64 = 0.25;
 pub const MAX_SPEED: f64 = 64.0;
@@ -147,6 +158,8 @@ pub struct Session {
     path: PathBuf,
     world: World,
     queue: Consumer<Item>,
+    lookahead: VecDeque<Item>,
+    smoother: Option<MotionSmoother>,
     reader: Option<JoinHandle<()>>,
     reader_shared: Arc<ReaderStats>,
     indexer: Option<JoinHandle<()>>,
@@ -184,6 +197,8 @@ impl Session {
             path,
             world: World::new(),
             queue,
+            lookahead: VecDeque::new(),
+            smoother: None,
             reader: Some(reader),
             reader_shared,
             indexer,
@@ -195,6 +210,19 @@ impl Session {
             paused: false,
             finished: None,
         })
+    }
+
+    /// Enables cache-friendly per-entity lookahead interpolation (with short capped extrapolation
+    /// fallback) so [`World::display_kinematics`] moves smoothly between discrete ACMI frames.
+    pub fn enable_smoothing(&mut self) {
+        if self.smoother.is_none() {
+            let mut smoother = MotionSmoother::new();
+            if !self.world.entities().is_empty() {
+                let t = self.sim_now.unwrap_or_else(|| self.world.time());
+                smoother.reset(&mut self.world, t);
+            }
+            self.smoother = Some(smoother);
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -259,6 +287,7 @@ impl Session {
 
         let target = target_time.clamp(start, end);
         self.stop_reader();
+        self.lookahead.clear();
 
         // Find the latest segment whose start_time <= target.
         let seg_idx = index
@@ -304,6 +333,9 @@ impl Session {
 
         self.world = world;
         self.sim_now = Some(target);
+        if let Some(smoother) = &mut self.smoother {
+            smoother.reset(&mut self.world, target);
+        }
 
         let next_cursor = if let Some(line) = resume_line {
             Some(ResumeCursor {
@@ -352,6 +384,102 @@ impl Session {
         }
 
         let mut applied = 0;
+        if self.smoother.is_some() {
+            // 1. Apply all due records from the lookahead buffer first.
+            while let Some(front) = self.lookahead.front() {
+                let now = self.sim_now.unwrap_or(f64::NEG_INFINITY);
+                match front {
+                    Item::Record(t, _) if *t > now && self.sim_now.is_none() => {
+                        self.sim_now = Some(*t);
+                    }
+                    Item::Record(t, _) if *t > now => break,
+                    Item::Record(..) => {
+                        if let Some(Item::Record(_, record)) = self.lookahead.pop_front() {
+                            self.world.apply_owned(&record);
+                            applied += 1;
+                        }
+                    }
+                    Item::End => {
+                        let _ = self.lookahead.pop_front();
+                        self.finished = Some(Playback::Ended);
+                    }
+                    Item::Failed(_) => {
+                        if let Some(Item::Failed(message)) = self.lookahead.pop_front() {
+                            self.finished = Some(Playback::Failed(message));
+                        }
+                    }
+                }
+            }
+
+            // 2. If the lookahead emptied (e.g. startup or high-speed jump), drain remaining due
+            //    items directly from the reader ring buffer.
+            if self.lookahead.is_empty() {
+                applied += self.drain_due_from_queue();
+            }
+
+            if self.finished.is_some() {
+                self.sim_now = Some(self.world.time());
+            }
+
+            // 3. Sync smoother with authoritative world updates, top up lookahead, and evaluate
+            //    the L1-resident `InterpSeg` array into `world.display_kin`.
+            if let (Some(smoother), Some(now)) = (self.smoother.as_mut(), self.sim_now) {
+                smoother.sync_world(
+                    &mut self.world,
+                    now,
+                    self.lookahead.iter().filter_map(|item| match item {
+                        Item::Record(t, rec) => Some((*t, rec)),
+                        _ => None,
+                    }),
+                );
+
+                if self.finished.is_none() {
+                    let horizon = now
+                        + (BASE_LOOKAHEAD_HORIZON_S * self.speed.max(1.0))
+                            .clamp(BASE_LOOKAHEAD_HORIZON_S, MAX_LOOKAHEAD_HORIZON_S);
+                    while self.lookahead.len() < MAX_LOOKAHEAD_RECORDS {
+                        let should_pull = match self.queue.peek() {
+                            Ok(Item::Record(t, _)) => *t <= horizon,
+                            Ok(Item::End | Item::Failed(_)) => true,
+                            Err(_) => false,
+                        };
+                        if !should_pull {
+                            break;
+                        }
+                        let Ok(item) = self.queue.pop() else {
+                            break;
+                        };
+                        if let Item::Record(t, ref rec) = item
+                            && t > now
+                        {
+                            smoother.ingest_lookahead(&self.world, t, rec);
+                        }
+                        self.lookahead.push_back(item);
+                    }
+                }
+
+                let max_extrap_s = if self.paused || self.finished.is_some() {
+                    0.0
+                } else {
+                    REPLAY_MAX_EXTRAP_S
+                };
+                smoother.evaluate(&mut self.world, now, max_extrap_s);
+            }
+        } else {
+            applied += self.drain_due_from_queue();
+            if self.finished.is_some() {
+                // Freeze the clock at the last frame instead of running past the end.
+                self.sim_now = Some(self.world.time());
+            }
+        }
+        TickStats {
+            applied,
+            apply_time: start.elapsed(),
+        }
+    }
+
+    fn drain_due_from_queue(&mut self) -> usize {
+        let mut applied = 0;
         while let Ok(item) = self.queue.peek() {
             let now = self.sim_now.unwrap_or(f64::NEG_INFINITY);
             match item {
@@ -375,14 +503,7 @@ impl Session {
                 }
             }
         }
-        if self.finished.is_some() {
-            // Freeze the clock at the last frame instead of running past the end.
-            self.sim_now = Some(self.world.time());
-        }
-        TickStats {
-            applied,
-            apply_time: start.elapsed(),
-        }
+        applied
     }
 
     pub fn status(&self) -> Status {
@@ -405,7 +526,7 @@ impl Session {
             end_time,
             indexed,
             speed: self.speed,
-            queued: self.queue.slots(),
+            queued: self.queue.slots() + self.lookahead.len(),
             lines_read: self.reader_shared.lines.load(Ordering::Relaxed),
             parse_errors: self.reader_shared.parse_errors.load(Ordering::Relaxed),
         }
@@ -947,6 +1068,51 @@ mod tests {
         let start = Instant::now();
         drop(s);
         assert!(start.elapsed() < Duration::from_secs(1));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn smoothed_replay_interpolates_between_frames_and_resets_on_seek() {
+        let text = "FileType=text/acmi/tacview\nFileVersion=2.2\n\
+                    0,ReferenceLongitude=0,ReferenceLatitude=0\n\
+                    #10.0\na1,T=0|0|5000|0|0|0|1000|2000|350,Type=Air+FixedWing,CAS=200\n\
+                    #11.0\na1,T=||||||1200|2000|10\n\
+                    #12.0\na1,T=||||||1400|2000|30\n";
+        let path = recording("smooth", text);
+        let mut s = Session::open(&path).unwrap();
+        s.enable_smoothing();
+        // Wait until the reader has queued all frames and #10.0 is applied.
+        tick_until(&mut s, Duration::ZERO, |s| {
+            s.world().entities().len() == 1 && s.status().lines_read >= 9
+        });
+        // One zero-dt tick ensures #11.0/#12.0 are pulled into lookahead once parsed.
+        s.tick(Duration::ZERO);
+        s.world_mut().clear_dirty();
+
+        // Advance halfway between #10.0 and #11.0: authoritative world stays at 1000,
+        // while display_kinematics smoothly reaches 1100 and heading 0/360.
+        s.tick(Duration::from_millis(500));
+        s.world_mut().clear_dirty();
+        assert_eq!(s.world().entities().kinematics()[0].pos[0], 1000.0);
+        let dk = s.world().display_kinematics()[0];
+        assert!((dk.pos[0] - 1100.0).abs() < 1e-2, "got {:?}", dk.pos);
+        let hdg_err = ((dk.heading - 0.0).rem_euclid(360.0)).min(360.0 - (dk.heading - 0.0).rem_euclid(360.0));
+        assert!(hdg_err < 1e-2, "heading={}", dk.heading);
+        assert!((s.world().display_time() - 10.5).abs() < 1e-6);
+
+        // Advance to t=11.5 (between #11.0 and #12.0): display reaches 1300, heading 20.
+        s.tick(Duration::from_secs(1));
+        s.world_mut().clear_dirty();
+        let dk2 = s.world().display_kinematics()[0];
+        assert!((dk2.pos[0] - 1300.0).abs() < 1e-2, "got {:?}", dk2.pos);
+        assert!((dk2.heading - 20.0).abs() < 1e-2, "heading={}", dk2.heading);
+
+        // Seek back to 10.0 once indexed: display snaps cleanly to exact seek state.
+        tick_until(&mut s, Duration::ZERO, |s| s.is_indexed());
+        assert!(s.seek(10.0));
+        assert_eq!(s.world().display_kinematics()[0].pos[0], 1000.0);
+
+        drop(s);
         std::fs::remove_file(path).unwrap();
     }
 
