@@ -44,6 +44,7 @@ serde_ignored = "0.1.14"
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 thiserror = "2.0.21"
 toml = "1.2.1"
+toml-scaffold = "0.4.0"
 toml_edit = "0.25.19"
 winit = { version = "0.30.13", features = ["serde"] }
 

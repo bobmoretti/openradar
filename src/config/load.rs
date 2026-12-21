@@ -5,12 +5,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::Config;
+use super::template::default_template;
 
 const FILE_NAME: &str = "config.toml";
 const SCHEMA_FILE_NAME: &str = "config.schema.json";
-
-/// Template for new configuration files, with default values and comments.
-pub(super) const TEMPLATE: &str = include_str!("default.toml");
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -118,7 +116,7 @@ fn create(path: &Path) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    fs::write(path, TEMPLATE)
+    fs::write(path, default_template())
 }
 
 fn write_schema(path: &Path) -> io::Result<()> {
@@ -142,7 +140,7 @@ mod tests {
 
     #[test]
     fn template_is_the_defaults() {
-        let (config, unknown) = parse(TEMPLATE).unwrap();
+        let (config, unknown) = parse(default_template()).unwrap();
         assert_eq!(config, Config::default());
         assert_eq!(unknown, Vec::<String>::new());
         config.check().unwrap();
@@ -231,7 +229,10 @@ mod tests {
         let root = std::env::temp_dir().join(format!("orng-config-open-{}", std::process::id()));
         let location = choose(None, None, Some(&root)).unwrap();
         assert_eq!(open(&location).unwrap(), Config::default());
-        assert_eq!(fs::read_to_string(&location.path).unwrap(), TEMPLATE);
+        assert_eq!(
+            fs::read_to_string(&location.path).unwrap(),
+            default_template()
+        );
         assert!(root.join(SCHEMA_FILE_NAME).is_file());
 
         let missing = choose(Some(&root.join("nope.toml")), None, None).unwrap();

@@ -8,6 +8,7 @@
 mod load;
 mod save;
 mod schema;
+mod template;
 mod types;
 mod watch;
 

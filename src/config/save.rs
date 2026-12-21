@@ -6,7 +6,8 @@ use std::path::Path;
 use toml_edit::{DocumentMut, Item, Table, TableLike};
 
 use super::Config;
-use super::load::{Error, TEMPLATE};
+use super::load::Error;
+use super::template::default_template;
 
 /// Updates the file at `path` to hold `config`. Only the settings whose values differ from
 /// what the file already says are touched, so comments, ordering and settings left at
@@ -14,7 +15,7 @@ use super::load::{Error, TEMPLATE};
 pub fn save(path: &Path, config: &Config) -> Result<(), Error> {
     let existing = match fs::read_to_string(path) {
         Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => TEMPLATE.to_owned(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => default_template().to_owned(),
         Err(source) => {
             return Err(Error::Read {
                 path: path.to_owned(),
@@ -145,8 +146,9 @@ mod tests {
 
     #[test]
     fn unchanged_config_leaves_the_file_alone() {
-        assert_eq!(merged(TEMPLATE, &Config::default()).unwrap(), TEMPLATE);
-        let crlf_template = TEMPLATE.replace('\n', "\r\n");
+        let template = default_template();
+        assert_eq!(merged(template, &Config::default()).unwrap(), template);
+        let crlf_template = template.replace('\n', "\r\n");
         assert_eq!(
             merged(&crlf_template, &Config::default()).unwrap(),
             crlf_template

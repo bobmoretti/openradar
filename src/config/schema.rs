@@ -12,7 +12,9 @@ use super::types::{
     KeyChord, MouseButton, NorthMode, TrailScope, TrailStyle, Vsync,
 };
 
-/// OpenRadar NG settings.
+/// OpenRadar NG settings. Changes apply as soon as this file is saved, and changes made in
+/// the app's settings window are written back here.
+/// Every setting is optional; delete a line to go back to its built-in default.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, Validate)]
 #[serde(default)]
 #[schemars(deny_unknown_fields)]
@@ -52,7 +54,11 @@ pub struct Config {
     #[garde(dive)]
     pub mouse: Mouse,
     /// Map names and theater sizes, keyed by asset path.
-    /// Use for custom maps or to override built-in metadata.
+    /// Use for custom maps or to override built-in metadata, for example:
+    ///
+    /// [maps."maps/Nevada.png"]
+    /// name = "Nevada (my chart)"
+    /// size_km = 1024.0
     #[garde(skip)]
     pub maps: BTreeMap<String, MapInfo>,
 }
@@ -119,7 +125,6 @@ impl Config {
     }
 }
 
-/// The theater map.
 /// Tacview Real-Time Telemetry (TRTT) server settings for live GCI operations.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Validate)]
 #[serde(default)]
@@ -189,6 +194,7 @@ impl Default for Controller {
     }
 }
 
+/// The theater map.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Validate)]
 #[serde(default)]
 #[schemars(deny_unknown_fields)]
@@ -356,8 +362,8 @@ pub struct Trails {
 impl Default for Trails {
     fn default() -> Self {
         Self {
-            style: TrailStyle::Line,
-            scope: TrailScope::AllAirAndMissiles,
+            style: TrailStyle::default(),
+            scope: TrailScope::default(),
             duration_s: 60.0,
             line_width: 1.6,
             dot_interval_s: 5.0,
@@ -376,10 +382,10 @@ impl Default for Radar {
             bullseye_dynamic_grid: true,
             bullseye_rings: 6,
             bullseye_ring_nm: 20.0,
-            bullseye_pointer: BullseyePointer::Both,
-            bullseye_labels: BullseyeLabelMode::Sticky,
-            color_mode: ColorMode::Affiliation,
-            icon_set: IconSet::Modern,
+            bullseye_pointer: BullseyePointer::default(),
+            bullseye_labels: BullseyeLabelMode::default(),
+            color_mode: ColorMode::default(),
+            icon_set: IconSet::default(),
             colors: RadarColors::default(),
         }
     }
@@ -481,7 +487,7 @@ impl Default for Threats {
             alerts_enabled: true,
             alert_threshold: 65,
             max_alerts: 8,
-            alert_beacons: AlertBeacons::Edge,
+            alert_beacons: AlertBeacons::default(),
         }
     }
 }
@@ -877,7 +883,8 @@ impl CategoryLabels {
     }
 }
 
-/// Custom per-category contact label templates.
+/// Custom per-category contact label templates (edited visually in View -> Label Editor).
+/// Slots: top_left, top, top_right, left, right, bottom_left, bottom, bottom_right.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Validate)]
 #[serde(default)]
 #[schemars(deny_unknown_fields)]
@@ -952,6 +959,7 @@ impl Default for LabelsConfig {
     }
 }
 
+/// Graphics and display synchronization settings.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, Validate)]
 #[serde(default)]
 #[schemars(deny_unknown_fields)]
@@ -1099,7 +1107,8 @@ pub enum Action {
 }
 
 /// Keyboard bindings. Each action takes a list of keys, any of which triggers it; an empty
-/// list unbinds it.
+/// list unbinds it. Keys use W3C key codes (KeyA, Digit1, ArrowLeft, NumpadAdd, Minus, Equal,
+/// Home, F5, ...) and can carry modifiers ("Ctrl+Home", "Shift+ArrowLeft").
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Validate)]
 #[serde(default)]
 #[schemars(deny_unknown_fields)]
@@ -1228,6 +1237,7 @@ impl Default for Keys {
     }
 }
 
+/// Mouse interaction and contact hover behavior.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Validate)]
 #[serde(default)]
 #[schemars(deny_unknown_fields)]
@@ -1244,7 +1254,7 @@ impl Default for Mouse {
     fn default() -> Self {
         Self {
             pan_buttons: vec![MouseButton::Right, MouseButton::Middle],
-            hover_follow: HoverFollow::Off,
+            hover_follow: HoverFollow::default(),
         }
     }
 }

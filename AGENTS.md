@@ -14,7 +14,7 @@ description: Workspace rules for orng (jj VCS, egui menu/HUD conventions, config
 
 ## Architecture & Config Invariants
 - **Live GCI compatibility**: Design tactical, overlay, and inspection features against `&World` / `&Camera` so they work identically for both live Tacview TRTT streams and file replays.
-- **Config template sync**: Whenever adding or changing defaults in `src/config/schema.rs`, update `src/config/default.toml` to match (`config::load::tests::template_is_the_defaults` verifies exact equality).
+- **Single-source config defaults**: Defaults live solely in `src/config/types.rs` (`#[default]` on enums) and `src/config/schema.rs` (`Default` impls, delegating to `Default::default()` for enums); the commented `config.toml` template is generated directly from `Config::default()` and `Config::json_schema()` in `src/config/template.rs`.
 - **Modular structure**: Keep `src/main.rs` as a thin shell; place new subsystems in dedicated modules (`dialogs`, `session`, `interaction`, `scope_view`, `gui/*`, `render/*`) or workspace crates.
 
 ## Windows Build & Test Notes
