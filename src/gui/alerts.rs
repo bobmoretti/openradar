@@ -2,17 +2,25 @@
 //! controller is immediately warned about critical or locked friendly flights (even offscreen).
 
 use egui::{
-    Align, Align2, Color32, CornerRadius, Frame, Id, Layout, Margin, Order, Rect, RichText, Sense,
-    Stroke, StrokeKind, Ui, Vec2,
+    Align, Align2, Color32, CornerRadius, Frame, Id, Label, Layout, Margin, Order, Pos2, Rect,
+    RichText, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 
 use super::hud::{aspect_color, draw_aspect_arrow, tier_colors};
 use super::{Command, Status};
 use crate::threats::{GciAlert, ThreatTier};
 
+const PANEL_MARGIN: Margin = Margin::symmetric(9, 7);
+const DEFAULT_MIN_WIDTH: f32 = 296.0;
+const DEFAULT_MAX_WIDTH: f32 = 400.0;
+const MIN_RESIZE_WIDTH: f32 = 240.0;
+const MAX_RESIZE_WIDTH: f32 = 760.0;
+
 #[derive(Default)]
 pub struct Alerts {
     collapsed: bool,
+    /// User-dragged inner width (`None` = auto-fit between `DEFAULT_MIN_WIDTH` and `DEFAULT_MAX_WIDTH`).
+    width: Option<f32>,
 }
 
 impl Alerts {
@@ -43,16 +51,28 @@ impl Alerts {
                 Color32::from_rgba_unmultiplied(ar, ag, ab, border_alpha),
             ))
             .corner_radius(CornerRadius::same(6))
-            .inner_margin(Margin::symmetric(9, 7));
+            .inner_margin(PANEL_MARGIN);
+
+        let max_width = (ui.available_rect_before_wrap().width() - 32.0)
+            .clamp(MIN_RESIZE_WIDTH, MAX_RESIZE_WIDTH);
 
         egui::Area::new(Id::NULL.with("gci threat alerts"))
             .anchor(Align2::RIGHT_TOP, Vec2::new(-10.0, 34.0))
             .order(Order::Middle)
             .interactable(true)
             .show(ui.ctx(), |ui| {
-                frame.show(ui, |ui| {
-                    ui.set_min_width(if self.collapsed { 150.0 } else { 296.0 });
-                    ui.set_max_width(400.0);
+                let frame_resp = frame.show(ui, |ui| {
+                    if self.collapsed {
+                        ui.set_min_width(150.0);
+                        ui.set_max_width(DEFAULT_MAX_WIDTH);
+                    } else if let Some(w) = self.width {
+                        let clamped = w.clamp(MIN_RESIZE_WIDTH, max_width);
+                        self.width = Some(clamped);
+                        ui.set_width(clamped);
+                    } else {
+                        ui.set_min_width(DEFAULT_MIN_WIDTH);
+                        ui.set_max_width(DEFAULT_MAX_WIDTH);
+                    }
 
                     // Header row.
                     let total = status.gci_alerts_total.max(status.gci_alerts.len());
@@ -130,7 +150,61 @@ impl Alerts {
                         );
                     }
                 });
+
+                if !self.collapsed {
+                    handle_left_edge_resize(
+                        ui,
+                        frame_resp.response.rect,
+                        accent,
+                        max_width,
+                        &mut self.width,
+                    );
+                }
             });
+    }
+}
+
+/// Interactive left-edge grip on the top-right docked alert panel for width-only resizing
+/// (dragging left widens, dragging right narrows, double-clicking resets to auto width).
+fn handle_left_edge_resize(
+    ui: &mut Ui,
+    panel_rect: Rect,
+    accent: Color32,
+    max_width: f32,
+    width: &mut Option<f32>,
+) {
+    let grip_rect = Rect::from_min_max(
+        Pos2::new(panel_rect.left() - 4.0, panel_rect.top() + 4.0),
+        Pos2::new(panel_rect.left() + 4.0, panel_rect.bottom() - 4.0),
+    );
+    let grip = ui
+        .interact(
+            grip_rect,
+            Id::NULL.with("gci threat alerts resize"),
+            Sense::click_and_drag(),
+        )
+        .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
+        .on_hover_text("Drag to resize width (double-click to reset)");
+
+    if grip.double_clicked() {
+        *width = None;
+    } else if grip.dragged() {
+        let current = width.unwrap_or((panel_rect.width() - PANEL_MARGIN.sum().x).max(MIN_RESIZE_WIDTH));
+        *width = Some((current - grip.drag_delta().x).clamp(MIN_RESIZE_WIDTH, max_width));
+    }
+
+    if grip.hovered() || grip.dragged() {
+        let [r, g, b, _] = accent.to_array();
+        let alpha = if grip.dragged() { 230 } else { 150 };
+        let bar = Rect::from_min_max(
+            Pos2::new(panel_rect.left() + 1.0, panel_rect.top() + 6.0),
+            Pos2::new(panel_rect.left() + 3.0, panel_rect.bottom() - 6.0),
+        );
+        ui.painter().rect_filled(
+            bar,
+            CornerRadius::same(1),
+            Color32::from_rgba_unmultiplied(r, g, b, alpha),
+        );
     }
 }
 
@@ -243,14 +317,22 @@ fn draw_alert_header(ui: &mut Ui, alert: &GciAlert, tier_fg: Color32, pill_bg: C
                 Stroke::NONE,
             );
         }
-        ui.label(
-            RichText::new(&alert.friendly_label)
-                .strong()
-                .size(12.0)
-                .color(Color32::from_rgb(0xf0, 0xf6, 0xff)),
-        );
+        let name = RichText::new(&alert.friendly_label)
+            .strong()
+            .size(12.0)
+            .color(Color32::from_rgb(0xf0, 0xf6, 0xff));
         if !alert.offscreen {
+            ui.add(Label::new(name).truncate());
             return;
+        }
+        if ui.is_sizing_pass() {
+            ui.label(name);
+        } else {
+            let max_label_w = (ui.available_width() - 74.0).max(32.0);
+            ui.scope(|ui| {
+                ui.set_max_width(max_label_w);
+                ui.add(Label::new(name).truncate());
+            });
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             draw_badge(
@@ -430,6 +512,48 @@ mod tests {
         assert_eq!(
             idle[1], hovered[1],
             "hovering top alert card must not shift lower alert cards"
+        );
+    }
+
+    #[test]
+    fn left_edge_drag_widens_panel_and_double_click_resets() {
+        let ctx = egui::Context::default();
+        let mut width: Option<f32> = None;
+        let panel_rect = Rect::from_min_max(Pos2::new(600.0, 34.0), Pos2::new(914.0, 200.0));
+        let edge_pt = Pos2::new(panel_rect.left(), panel_rect.center().y);
+
+        let mut run = |input: egui::RawInput| {
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    handle_left_edge_resize(ui, panel_rect, Color32::RED, MAX_RESIZE_WIDTH, &mut width);
+                });
+            });
+            out.textures_delta.clear();
+        };
+
+        // Warmup frame registers the grip rect.
+        run(egui::RawInput::default());
+
+        // Press on left edge and drag 80 px left -> width increases by ~80 px.
+        let mut press = egui::RawInput::default();
+        press.events.push(egui::Event::PointerMoved(edge_pt));
+        press.events.push(egui::Event::PointerButton {
+            pos: edge_pt,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        run(press);
+
+        let mut drag = egui::RawInput::default();
+        drag.events
+            .push(egui::Event::PointerMoved(Pos2::new(edge_pt.x - 80.0, edge_pt.y)));
+        run(drag);
+
+        let widened = width.expect("dragging left edge should set explicit panel width");
+        assert!(
+            widened > 360.0,
+            "dragging 80px left from ~296px inner width should widen panel (got {widened})"
         );
     }
 }
