@@ -225,7 +225,16 @@ fn contents(
                 row(ui, "Health", &format!("{:.0}%", track.health * 100.0));
             }
             if track.lat != 0.0 || track.lon != 0.0 {
-                row(ui, "Lat / Lon", &format!("{:.4}, {:.4}", track.lat, track.lon));
+                let (lat_ddm, lon_ddm) = crate::tactical::format_ddm(track.lat, track.lon);
+                let decimal_tip = format!("{:.5}, {:.5}", track.lat, track.lon);
+                ui.weak("Latitude");
+                ui.label(RichText::new(lat_ddm).monospace())
+                    .on_hover_text(&decimal_tip);
+                ui.end_row();
+                ui.weak("Longitude");
+                ui.label(RichText::new(lon_ddm).monospace())
+                    .on_hover_text(&decimal_tip);
+                ui.end_row();
             }
             row(ui, "Object ID", &format!("{}", track.id));
         });

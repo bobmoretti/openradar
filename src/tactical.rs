@@ -162,7 +162,7 @@ pub fn classify_affiliation_for(
     let ctrl_norm = normalize_coalition(&controller.coalition);
     let ent_norm = normalize_coalition(coalition);
 
-    // 1. Explicit per-coalition ally / hostile lists always take priority over heuristics.
+    // 1. Explicit per-coalition ally / neutral / hostile lists always take priority over heuristics.
     if !ent_norm.is_empty() {
         if controller
             .hostiles
@@ -177,6 +177,13 @@ pub fn classify_affiliation_for(
             .any(|a| normalize_coalition(a) == ent_norm)
         {
             return Affiliation::Friendly;
+        }
+        if controller
+            .neutrals
+            .iter()
+            .any(|n| normalize_coalition(n) == ent_norm)
+        {
+            return Affiliation::Neutral;
         }
     }
 
@@ -270,11 +277,13 @@ pub fn contact_color(
     }
     if mode == ColorMode::Tacview {
         match tacview_color.trim().to_ascii_lowercase().as_str() {
-            "blue" | "cyan" => return palette.blue,
+            "blue" => return palette.blue,
+            "cyan" => return palette.cyan,
             "red" => return palette.red,
             "green" => return palette.green,
             "yellow" => return palette.yellow,
             "orange" => return palette.orange,
+            "violet" | "purple" => return palette.violet,
             "white" => return palette.white,
             "brown" => return palette.brown,
             "black" => return palette.black,
@@ -626,6 +635,23 @@ pub fn snapshot_track(
     })
 }
 
+/// Formats decimal degrees as F-16 DED/ICP degrees + decimal minutes
+/// (e.g. `N 37° 33.900'`, `E 126° 58.680'`).
+pub fn format_ddm(lat: f64, lon: f64) -> (String, String) {
+    fn axis(value: f64, pos: char, neg: char, width: usize) -> String {
+        let hemi = if value < 0.0 { neg } else { pos };
+        let total_milli_min = (value.abs() * 60_000.0).round() as u64;
+        let deg = total_milli_min / 60_000;
+        let rem = total_milli_min % 60_000;
+        format!(
+            "{hemi} {deg:0width$}\u{00b0} {:02}.{:03}'",
+            rem / 1000,
+            rem % 1000
+        )
+    }
+    (axis(lat, 'N', 'S', 2), axis(lon, 'E', 'W', 3))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -830,23 +856,56 @@ mod tests {
         assert_eq!(classify_affiliation_for("DPRK", "Red", &dprk), Affiliation::Friendly);
         assert_eq!(classify_affiliation_for("U.S.", "Green", &dprk), Affiliation::Hostile);
 
-        // Same-bloc theater rivalry (e.g. Hellas: Greece vs Turkey) via explicit hostiles list.
+        // Same-bloc theater rivalry (e.g. Hellas: Greece vs Turkey) via explicit hostiles & neutrals lists.
         let hellas = Controller {
             coalition: "Greece".into(),
             allies: vec![],
+            neutrals: vec!["NATO".into()],
             hostiles: vec!["Turkey".into()],
         };
         assert_eq!(classify_affiliation_for("Greece", "Blue", &hellas), Affiliation::Friendly);
         assert_eq!(classify_affiliation_for("Turkey", "Red", &hellas), Affiliation::Hostile);
+        assert_eq!(classify_affiliation_for("NATO", "Blue", &hellas), Affiliation::Neutral);
 
         // Custom unknown PvP coalition names work without hardcoding.
         let alpha = Controller {
             coalition: "TeamAlpha".into(),
             allies: vec!["TeamCharlie".into()],
+            neutrals: vec!["TeamDelta".into()],
             hostiles: vec![],
         };
         assert_eq!(classify_affiliation_for("TeamAlpha", "", &alpha), Affiliation::Friendly);
         assert_eq!(classify_affiliation_for("TeamCharlie", "", &alpha), Affiliation::Friendly);
+        assert_eq!(classify_affiliation_for("TeamDelta", "", &alpha), Affiliation::Neutral);
         assert_eq!(classify_affiliation_for("TeamBravo", "", &alpha), Affiliation::Hostile);
+    }
+
+    #[test]
+    fn tacview_colors_include_cyan_and_violet() {
+        let palette = RadarColors::default();
+        assert_eq!(
+            contact_color(Category::FixedWing, Affiliation::Friendly, "Cyan", ColorMode::Tacview, &palette),
+            palette.cyan
+        );
+        assert_eq!(
+            contact_color(Category::FixedWing, Affiliation::Unknown, "Violet", ColorMode::Tacview, &palette),
+            palette.violet
+        );
+    }
+
+    #[test]
+    fn formats_f16_ddm_coordinates_with_rollover() {
+        assert_eq!(
+            format_ddm(37.565, 126.978),
+            ("N 37\u{00b0} 33.900'".into(), "E 126\u{00b0} 58.680'".into())
+        );
+        assert_eq!(
+            format_ddm(-5.0, -7.25),
+            ("S 05\u{00b0} 00.000'".into(), "W 007\u{00b0} 15.000'".into())
+        );
+        assert_eq!(
+            format_ddm(37.9999999, -126.9999999),
+            ("N 38\u{00b0} 00.000'".into(), "W 127\u{00b0} 00.000'".into())
+        );
     }
 }

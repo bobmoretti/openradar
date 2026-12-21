@@ -222,6 +222,10 @@ enum UserEvent {
     IniPicked(Option<PathBuf>),
     /// User picked a custom map image file from the native file dialog (or cancelled).
     MapPicked(Option<PathBuf>),
+    /// User picked a path to save GCI scratchpad notes to (or cancelled).
+    NotepadSavePicked(Option<PathBuf>),
+    /// User picked a text file to load into GCI scratchpad notes (or cancelled).
+    NotepadLoadPicked(Option<PathBuf>),
 }
 
 struct App {
@@ -606,6 +610,23 @@ impl App {
                 &["png", "jpg", "jpeg", "ktx2"],
                 UserEvent::MapPicked,
             ),
+            gui::Command::SaveNotepadDialog => dialogs::spawn_save_dialog(
+                &self.file_dialog_open,
+                &self.proxy,
+                "Save GCI Scratchpad",
+                "scratchpad.txt",
+                "Text Files",
+                &["txt", "md"],
+                UserEvent::NotepadSavePicked,
+            ),
+            gui::Command::LoadNotepadDialog => dialogs::spawn_file_dialog(
+                &self.file_dialog_open,
+                &self.proxy,
+                "Load GCI Scratchpad",
+                "Text Files",
+                &["txt", "md"],
+                UserEvent::NotepadLoadPicked,
+            ),
             gui::Command::TogglePause => {
                 if let Some(replay) = self.session.as_mut().and_then(ActiveSession::as_replay_mut) {
                     replay.session.toggle_paused();
@@ -968,7 +989,8 @@ impl Running {
 impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         let config = &self.config;
-        let mut attributes = WindowAttributes::default().with_title("OpenRadar");
+        let mut attributes =
+            WindowAttributes::default().with_title(concat!("OpenRadar NG v", env!("CARGO_PKG_VERSION")));
         if self.window_overrides.borderless {
             attributes = attributes.with_decorations(false);
         }
@@ -1086,6 +1108,35 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::MapPicked(None) => (),
+            UserEvent::NotepadSavePicked(Some(path)) => {
+                if let Err(err) = std::fs::write(&path, &self.config.notepad.notes) {
+                    let msg = format!("Could not save scratchpad to {}: {err}", path.display());
+                    log::error!("{msg}");
+                    if let Some(state) = &mut self.state {
+                        state.gui.show_notice(msg);
+                    }
+                } else {
+                    log::info!("Saved scratchpad to {}", path.display());
+                }
+            }
+            UserEvent::NotepadSavePicked(None) => (),
+            UserEvent::NotepadLoadPicked(Some(path)) => match std::fs::read_to_string(&path) {
+                Ok(text) => {
+                    let mut next = self.config.clone();
+                    next.notepad.notes = text;
+                    self.apply_config(next);
+                    self.unsaved_since.get_or_insert_with(Instant::now);
+                    log::info!("Loaded scratchpad from {}", path.display());
+                }
+                Err(err) => {
+                    let msg = format!("Could not load scratchpad from {}: {err}", path.display());
+                    log::error!("{msg}");
+                    if let Some(state) = &mut self.state {
+                        state.gui.show_notice(msg);
+                    }
+                }
+            },
+            UserEvent::NotepadLoadPicked(None) => (),
         }
     }
 

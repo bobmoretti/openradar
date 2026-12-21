@@ -42,9 +42,17 @@ pub fn convert(image_bytes: &[u8]) -> Result<Vec<u8>, String> {
     use image::imageops::{self, FilterType};
     use intel_tex_2::bc7;
 
-    let mut level = image::load_from_memory(image_bytes)
-        .map_err(|e| e.to_string())?
-        .to_rgba8();
+    // Support high-resolution theatre maps (e.g. 16k x 16k RGBA8 = 1 GiB) without hitting
+    // `image`'s default 512 MiB allocation guardrail.
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(image_bytes))
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(32_768);
+    limits.max_image_height = Some(32_768);
+    limits.max_alloc = Some(4 * 1024 * 1024 * 1024);
+    reader.limits(limits);
+    let mut level = reader.decode().map_err(|e| e.to_string())?.to_rgba8();
     let (width, height) = level.dimensions();
     let settings = if level.pixels().all(|p| p[3] == u8::MAX) {
         bc7::opaque_basic_settings()

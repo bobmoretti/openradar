@@ -170,6 +170,9 @@ pub struct Controller {
     /// Additional coalition names treated as Friendly alongside `coalition` (e.g. ["ROK", "Japan"]).
     #[garde(skip)]
     pub allies: Vec<String>,
+    /// Coalition names explicitly treated as Neutral (overrides built-in bloc defaults).
+    #[garde(skip)]
+    pub neutrals: Vec<String>,
     /// Coalition names explicitly treated as Hostile (overrides built-in bloc defaults).
     #[garde(skip)]
     pub hostiles: Vec<String>,
@@ -180,6 +183,7 @@ impl Default for Controller {
         Self {
             coalition: "blufor".into(),
             allies: Vec::new(),
+            neutrals: Vec::new(),
             hostiles: Vec::new(),
         }
     }
@@ -538,6 +542,8 @@ pub struct RadarColors {
     #[garde(skip)]
     pub blue: Color,
     #[garde(skip)]
+    pub cyan: Color,
+    #[garde(skip)]
     pub red: Color,
     #[garde(skip)]
     pub green: Color,
@@ -545,6 +551,8 @@ pub struct RadarColors {
     pub yellow: Color,
     #[garde(skip)]
     pub orange: Color,
+    #[garde(skip)]
+    pub violet: Color,
     #[garde(skip)]
     pub white: Color,
     #[garde(skip)]
@@ -557,10 +565,12 @@ impl Default for RadarColors {
     fn default() -> Self {
         Self {
             blue: Color([0x42, 0xb8, 0xff]),
+            cyan: Color([0x00, 0xe6, 0xff]),
             red: Color([0xff, 0x4b, 0x55]),
             green: Color([0x4b, 0xe0, 0x8a]),
             yellow: Color([0xff, 0xc9, 0x47]),
             orange: Color([0xff, 0x8c, 0x38]),
+            violet: Color([0xa0, 0x5c, 0xff]),
             white: Color([0xe8, 0xee, 0xf5]),
             brown: Color([0xc4, 0x8f, 0x65]),
             black: Color([0x8a, 0x93, 0xa6]),

@@ -22,6 +22,8 @@ autoconnect = false
 coalition = "blufor"
 # Extra coalition names treated as Friendly alongside the controlled coalition.
 allies = []
+# Coalition names explicitly treated as Neutral (overrides built-in bloc defaults).
+neutrals = []
 # Coalition names explicitly treated as Hostile (e.g. ["Turkey"] when controlling "Greece").
 hostiles = []
 
@@ -72,10 +74,12 @@ icon_set = "modern"
 [radar.colors]
 # High-contrast tactical colors mapped from Tacview's color names.
 blue = "#42b8ff"
+cyan = "#00e6ff"
 red = "#ff4b55"
 green = "#4be08a"
 yellow = "#ffc947"
 orange = "#ff8c38"
+violet = "#a05cff"
 white = "#e8eef5"
 brown = "#c48f65"
 black = "#8a93a6"

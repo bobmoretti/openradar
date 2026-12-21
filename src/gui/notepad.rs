@@ -36,6 +36,20 @@ impl NotepadWindow {
                             notes.clear();
                             changed = true;
                         }
+                        if ui
+                            .add_enabled(status.can_open_file, egui::Button::new("Load...").small())
+                            .on_hover_text("Load scratchpad notes from a text file")
+                            .clicked()
+                        {
+                            commands.push(Command::LoadNotepadDialog);
+                        }
+                        if ui
+                            .add_enabled(status.can_open_file, egui::Button::new("Save...").small())
+                            .on_hover_text("Save scratchpad notes to a text file")
+                            .clicked()
+                        {
+                            commands.push(Command::SaveNotepadDialog);
+                        }
                     });
                 });
                 ui.add_space(4.0);

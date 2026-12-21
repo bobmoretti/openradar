@@ -1,6 +1,7 @@
 //! The interface drawn over the map: menu bar, status/playback bar, HUD, and floating windows.
 
 mod alerts;
+mod coalition;
 mod contact_menu;
 mod custom_map;
 mod hud;
@@ -44,6 +45,8 @@ pub enum Command {
     OpenIniDialog,
     ClearIni,
     OpenMapFileDialog,
+    SaveNotepadDialog,
+    LoadNotepadDialog,
     TogglePause,
     SetPlaybackSpeed(f64),
     /// Jump replay playback to `time` (seconds). When `preview` is true (active scrubber drag),
@@ -222,6 +225,7 @@ pub struct Gui {
     server: server::ServerWindow,
     custom_map: custom_map::CustomMapDialog,
     notepad: notepad::NotepadWindow,
+    coalition: coalition::CoalitionWindow,
     contact_menu: contact_menu::ContactMenu,
     alerts: alerts::Alerts,
     /// Dismissible notice (e.g. failed recording load) shown below the menu bar.
@@ -256,6 +260,7 @@ impl Gui {
             server: server::ServerWindow::default(),
             custom_map: custom_map::CustomMapDialog::default(),
             notepad: notepad::NotepadWindow::default(),
+            coalition: coalition::CoalitionWindow::default(),
             contact_menu: contact_menu::ContactMenu::default(),
             alerts: alerts::Alerts::default(),
             notice: None,
@@ -330,6 +335,7 @@ impl Gui {
         let server = &mut self.server;
         let custom_map = &mut self.custom_map;
         let notepad = &mut self.notepad;
+        let coalition = &mut self.coalition;
         let contact_menu = &mut self.contact_menu;
         let alerts = &mut self.alerts;
         let notice = &mut self.notice;
@@ -343,6 +349,7 @@ impl Gui {
                 server,
                 custom_map,
                 notepad,
+                coalition,
                 &mut commands,
             );
             notice_bar(ui, notice);
@@ -354,6 +361,7 @@ impl Gui {
             server.show(ui, status, &mut commands);
             custom_map.show(ui, status, &mut commands);
             notepad.show(ui, status, &mut commands);
+            coalition.show(ui, status, &mut commands);
             contact_menu.show(ui, &mut commands);
             settings.show(ui, status, &mut commands);
         });
@@ -398,6 +406,7 @@ fn menu_bar(
     server: &mut server::ServerWindow,
     custom_map: &mut custom_map::CustomMapDialog,
     notepad: &mut notepad::NotepadWindow,
+    coalition: &mut coalition::CoalitionWindow,
     commands: &mut Vec<Command>,
 ) {
     egui::Panel::top("menu bar").show(ui, |ui| {
@@ -414,6 +423,7 @@ fn menu_bar(
                     track_labels,
                     server,
                     notepad,
+                    coalition,
                     commands,
                 );
             });
@@ -424,9 +434,11 @@ fn menu_bar(
                 layers_menu(ui, status, track_labels, commands);
             });
             menu::bar_menu(ui, "Controller", |ui| {
-                controller_menu(ui, status, commands);
+                controller_menu(ui, status, coalition, commands);
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.weak(concat!("v", env!("CARGO_PKG_VERSION")));
+                ui.separator();
                 ui.label(
                     egui::RichText::new(format!("{:>3.0} fps", status.fps))
                         .monospace()
@@ -515,6 +527,7 @@ fn view_menu(
     track_labels: &mut track_labels::TrackLabelsWindow,
     server: &mut server::ServerWindow,
     notepad: &mut notepad::NotepadWindow,
+    coalition: &mut coalition::CoalitionWindow,
     commands: &mut Vec<Command>,
 ) {
     let keys = &status.config.keys;
@@ -556,6 +569,10 @@ fn view_menu(
     .clicked()
     {
         notepad.open = !notepad.open;
+        ui.close();
+    }
+    if menu::toggle_item(ui, coalition.open, "Coalition Relations", "").clicked() {
+        coalition.open = !coalition.open;
         ui.close();
     }
     if menu::toggle_item(
@@ -778,7 +795,12 @@ fn layers_menu(
     commands.push(Command::SetConfig(Box::new(next)));
 }
 
-fn controller_menu(ui: &mut egui::Ui, status: &Status, commands: &mut Vec<Command>) {
+fn controller_menu(
+    ui: &mut egui::Ui,
+    status: &Status,
+    coalition: &mut coalition::CoalitionWindow,
+    commands: &mut Vec<Command>,
+) {
     let mut ctrl = status.config.controller.clone();
     let mut changed = false;
     let ctrl_norm = tactical::normalize_coalition(&ctrl.coalition);
@@ -802,9 +824,11 @@ fn controller_menu(ui: &mut egui::Ui, status: &Status, commands: &mut Vec<Comman
             let label = format!("{name} ({count})");
             if menu::radio_row(ui, ctrl_norm == norm, &label).clicked() {
                 ctrl.coalition = name.clone();
-                // Ensure the newly controlled coalition isn't stuck in hostiles.
+                // Ensure the newly controlled coalition isn't stuck in hostiles or neutrals.
                 ctrl.hostiles
                     .retain(|h| tactical::normalize_coalition(h) != norm);
+                ctrl.neutrals
+                    .retain(|n| tactical::normalize_coalition(n) != norm);
                 changed = true;
                 ui.close();
             }
@@ -815,16 +839,23 @@ fn controller_menu(ui: &mut egui::Ui, status: &Status, commands: &mut Vec<Comman
             for (name, _) in &status.active_coalitions {
                 changed |= coalition_allegiance_submenu(ui, name, &mut ctrl);
             }
-            if !ctrl.allies.is_empty() || !ctrl.hostiles.is_empty() {
+            if !ctrl.allies.is_empty() || !ctrl.neutrals.is_empty() || !ctrl.hostiles.is_empty() {
                 ui.separator();
                 if menu::item(ui, "Reset Allegiances").clicked() {
                     ctrl.allies.clear();
+                    ctrl.neutrals.clear();
                     ctrl.hostiles.clear();
                     changed = true;
                     ui.close();
                 }
             }
         });
+    }
+
+    ui.separator();
+    if menu::item_indented(ui, true, "Coalition Relations...").clicked() {
+        coalition.open = true;
+        ui.close();
     }
 
     if !changed {
@@ -841,12 +872,18 @@ fn coalition_allegiance_submenu(ui: &mut egui::Ui, name: &str, ctrl: &mut Contro
         .allies
         .iter()
         .any(|a| tactical::normalize_coalition(a) == norm);
+    let in_neutrals = ctrl
+        .neutrals
+        .iter()
+        .any(|n| tactical::normalize_coalition(n) == norm);
     let in_hostiles = ctrl
         .hostiles
         .iter()
         .any(|h| tactical::normalize_coalition(h) == norm);
     let tag = if in_allies {
         format!("{name} [Ally]")
+    } else if in_neutrals {
+        format!("{name} [Neutral]")
     } else if in_hostiles {
         format!("{name} [Hostile]")
     } else {
@@ -855,13 +892,15 @@ fn coalition_allegiance_submenu(ui: &mut egui::Ui, name: &str, ctrl: &mut Contro
 
     let mut changed = false;
     menu::submenu(ui, tag, |ui| {
-        if menu::radio_row(ui, !in_allies && !in_hostiles, "Auto").clicked() {
+        if menu::radio_row(ui, !in_allies && !in_neutrals && !in_hostiles, "Auto").clicked() {
             ctrl.allies.retain(|a| tactical::normalize_coalition(a) != norm);
+            ctrl.neutrals.retain(|n| tactical::normalize_coalition(n) != norm);
             ctrl.hostiles.retain(|h| tactical::normalize_coalition(h) != norm);
             changed = true;
             ui.close();
         }
         if menu::radio_row(ui, in_allies, "Friendly (Ally)").clicked() {
+            ctrl.neutrals.retain(|n| tactical::normalize_coalition(n) != norm);
             ctrl.hostiles.retain(|h| tactical::normalize_coalition(h) != norm);
             if !in_allies {
                 ctrl.allies.push(name.to_owned());
@@ -869,8 +908,18 @@ fn coalition_allegiance_submenu(ui: &mut egui::Ui, name: &str, ctrl: &mut Contro
             changed = true;
             ui.close();
         }
+        if menu::radio_row(ui, in_neutrals, "Neutral").clicked() {
+            ctrl.allies.retain(|a| tactical::normalize_coalition(a) != norm);
+            ctrl.hostiles.retain(|h| tactical::normalize_coalition(h) != norm);
+            if !in_neutrals {
+                ctrl.neutrals.push(name.to_owned());
+            }
+            changed = true;
+            ui.close();
+        }
         if menu::radio_row(ui, in_hostiles, "Hostile").clicked() {
             ctrl.allies.retain(|a| tactical::normalize_coalition(a) != norm);
+            ctrl.neutrals.retain(|n| tactical::normalize_coalition(n) != norm);
             if !in_hostiles {
                 ctrl.hostiles.push(name.to_owned());
             }
@@ -900,7 +949,7 @@ fn controller_badge(ctrl: &Controller) -> (String, egui::Color32) {
         }
     };
 
-    if ctrl.allies.is_empty() && ctrl.hostiles.is_empty() {
+    if ctrl.allies.is_empty() && ctrl.neutrals.is_empty() && ctrl.hostiles.is_empty() {
         (base, color)
     } else {
         (format!("{base}*"), color)

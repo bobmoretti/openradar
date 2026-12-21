@@ -139,6 +139,7 @@ pub const TOKEN_DOCS: &[TokenDoc] = &[
     TokenDoc { category: "Kinematics", snippet: "{cas}", label: "cas", example: "380kt (or {cas:.0} -> 380)" },
     TokenDoc { category: "Kinematics", snippet: "{tas}", label: "tas", example: "510kt (or {tas:.0} -> 510)" },
     TokenDoc { category: "Kinematics", snippet: "{alt_ft}", label: "alt_ft", example: "24000 (feet)" },
+    TokenDoc { category: "Kinematics", snippet: "{alt_ft_100}", label: "alt_ft_100", example: "24000 (feet floored to 100)" },
     TokenDoc { category: "Kinematics", snippet: "{alt_k}", label: "alt_k", example: "24.0 (thousands of feet)" },
     TokenDoc { category: "Kinematics", snippet: "{hdg}", label: "hdg", example: "090° (or {hdg:03} -> 090)" },
     TokenDoc { category: "Tactical", snippet: "{be}", label: "be", example: "270/45 (bullseye BRG/RNG)" },
@@ -166,6 +167,7 @@ enum FieldKey {
     Id,
     Fl,
     AltFt,
+    AltFt100,
     AltM,
     AltK,
     Mach,
@@ -195,6 +197,7 @@ impl FieldKey {
             "id" => Some(Self::Id),
             "fl" => Some(Self::Fl),
             "alt_ft" | "alt" => Some(Self::AltFt),
+            "alt_ft_100" | "altitude_ft_floor100" => Some(Self::AltFt100),
             "alt_m" => Some(Self::AltM),
             "alt_k" => Some(Self::AltK),
             "mach" => Some(Self::Mach),
@@ -692,7 +695,11 @@ impl<'a> LabelContext<'a> {
             FieldKey::Coalition => !self.coalition.is_empty(),
             FieldKey::Country => !self.country.is_empty(),
             FieldKey::Aff | FieldKey::Id => true,
-            FieldKey::Fl | FieldKey::AltFt | FieldKey::AltM | FieldKey::AltK => self.alt_m.is_some(),
+            FieldKey::Fl
+            | FieldKey::AltFt
+            | FieldKey::AltFt100
+            | FieldKey::AltM
+            | FieldKey::AltK => self.alt_m.is_some(),
             FieldKey::Mach => self.mach.is_some(),
             FieldKey::Cas => self.cas_kt.is_some(),
             FieldKey::Tas => self.tas_kt.is_some(),
@@ -738,6 +745,16 @@ impl<'a> LabelContext<'a> {
                     Some(f) => f.format_f64(ft, out),
                     None => {
                         let _ = write!(out, "{:.0}", ft.round());
+                    }
+                }
+            }
+            FieldKey::AltFt100 => {
+                let Some(alt_m) = self.alt_m else { return };
+                let ft = ((alt_m * METERS_TO_FT).max(0.0) / 100.0).floor() * 100.0;
+                match fmt {
+                    Some(f) => f.format_f64(ft, out),
+                    None => {
+                        let _ = write!(out, "{ft:.0}");
                     }
                 }
             }
@@ -920,6 +937,13 @@ mod tests {
 
         let fmt = CompiledTemplate::parse("M{mach:.2} {be_brg:03}/{be_rng:.1f}").unwrap();
         assert_eq!(fmt.render(&ctx), vec!["M0.86 270/42.4"]);
+
+        let floor_ctx = LabelContext {
+            alt_m: Some(24_606.0 / METERS_TO_FT), // 24,606 ft -> 24600
+            ..LabelContext::sample(LabelGroup::FixedWingFriendly)
+        };
+        let floor_tpl = CompiledTemplate::parse("{alt_ft_100}ft").unwrap();
+        assert_eq!(floor_tpl.render(&floor_ctx), vec!["24600ft"]);
 
         let cond = CompiledTemplate::parse("{?be:BE {be}} {?locked:LCK} {?fuel:F{fuel:.0}}").unwrap();
         assert_eq!(cond.render(&ctx), vec!["BE 270/42 LCK F4250"]);
