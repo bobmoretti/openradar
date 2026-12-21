@@ -126,9 +126,7 @@ impl ContactMenu {
             raw_pos.y.clamp(screen.top() + 30.0, (screen.bottom() - 220.0).max(screen.top() + 30.0)),
         );
 
-        let mut keep_open = true;
-        let mut open_callsign: Option<(ObjectId, String, ContactOverride)> = None;
-        let mut open_color: Option<(ObjectId, String, Color, ContactOverride)> = None;
+        let mut action = TrackMenuAction::KeepOpen;
 
         let frame = Frame::NONE
             .fill(Color32::from_rgba_unmultiplied(16, 21, 29, 248))
@@ -153,31 +151,38 @@ impl ContactMenu {
                                 affiliation,
                                 overrides,
                                 ..
-                            } => draw_track_context_menu(
-                                ui,
-                                *id,
-                                display_name,
-                                *color,
-                                *affiliation,
-                                overrides,
-                                commands,
-                                &mut keep_open,
-                                &mut open_callsign,
-                                &mut open_color,
-                            ),
+                            } => {
+                                action = draw_track_context_menu(
+                                    ui,
+                                    &TrackMenuTarget {
+                                        id: *id,
+                                        display_name,
+                                        color: *color,
+                                        affiliation: *affiliation,
+                                        overrides,
+                                    },
+                                    commands,
+                                );
+                            }
                             ContextTarget::Group {
                                 title,
                                 center_world,
                                 members,
                                 ..
-                            } => draw_group_context_menu(
-                                ui,
-                                title,
-                                *center_world,
-                                members,
-                                commands,
-                                &mut keep_open,
-                            ),
+                            } => {
+                                let mut keep_open = true;
+                                draw_group_context_menu(
+                                    ui,
+                                    title,
+                                    *center_world,
+                                    members,
+                                    commands,
+                                    &mut keep_open,
+                                );
+                                if !keep_open {
+                                    action = TrackMenuAction::Close;
+                                }
+                            }
                         }
                     });
                 });
@@ -188,16 +193,17 @@ impl ContactMenu {
         let clicked_outside = ctx.input(|i| i.pointer.any_pressed())
             && !area_resp.response.contains_pointer()
             && !ctx.is_pointer_over_egui();
-        if esc || clicked_outside {
-            keep_open = false;
+        if (esc || clicked_outside) && matches!(action, TrackMenuAction::KeepOpen) {
+            action = TrackMenuAction::Close;
         }
 
-        if let Some((id, name, ov)) = open_callsign {
-            self.open_callsign_editor(id, name, &ov);
-        } else if let Some((id, name, color, ov)) = open_color {
-            self.open_color_editor(id, name, color, &ov);
-        } else if keep_open {
-            self.popup = Some(target);
+        match action {
+            TrackMenuAction::OpenCallsign(id, name, ov) => self.open_callsign_editor(id, name, &ov),
+            TrackMenuAction::OpenColor(id, name, color, ov) => {
+                self.open_color_editor(id, name, color, &ov);
+            }
+            TrackMenuAction::KeepOpen => self.popup = Some(target),
+            TrackMenuAction::Close => {}
         }
     }
 
@@ -390,19 +396,34 @@ fn affiliation_short(aff: Affiliation) -> &'static str {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_track_context_menu(
-    ui: &mut Ui,
+struct TrackMenuTarget<'a> {
     id: ObjectId,
-    display_name: &str,
+    display_name: &'a str,
     color: Color,
     affiliation: Affiliation,
-    overrides: &ContactOverride,
+    overrides: &'a ContactOverride,
+}
+
+enum TrackMenuAction {
+    KeepOpen,
+    Close,
+    OpenCallsign(ObjectId, String, ContactOverride),
+    OpenColor(ObjectId, String, Color, ContactOverride),
+}
+
+fn draw_track_context_menu(
+    ui: &mut Ui,
+    track: &TrackMenuTarget<'_>,
     commands: &mut Vec<Command>,
-    keep_open: &mut bool,
-    open_callsign: &mut Option<(ObjectId, String, ContactOverride)>,
-    open_color: &mut Option<(ObjectId, String, Color, ContactOverride)>,
-) {
+) -> TrackMenuAction {
+    let TrackMenuTarget {
+        id,
+        display_name,
+        color,
+        affiliation,
+        overrides,
+    } = *track;
+    let mut action = TrackMenuAction::KeepOpen;
     let [r, g, b] = color.0;
     let title = if display_name.is_empty() {
         format!("{id}")
@@ -417,12 +438,10 @@ fn draw_track_context_menu(
     ui.separator();
 
     if menu::item(ui, "Change Callsign...").clicked() {
-        *open_callsign = Some((id, title.clone(), overrides.clone()));
-        *keep_open = false;
+        action = TrackMenuAction::OpenCallsign(id, title.clone(), overrides.clone());
     }
     if menu::item(ui, "Change Color...").clicked() {
-        *open_color = Some((id, title, color, overrides.clone()));
-        *keep_open = false;
+        action = TrackMenuAction::OpenColor(id, title, color, overrides.clone());
     }
 
     menu::submenu(ui, "Declare Affiliation", |ui| {
@@ -438,7 +457,7 @@ fn draw_track_context_menu(
                     id,
                     affiliation: Some(aff),
                 });
-                *keep_open = false;
+                action = TrackMenuAction::Close;
                 ui.close();
             }
         }
@@ -448,7 +467,7 @@ fn draw_track_context_menu(
                 id,
                 affiliation: None,
             });
-            *keep_open = false;
+            action = TrackMenuAction::Close;
             ui.close();
         }
     });
@@ -456,12 +475,13 @@ fn draw_track_context_menu(
     ui.separator();
     if menu::item(ui, "Inspect Track").clicked() {
         commands.push(Command::SelectTrack(Some(id)));
-        *keep_open = false;
+        action = TrackMenuAction::Close;
     }
     if menu::item_enabled(ui, !overrides.is_empty(), "Reset All Overrides").clicked() {
         commands.push(Command::ClearContactOverrides(id));
-        *keep_open = false;
+        action = TrackMenuAction::Close;
     }
+    action
 }
 
 fn draw_group_context_menu(

@@ -190,6 +190,18 @@ pub struct ClusterState {
     prev_tier: ClusterTier,
 }
 
+/// Per-frame inputs needed to cluster visible entities into a [`DisplayPicture`].
+pub struct ClusterContext<'a> {
+    pub world: &'a World,
+    pub camera: &'a Camera,
+    pub layers: &'a Layers,
+    pub radar: &'a Radar,
+    pub cfg: &'a Clustering,
+    pub controller: &'a Controller,
+    pub overrides: &'a ContactOverrides,
+    pub scale_factor: f64,
+}
+
 impl ClusterState {
     pub fn reset(&mut self) {
         self.prev_groups.clear();
@@ -197,18 +209,17 @@ impl ClusterState {
     }
 
     /// Builds the frame's [`DisplayPicture`] and updates hysteresis history.
-    #[allow(clippy::too_many_arguments)]
-    pub fn build(
-        &mut self,
-        world: &World,
-        camera: &Camera,
-        layers: &Layers,
-        radar: &Radar,
-        cfg: &Clustering,
-        controller: &Controller,
-        overrides: &ContactOverrides,
-        scale_factor: f64,
-    ) -> DisplayPicture {
+    pub fn build(&mut self, ctx: &ClusterContext<'_>) -> DisplayPicture {
+        let ClusterContext {
+            world,
+            camera,
+            layers,
+            radar,
+            cfg,
+            controller,
+            overrides,
+            scale_factor,
+        } = *ctx;
         let entities = world.entities();
         let len = entities.len();
         let mut pic = DisplayPicture {
@@ -614,7 +625,16 @@ mod tests {
 
         let ctrl = Controller::default();
         let ov = ContactOverrides::default();
-        let pic = state.build(&world, &cam, &layers, &radar, &cfg, &ctrl, &ov, 1.0);
+        let pic = state.build(&ClusterContext {
+            world: &world,
+            camera: &cam,
+            layers: &layers,
+            radar: &radar,
+            cfg: &cfg,
+            controller: &ctrl,
+            overrides: &ov,
+            scale_factor: 1.0,
+        });
         assert_eq!(pic.tier, ClusterTier::Kinematic);
         assert_eq!(pic.groups.len(), 1);
         assert_eq!(pic.groups[0].members.len(), 2);
@@ -646,12 +666,30 @@ mod tests {
         let ctrl = Controller::default();
         let ov = ContactOverrides::default();
         cfg.split_by_altitude = true;
-        let split = state.build(&world, &cam, &layers, &radar, &cfg, &ctrl, &ov, 1.0);
+        let split = state.build(&ClusterContext {
+            world: &world,
+            camera: &cam,
+            layers: &layers,
+            radar: &radar,
+            cfg: &cfg,
+            controller: &ctrl,
+            overrides: &ov,
+            scale_factor: 1.0,
+        });
         assert!(split.groups.is_empty());
         assert_eq!(split.single_rows.len(), 2);
 
         cfg.split_by_altitude = false;
-        let stacked = state.build(&world, &cam, &layers, &radar, &cfg, &ctrl, &ov, 1.0);
+        let stacked = state.build(&ClusterContext {
+            world: &world,
+            camera: &cam,
+            layers: &layers,
+            radar: &radar,
+            cfg: &cfg,
+            controller: &ctrl,
+            overrides: &ov,
+            scale_factor: 1.0,
+        });
         assert_eq!(stacked.groups.len(), 1);
         let GroupKind::Kinematic(g) = &stacked.groups[0].kind else {
             panic!("expected kinematic group");
@@ -678,7 +716,16 @@ mod tests {
 
         let ctrl = Controller::default();
         let ov = ContactOverrides::default();
-        let pic = state.build(&world, &cam, &layers, &radar, &cfg, &ctrl, &ov, 1.0);
+        let pic = state.build(&ClusterContext {
+            world: &world,
+            camera: &cam,
+            layers: &layers,
+            radar: &radar,
+            cfg: &cfg,
+            controller: &ctrl,
+            overrides: &ov,
+            scale_factor: 1.0,
+        });
         assert_eq!(pic.tier, ClusterTier::Summary);
         assert_eq!(pic.groups.len(), 1);
         let GroupKind::Summary(s) = &pic.groups[0].kind else {
@@ -706,12 +753,30 @@ mod tests {
 
         let ctrl = Controller::default();
         let ov = ContactOverrides::default();
-        let pic1 = state.build(&world, &cam, &layers, &radar, &cfg, &ctrl, &ov, 1.0);
+        let pic1 = state.build(&ClusterContext {
+            world: &world,
+            camera: &cam,
+            layers: &layers,
+            radar: &radar,
+            cfg: &cfg,
+            controller: &ctrl,
+            overrides: &ov,
+            scale_factor: 1.0,
+        });
         assert_eq!(pic1.groups.len(), 1);
 
         // Move contact 2 to ~40 px separation (> 34.2 px merge threshold, < 47.5 px split threshold).
         feed(&mut world, "#2\n2,T=||||||512500|500000|\n");
-        let pic2 = state.build(&world, &cam, &layers, &radar, &cfg, &ctrl, &ov, 1.0);
+        let pic2 = state.build(&ClusterContext {
+            world: &world,
+            camera: &cam,
+            layers: &layers,
+            radar: &radar,
+            cfg: &cfg,
+            controller: &ctrl,
+            overrides: &ov,
+            scale_factor: 1.0,
+        });
         assert_eq!(pic2.groups.len(), 1, "hysteresis should prevent premature split");
     }
 }

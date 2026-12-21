@@ -220,11 +220,13 @@ fn show_timeline_bar(
                 ui,
                 rect,
                 response,
-                replay,
-                start,
-                span,
-                can_scrub,
-                reference_time,
+                &TimelineRailContext {
+                    replay,
+                    start,
+                    span,
+                    can_scrub,
+                    reference_time,
+                },
                 commands,
             );
 
@@ -236,18 +238,49 @@ fn show_timeline_bar(
     });
 }
 
-#[allow(clippy::too_many_arguments)]
+struct TimelineRailContext<'a> {
+    replay: &'a ReplayStatus<'a>,
+    start: f64,
+    span: f64,
+    can_scrub: bool,
+    reference_time: &'a str,
+}
+
+struct TimelineRail {
+    rect: Rect,
+    start: f64,
+    span: f64,
+}
+
+impl TimelineRail {
+    fn time_to_x(&self, time: f64) -> f32 {
+        let rail_w = self.rect.width().max(1.0);
+        let frac = ((time - self.start) / self.span).clamp(0.0, 1.0) as f32;
+        self.rect.left() + frac * rail_w
+    }
+}
+
+struct EventTickStyle {
+    kind: TimelineEventKind,
+    color: Color32,
+    half_height: f32,
+    width: f32,
+}
+
 fn draw_timeline_rail(
     ui: &Ui,
     rect: Rect,
     response: egui::Response,
-    replay: &ReplayStatus,
-    start: f64,
-    span: f64,
-    can_scrub: bool,
-    reference_time: &str,
+    ctx: &TimelineRailContext<'_>,
     commands: &mut Vec<Command>,
 ) {
+    let TimelineRailContext {
+        replay,
+        start,
+        span,
+        can_scrub,
+        reference_time,
+    } = *ctx;
     let st = &replay.status;
     let painter = ui.painter();
     let rail_h = 5.0;
@@ -274,8 +307,12 @@ fn draw_timeline_rail(
         return;
     }
 
-    let frac = ((st.sim_time - start) / span).clamp(0.0, 1.0) as f32;
-    let thumb_x = rail_rect.left() + frac * rail_w;
+    let rail = TimelineRail {
+        rect: rail_rect,
+        start,
+        span,
+    };
+    let thumb_x = rail.time_to_x(st.sim_time);
 
     // Played portion fill.
     let filled = Rect::from_min_max(rail_rect.min, Pos2::new(thumb_x, rail_rect.max.y));
@@ -284,25 +321,25 @@ fn draw_timeline_rail(
     // Combat event ticks: draw launches (amber) first, then kills (red) on top.
     draw_event_ticks(
         painter,
-        rail_rect,
+        &rail,
         replay.events,
-        start,
-        span,
-        TimelineEventKind::Launch,
-        LAUNCH_TICK_COLOR,
-        4.5,
-        1.4,
+        &EventTickStyle {
+            kind: TimelineEventKind::Launch,
+            color: LAUNCH_TICK_COLOR,
+            half_height: 4.5,
+            width: 1.4,
+        },
     );
     draw_event_ticks(
         painter,
-        rail_rect,
+        &rail,
         replay.events,
-        start,
-        span,
-        TimelineEventKind::Kill,
-        KILL_TICK_COLOR,
-        6.5,
-        1.8,
+        &EventTickStyle {
+            kind: TimelineEventKind::Kill,
+            color: KILL_TICK_COLOR,
+            half_height: 6.5,
+            width: 1.8,
+        },
     );
 
     // Hover hairline and interactive seeking.
@@ -410,35 +447,30 @@ fn draw_timeline_tooltip(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw_event_ticks(
     painter: &egui::Painter,
-    rail_rect: Rect,
+    rail: &TimelineRail,
     events: &[TimelineEvent],
-    start: f64,
-    span: f64,
-    kind: TimelineEventKind,
-    color: Color32,
-    half_height: f32,
-    width: f32,
+    style: &EventTickStyle,
 ) {
-    let rail_w = rail_rect.width().max(1.0);
-    let cy = rail_rect.center().y;
+    let cy = rail.rect.center().y;
     let mut last_x = f32::NEG_INFINITY;
     for ev in events {
-        if ev.kind != kind {
+        if ev.kind != style.kind {
             continue;
         }
-        let frac = ((ev.time - start) / span).clamp(0.0, 1.0) as f32;
-        let x = rail_rect.left() + frac * rail_w;
+        let x = rail.time_to_x(ev.time);
         // Coalesce densely overlapping ticks (< 1.5px apart) to keep the rail crisp.
         if x - last_x < 1.5 {
             continue;
         }
         last_x = x;
         painter.line_segment(
-            [Pos2::new(x, cy - half_height), Pos2::new(x, cy + half_height)],
-            Stroke::new(width, color),
+            [
+                Pos2::new(x, cy - style.half_height),
+                Pos2::new(x, cy + style.half_height),
+            ],
+            Stroke::new(style.width, style.color),
         );
     }
 }

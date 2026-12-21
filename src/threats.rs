@@ -266,19 +266,65 @@ pub fn collect_hostile_fixed_wing(
     groups
 }
 
+/// Reference contact or flight kinematics against which hostile threats are ranked.
+pub struct ThreatReference<'a> {
+    pub pos: DVec2,
+    pub vel_kt: DVec2,
+    pub alt_m: f32,
+    pub ids: &'a [ObjectId],
+}
+
+/// Shared scene inputs for evaluating hostile threats relative to a reference contact or flight.
+pub struct ThreatContext<'a> {
+    pub hostiles: &'a [HostileGroup],
+    pub bullseye_world: Option<DVec2>,
+    pub mag_var_deg: f64,
+    pub cfg: &'a Threats,
+}
+
+/// Shared per-frame inputs for evaluating global GCI threat warnings across friendly flights.
+pub struct GciAlertContext<'a> {
+    pub world: &'a World,
+    pub hostiles: &'a [HostileGroup],
+    pub bullseye_world: Option<DVec2>,
+    pub mag_var_deg: f64,
+    pub cfg: &'a Threats,
+    pub controller: &'a Controller,
+    pub overrides: &'a ContactOverrides,
+}
+
+/// Engagement geometry and strength inputs for [`compute_threat_score`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ThreatScoreInputs {
+    pub range_nm: f64,
+    pub bandit_vc_kt: f64,
+    pub mutual_vc_kt: f64,
+    pub nose_off_deg: f64,
+    pub bandit_alt_m: f32,
+    pub ref_alt_m: f32,
+    pub bandit_mach: f32,
+    pub count: usize,
+    pub locked_on_ref: bool,
+}
+
 /// Evaluates and ranks the top hostile fixed-wing threat groups relative to a reference point
 /// and velocity (a hovered friendly/neutral/unknown contact or group).
-#[allow(clippy::too_many_arguments)]
 pub fn evaluate_threats(
-    ref_pos: DVec2,
-    ref_vel_kt: DVec2,
-    ref_alt_m: f32,
-    ref_ids: &[ObjectId],
-    hostiles: &[HostileGroup],
-    bullseye_world: Option<DVec2>,
-    mag_var_deg: f64,
-    cfg: &Threats,
+    reference: &ThreatReference<'_>,
+    ctx: &ThreatContext<'_>,
 ) -> Vec<ThreatCallout> {
+    let ThreatReference {
+        pos: ref_pos,
+        vel_kt: ref_vel_kt,
+        alt_m: ref_alt_m,
+        ids: ref_ids,
+    } = *reference;
+    let ThreatContext {
+        hostiles,
+        bullseye_world,
+        mag_var_deg,
+        cfg,
+    } = *ctx;
     let mut ranked: Vec<ThreatCallout> = hostiles
         .iter()
         .filter_map(|group| {
@@ -314,17 +360,17 @@ pub fn evaluate_threats(
             let bandit_vc_kt = -bandit_vel_kt.dot(los_unit);
             let mutual_vc_kt = (ref_vel_kt - bandit_vel_kt).dot(los_unit);
 
-            let score = compute_threat_score(
+            let score = compute_threat_score(&ThreatScoreInputs {
                 range_nm,
                 bandit_vc_kt,
                 mutual_vc_kt,
                 nose_off_deg,
-                group.max_alt_m,
+                bandit_alt_m: group.max_alt_m,
                 ref_alt_m,
-                group.mach,
-                group.count,
+                bandit_mach: group.mach,
+                count: group.count,
                 locked_on_ref,
-            );
+            });
 
             let bullseye = bullseye_world.map(|be| {
                 (
@@ -363,18 +409,20 @@ pub fn evaluate_threats(
 }
 
 /// Evaluates global GCI threat warnings across all friendly airborne flights, returning the
-/// highest-priority alerts exceeding `cfg.alert_threshold` (or actively locked).
-#[allow(clippy::too_many_arguments)]
+/// highest-priority alerts exceeding `ctx.cfg.alert_threshold` (or actively locked).
 pub fn evaluate_gci_alerts(
-    world: &World,
-    hostiles: &[HostileGroup],
-    bullseye_world: Option<DVec2>,
-    mag_var_deg: f64,
-    cfg: &Threats,
-    controller: &Controller,
-    overrides: &ContactOverrides,
+    ctx: &GciAlertContext<'_>,
     is_onscreen: impl Fn([f32; 2]) -> bool,
 ) -> GciAlertSummary {
+    let GciAlertContext {
+        world,
+        hostiles,
+        bullseye_world,
+        mag_var_deg,
+        cfg,
+        controller,
+        overrides,
+    } = *ctx;
     if !cfg.alerts_enabled || hostiles.is_empty() {
         return GciAlertSummary::default();
     }
@@ -472,17 +520,22 @@ pub fn evaluate_gci_alerts(
         // Evaluate the worst-case (highest-threat) member in the flight so a lead/trailer closer
         // to bandits doesn't have its threat diluted by averaging with wingmen.
         let mut worst_threat: Option<ThreatCallout> = None;
+        let threat_ctx = ThreatContext {
+            hostiles,
+            bullseye_world,
+            mag_var_deg,
+            cfg: &single_cfg,
+        };
         for &m in &members {
             let f = &friendlies[m];
             let top = evaluate_threats(
-                f.pos,
-                f.vel_kt,
-                f.alt_m,
-                &member_ids,
-                hostiles,
-                bullseye_world,
-                mag_var_deg,
-                &single_cfg,
+                &ThreatReference {
+                    pos: f.pos,
+                    vel_kt: f.vel_kt,
+                    alt_m: f.alt_m,
+                    ids: &member_ids,
+                },
+                &threat_ctx,
             );
             if let Some(cand) = top.into_iter().next() {
                 let better = worst_threat.as_ref().is_none_or(|cur| {
@@ -538,18 +591,18 @@ pub fn evaluate_gci_alerts(
 /// - BVR closing-speed / Time-to-Intercept & aspect curve calibrated for real TAS closure
 ///   (e.g. MiG-29S 22 NM HOT is CRIT even without lock; fast hot at 50 NM >> slow cold at 30 NM).
 /// - Energy/altitude WEZ advantage, multi-ship strength multiplier, and active radar lock bonus.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn compute_threat_score(
-    range_nm: f64,
-    bandit_vc_kt: f64,
-    mutual_vc_kt: f64,
-    nose_off_deg: f64,
-    bandit_alt_m: f32,
-    ref_alt_m: f32,
-    bandit_mach: f32,
-    count: usize,
-    locked_on_ref: bool,
-) -> u8 {
+pub(crate) fn compute_threat_score(inputs: &ThreatScoreInputs) -> u8 {
+    let ThreatScoreInputs {
+        range_nm,
+        bandit_vc_kt,
+        mutual_vc_kt,
+        nose_off_deg,
+        bandit_alt_m,
+        ref_alt_m,
+        bandit_mach,
+        count,
+        locked_on_ref,
+    } = *inputs;
     // 1. Proximity floor: high danger inside ~15 NM regardless of aspect/speed, and strong
     //    BVR weapon engagement pressure inside 25 NM.
     let proximity = if range_nm <= 12.0 {
@@ -778,11 +831,41 @@ mod tests {
     #[test]
     fn fast_hot_at_50nm_outranks_slow_cold_at_30nm_while_slow_at_10nm_is_critical() {
         // Fast Mach 1.15 (~650 kt) hot closing bandit at 50 NM.
-        let fast_hot_50 = compute_threat_score(50.0, 650.0, 650.0, 0.0, 9000.0, 7600.0, 1.15, 2, false);
+        let fast_hot_50 = compute_threat_score(&ThreatScoreInputs {
+            range_nm: 50.0,
+            bandit_vc_kt: 650.0,
+            mutual_vc_kt: 650.0,
+            nose_off_deg: 0.0,
+            bandit_alt_m: 9000.0,
+            ref_alt_m: 7600.0,
+            bandit_mach: 1.15,
+            count: 2,
+            locked_on_ref: false,
+        });
         // Slow 250 kt fleeing/cold bandit at 30 NM.
-        let slow_cold_30 = compute_threat_score(30.0, -250.0, -250.0, 180.0, 5000.0, 7600.0, 0.45, 2, false);
+        let slow_cold_30 = compute_threat_score(&ThreatScoreInputs {
+            range_nm: 30.0,
+            bandit_vc_kt: -250.0,
+            mutual_vc_kt: -250.0,
+            nose_off_deg: 180.0,
+            bandit_alt_m: 5000.0,
+            ref_alt_m: 7600.0,
+            bandit_mach: 0.45,
+            count: 2,
+            locked_on_ref: false,
+        });
         // Slow 220 kt bandit at 10 NM even when dragging/cold!
-        let slow_cold_10 = compute_threat_score(10.0, -220.0, -220.0, 180.0, 5000.0, 7600.0, 0.40, 1, false);
+        let slow_cold_10 = compute_threat_score(&ThreatScoreInputs {
+            range_nm: 10.0,
+            bandit_vc_kt: -220.0,
+            mutual_vc_kt: -220.0,
+            nose_off_deg: 180.0,
+            bandit_alt_m: 5000.0,
+            ref_alt_m: 7600.0,
+            bandit_mach: 0.40,
+            count: 1,
+            locked_on_ref: false,
+        });
 
         assert!(
             fast_hot_50 > slow_cold_30 + 20,
@@ -823,14 +906,18 @@ mod tests {
         assert_eq!(hostiles.len(), 2, "only hostile fixed-wing groups should be collected");
 
         let threats = evaluate_threats(
-            DVec2::new(500_000.0, 500_000.0),
-            DVec2::new(0.0, 220.0 * MPS_TO_KNOTS),
-            7620.0,
-            &[ObjectId(1)],
-            &hostiles,
-            None,
-            0.0,
-            &cfg,
+            &ThreatReference {
+                pos: DVec2::new(500_000.0, 500_000.0),
+                vel_kt: DVec2::new(0.0, 220.0 * MPS_TO_KNOTS),
+                alt_m: 7620.0,
+                ids: &[ObjectId(1)],
+            },
+            &ThreatContext {
+                hostiles: &hostiles,
+                bullseye_world: None,
+                mag_var_deg: 0.0,
+                cfg: &cfg,
+            },
         );
         assert_eq!(threats.len(), 2);
         // Rank 1: locked hot 2x MiG-29 pair.
@@ -847,8 +934,18 @@ mod tests {
         assert!(threats[1].aspect_rel_deg < 3.0 || threats[1].aspect_rel_deg > 357.0);
 
         // Global GCI alerts should catch Viper11!
-        let summary =
-            evaluate_gci_alerts(&world, &hostiles, None, 0.0, &cfg, &ctrl, &ov, |_| false);
+        let summary = evaluate_gci_alerts(
+            &GciAlertContext {
+                world: &world,
+                hostiles: &hostiles,
+                bullseye_world: None,
+                mag_var_deg: 0.0,
+                cfg: &cfg,
+                controller: &ctrl,
+                overrides: &ov,
+            },
+            |_| false,
+        );
         assert_eq!(summary.alerts.len(), 1);
         assert_eq!(summary.total_count, 1);
         assert_eq!(summary.alerts[0].friendly_label, "Viper11");
@@ -888,8 +985,18 @@ mod tests {
         // Parked An-24 at 85m MSL must be excluded!
         assert_eq!(hostiles.len(), 2);
 
-        let summary =
-            evaluate_gci_alerts(&world, &hostiles, None, 0.0, &cfg, &ctrl, &ov, |_| true);
+        let summary = evaluate_gci_alerts(
+            &GciAlertContext {
+                world: &world,
+                hostiles: &hostiles,
+                bullseye_world: None,
+                mag_var_deg: 0.0,
+                cfg: &cfg,
+                controller: &ctrl,
+                overrides: &ov,
+            },
+            |_| true,
+        );
         assert_eq!(summary.total_count, 2);
         assert_eq!(summary.alerts.len(), 1);
         // Viper11 with 2x MiG-29S 22 NM HOT (unlocked!) MUST outrank Eagle11's distant 60 NM lock.
@@ -906,14 +1013,17 @@ mod tests {
             &mut world,
             "#2\n1,T=0|0|7620|0|0|0|500000|500000|180\n",
         );
+        let default_cfg = Threats::default();
         let summary_cold = evaluate_gci_alerts(
-            &world,
-            &hostiles,
-            None,
-            0.0,
-            &Threats::default(),
-            &ctrl,
-            &ov,
+            &GciAlertContext {
+                world: &world,
+                hostiles: &hostiles,
+                bullseye_world: None,
+                mag_var_deg: 0.0,
+                cfg: &default_cfg,
+                controller: &ctrl,
+                overrides: &ov,
+            },
             |_| true,
         );
         let viper = summary_cold
@@ -964,8 +1074,18 @@ mod tests {
         assert_eq!(hostiles[0].type_label, "MiG-29S");
 
         // Neither the A-50 nor a 100 NM MiG-29S lock should trigger a GCI Threat Alert.
-        let summary =
-            evaluate_gci_alerts(&world, &hostiles, None, 0.0, &cfg, &ctrl, &ov, |_| true);
+        let summary = evaluate_gci_alerts(
+            &GciAlertContext {
+                world: &world,
+                hostiles: &hostiles,
+                bullseye_world: None,
+                mag_var_deg: 0.0,
+                cfg: &cfg,
+                controller: &ctrl,
+                overrides: &ov,
+            },
+            |_| true,
+        );
         assert!(
             summary.alerts.is_empty(),
             "expected no alerts for A-50 / 100 NM lock, got {:?}",
@@ -990,8 +1110,18 @@ mod tests {
         let ctrl = Controller::default();
         let ov = ContactOverrides::default();
         let hostiles = collect_hostile_fixed_wing(&world, cfg.group_radius_nm, &ctrl, &ov);
-        let summary =
-            evaluate_gci_alerts(&world, &hostiles, None, 0.0, &cfg, &ctrl, &ov, |_| true);
+        let summary = evaluate_gci_alerts(
+            &GciAlertContext {
+                world: &world,
+                hostiles: &hostiles,
+                bullseye_world: None,
+                mag_var_deg: 0.0,
+                cfg: &cfg,
+                controller: &ctrl,
+                overrides: &ov,
+            },
+            |_| true,
+        );
         assert_eq!(summary.alerts.len(), 1);
         assert_eq!(summary.alerts[0].friendly_label, "Viper11, Viper12");
 
@@ -1007,8 +1137,18 @@ mod tests {
             ),
         );
         let hostiles2 = collect_hostile_fixed_wing(&world2, cfg.group_radius_nm, &ctrl, &ov);
-        let summary2 =
-            evaluate_gci_alerts(&world2, &hostiles2, None, 0.0, &cfg, &ctrl, &ov, |_| true);
+        let summary2 = evaluate_gci_alerts(
+            &GciAlertContext {
+                world: &world2,
+                hostiles: &hostiles2,
+                bullseye_world: None,
+                mag_var_deg: 0.0,
+                cfg: &cfg,
+                controller: &ctrl,
+                overrides: &ov,
+            },
+            |_| true,
+        );
         assert_eq!(summary2.alerts[0].friendly_label, "Alpha, Bravo");
 
         // AI pair with neither CallSign nor Pilot falls back to "2× F-16CM-50", never "2x Friendly".
@@ -1023,8 +1163,18 @@ mod tests {
             ),
         );
         let hostiles3 = collect_hostile_fixed_wing(&world3, cfg.group_radius_nm, &ctrl, &ov);
-        let summary3 =
-            evaluate_gci_alerts(&world3, &hostiles3, None, 0.0, &cfg, &ctrl, &ov, |_| true);
+        let summary3 = evaluate_gci_alerts(
+            &GciAlertContext {
+                world: &world3,
+                hostiles: &hostiles3,
+                bullseye_world: None,
+                mag_var_deg: 0.0,
+                cfg: &cfg,
+                controller: &ctrl,
+                overrides: &ov,
+            },
+            |_| true,
+        );
         assert_eq!(summary3.alerts[0].friendly_label, "2\u{00d7} F-16CM-50");
 
         // Custom callsign overrides flow through to GCI alerts immediately.
@@ -1032,13 +1182,15 @@ mod tests {
         ov_custom.set_callsign(ObjectId(1), Some("Cowboy 1".into()));
         ov_custom.set_callsign(ObjectId(2), Some("Cowboy 2".into()));
         let summary_custom = evaluate_gci_alerts(
-            &world3,
-            &hostiles3,
-            None,
-            0.0,
-            &cfg,
-            &ctrl,
-            &ov_custom,
+            &GciAlertContext {
+                world: &world3,
+                hostiles: &hostiles3,
+                bullseye_world: None,
+                mag_var_deg: 0.0,
+                cfg: &cfg,
+                controller: &ctrl,
+                overrides: &ov_custom,
+            },
             |_| true,
         );
         assert_eq!(summary_custom.alerts[0].friendly_label, "Cowboy 1, Cowboy 2");
@@ -1053,8 +1205,18 @@ mod tests {
         assert_eq!(red_hostiles.len(), 1);
         assert_eq!(red_hostiles[0].type_label, "F-16CM-50");
         assert_eq!(red_hostiles[0].count, 2);
-        let red_alerts =
-            evaluate_gci_alerts(&world3, &red_hostiles, None, 0.0, &cfg, &redfor, &ov, |_| true);
+        let red_alerts = evaluate_gci_alerts(
+            &GciAlertContext {
+                world: &world3,
+                hostiles: &red_hostiles,
+                bullseye_world: None,
+                mag_var_deg: 0.0,
+                cfg: &cfg,
+                controller: &redfor,
+                overrides: &ov,
+            },
+            |_| true,
+        );
         assert_eq!(red_alerts.alerts.len(), 1);
         assert_eq!(red_alerts.alerts[0].friendly_label, "MiG-29S");
         assert_eq!(red_alerts.alerts[0].threat.type_label, "F-16CM-50");

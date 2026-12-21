@@ -74,6 +74,13 @@ pub fn show(ui: &mut Ui, status: &Status, commands: &mut Vec<Command>) {
     if matches!(beacon_mode, AlertBeacons::Edge | AlertBeacons::All)
         && status.alert_beacons.iter().any(|b| b.offscreen)
     {
+        let beacon_ctx = OffscreenBeaconContext {
+            ctx,
+            painter: &painter,
+            screen: map_area,
+            hud_scale,
+            time_s: status.time_s,
+        };
         let mut placed_edges: Vec<Pos2> = Vec::new();
         for (idx, beacon) in status
             .alert_beacons
@@ -81,16 +88,7 @@ pub fn show(ui: &mut Ui, status: &Status, commands: &mut Vec<Command>) {
             .filter(|b| b.offscreen)
             .enumerate()
         {
-            if draw_offscreen_alert_beacon(
-                ctx,
-                &painter,
-                map_area,
-                beacon,
-                idx,
-                hud_scale,
-                status.time_s,
-                &mut placed_edges,
-            ) {
+            if draw_offscreen_alert_beacon(&beacon_ctx, beacon, idx, &mut placed_edges) {
                 commands.push(Command::FocusAlert {
                     pos: beacon.world_pos,
                     ids: beacon.ids.clone(),
@@ -588,20 +586,30 @@ fn draw_onscreen_alert_beacon(
     painter.galley(badge_pos - bang.size() * 0.5, bang, Color32::WHITE);
 }
 
+struct OffscreenBeaconContext<'a> {
+    ctx: &'a egui::Context,
+    painter: &'a Painter,
+    screen: Rect,
+    hud_scale: f32,
+    time_s: f32,
+}
+
 /// Draws a flashing/pulsating priority beacon along the viewport boundary pointing toward an
 /// offscreen friendly under threat, with a compact callsign + score tag. Returns `true` when
 /// clicked so the caller can fly the camera directly to that flight.
-#[allow(clippy::too_many_arguments)]
 fn draw_offscreen_alert_beacon(
-    ctx: &egui::Context,
-    painter: &Painter,
-    screen: Rect,
+    draw: &OffscreenBeaconContext<'_>,
     beacon: &AlertBeacon,
     idx: usize,
-    hud_scale: f32,
-    time_s: f32,
     placed_edges: &mut Vec<Pos2>,
 ) -> bool {
+    let OffscreenBeaconContext {
+        ctx,
+        painter,
+        screen,
+        hud_scale,
+        time_s,
+    } = *draw;
     let safe = Rect::from_min_max(
         Pos2::new(screen.left() + 18.0, screen.top() + 14.0),
         Pos2::new(screen.right() - 18.0, screen.bottom() - 14.0),

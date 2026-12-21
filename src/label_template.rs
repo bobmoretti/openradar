@@ -463,7 +463,6 @@ pub struct LabelContext<'a> {
 }
 
 impl<'a> LabelContext<'a> {
-    #[allow(clippy::too_many_arguments)]
     pub fn from_world(
         world: &'a World,
         row: usize,

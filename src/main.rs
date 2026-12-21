@@ -723,16 +723,16 @@ impl App {
         );
 
         let picture = match world {
-            Some(world) => state.clusters.build(
+            Some(world) => state.clusters.build(&cluster::ClusterContext {
                 world,
-                &camera,
-                &self.config.layers,
-                &self.config.radar,
-                &self.config.clustering,
-                &self.config.controller,
-                &self.overrides,
+                camera: &camera,
+                layers: &self.config.layers,
+                radar: &self.config.radar,
+                cfg: &self.config.clustering,
+                controller: &self.config.controller,
+                overrides: &self.overrides,
                 scale_factor,
-            ),
+            }),
             None => cluster::DisplayPicture::default(),
         };
 
@@ -787,22 +787,24 @@ impl App {
         let (hover_card, threat_links) =
             match (world, state.interaction.hovered, map_cursor, braa_ruler) {
                 (Some(world), Some(target), Some(cursor_px), None) => scope_view::build_hover_card(
-                    world,
-                    &picture,
                     target,
-                    &hostile_groups,
-                    bullseye_world,
-                    mag_var_deg,
-                    &camera,
-                    scale_factor,
-                    [
-                        (cursor_px.x / scale_factor) as f32,
-                        (cursor_px.y / scale_factor) as f32,
-                    ],
-                    &self.config.radar,
-                    &self.config.threats,
-                    &self.config.controller,
-                    &self.overrides,
+                    &scope_view::HoverCardContext {
+                        world,
+                        picture: &picture,
+                        hostiles: &hostile_groups,
+                        bullseye_world,
+                        mag_var_deg,
+                        camera: &camera,
+                        scale_factor,
+                        cursor_logical: [
+                            (cursor_px.x / scale_factor) as f32,
+                            (cursor_px.y / scale_factor) as f32,
+                        ],
+                        radar: &self.config.radar,
+                        threats: &self.config.threats,
+                        controller: &self.config.controller,
+                        overrides: &self.overrides,
+                    },
                 ),
                 _ => (None, None),
             };
@@ -815,13 +817,15 @@ impl App {
         let alert_summary = match world {
             Some(world) if self.config.threats.alerts_enabled && !hostile_groups.is_empty() => {
                 threats::evaluate_gci_alerts(
-                    world,
-                    &hostile_groups,
-                    bullseye_world,
-                    mag_var_deg,
-                    &self.config.threats,
-                    &self.config.controller,
-                    &self.overrides,
+                    &threats::GciAlertContext {
+                        world,
+                        hostiles: &hostile_groups,
+                        bullseye_world,
+                        mag_var_deg,
+                        cfg: &self.config.threats,
+                        controller: &self.config.controller,
+                        overrides: &self.overrides,
+                    },
                     is_onscreen,
                 )
             }
@@ -1196,14 +1200,16 @@ impl ApplicationHandler<UserEvent> for App {
         }
         if let Some(ctx_target) = state.interaction.handle_right_event(
             &event,
-            ui_consumed,
-            self.config.camera.drag_threshold,
-            state.scale_factor(),
-            &state.view,
-            self.session.as_ref().map(ActiveSession::world),
-            &state.last_picture,
-            &self.config,
-            &self.overrides,
+            &interaction::RightClickContext {
+                ui_consumed,
+                drag_threshold: self.config.camera.drag_threshold,
+                scale_factor: state.scale_factor(),
+                view: &state.view,
+                world: self.session.as_ref().map(ActiveSession::world),
+                picture: &state.last_picture,
+                config: &self.config,
+                overrides: &self.overrides,
+            },
         ) {
             state.gui.open_contact_menu(ctx_target);
         }

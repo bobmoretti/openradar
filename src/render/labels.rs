@@ -4,15 +4,15 @@
 use glam::DVec2;
 use etch_gpu::{Pass, VulkanCore};
 use etch_text::{Style, Text};
-use orng_world::{ObjectId, World};
+use orng_world::World;
 
-use super::bullseye::BullseyeGrid;
+use super::WorldRenderContext;
 use super::markers;
 use crate::bms_ini::MissionAnnotations;
-use crate::cluster::{DisplayPicture, GroupKind, PickTarget};
-use crate::config::{Controller, LabelsConfig, Layers, Radar, TextScale};
+use crate::cluster::{GroupKind, PickTarget};
+use crate::config::{LabelsConfig, TextScale};
 use crate::label_template::{CompiledLabelSet, LabelContext};
-use crate::tactical::{self, Category, ContactOverrides};
+use crate::tactical::{self, Category};
 use crate::view::Camera;
 
 /// Space between a marker and the box behind its label, in pixels.
@@ -153,24 +153,23 @@ impl Labels {
     }
 
     /// Lays out tactical datablocks (individual tracks and kinematic groups) and bullseye labels.
-    #[allow(clippy::too_many_arguments)]
-    pub fn prepare_world(
-        &mut self,
-        world: &World,
-        picture: &DisplayPicture,
-        camera: &Camera,
-        bullseye_grid: Option<&BullseyeGrid>,
-        layers: &Layers,
-        radar: &Radar,
-        labels_cfg: &LabelsConfig,
-        controller: &Controller,
-        mag_var_deg: f64,
-        hovered: Option<PickTarget>,
-        selected_ids: &[ObjectId],
-        overrides: &ContactOverrides,
-        scale_factor: f64,
-        sim_moving: bool,
-    ) {
+    pub(super) fn prepare_world(&mut self, world: &World, ctx: &WorldRenderContext<'_>) {
+        let WorldRenderContext {
+            picture,
+            camera,
+            bullseye_grid,
+            layers,
+            radar,
+            labels: labels_cfg,
+            controller,
+            mag_var_deg,
+            hovered,
+            selected_ids,
+            overrides,
+            scale_factor,
+            sim_moving,
+            ..
+        } = *ctx;
         if self.cached_labels_cfg.as_ref() != Some(labels_cfg) {
             self.compiled_labels = CompiledLabelSet::compile(labels_cfg);
             self.cached_labels_cfg = Some(labels_cfg.clone());

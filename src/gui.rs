@@ -215,10 +215,8 @@ pub struct Status<'a> {
     pub borderless: bool,
 }
 
-pub struct Gui {
-    ctx: egui::Context,
-    winit: egui_winit::State,
-    scale_override: Option<f64>,
+#[derive(Default)]
+struct Windows {
     settings: settings::Settings,
     track_info: track_info::TrackInfo,
     track_labels: track_labels::TrackLabelsWindow,
@@ -226,6 +224,13 @@ pub struct Gui {
     custom_map: custom_map::CustomMapDialog,
     notepad: notepad::NotepadWindow,
     coalition: coalition::CoalitionWindow,
+}
+
+pub struct Gui {
+    ctx: egui::Context,
+    winit: egui_winit::State,
+    scale_override: Option<f64>,
+    windows: Windows,
     contact_menu: contact_menu::ContactMenu,
     alerts: alerts::Alerts,
     /// Dismissible notice (e.g. failed recording load) shown below the menu bar.
@@ -254,13 +259,7 @@ impl Gui {
             ctx,
             winit,
             scale_override,
-            settings: settings::Settings::default(),
-            track_info: track_info::TrackInfo::default(),
-            track_labels: track_labels::TrackLabelsWindow::default(),
-            server: server::ServerWindow::default(),
-            custom_map: custom_map::CustomMapDialog::default(),
-            notepad: notepad::NotepadWindow::default(),
-            coalition: coalition::CoalitionWindow::default(),
+            windows: Windows::default(),
             contact_menu: contact_menu::ContactMenu::default(),
             alerts: alerts::Alerts::default(),
             notice: None,
@@ -294,7 +293,7 @@ impl Gui {
     }
 
     pub fn open_track_info(&mut self) {
-        self.track_info.open = true;
+        self.windows.track_info.open = true;
     }
 
     pub fn open_contact_menu(&mut self, target: ContextTarget) {
@@ -302,26 +301,26 @@ impl Gui {
     }
 
     pub fn toggle_settings(&mut self) {
-        self.settings.open = !self.settings.open;
+        self.windows.settings.open = !self.windows.settings.open;
     }
 
     pub fn toggle_notepad(&mut self) {
-        self.notepad.open = !self.notepad.open;
+        self.windows.notepad.open = !self.windows.notepad.open;
     }
 
     pub fn toggle_label_editor(&mut self) {
-        self.track_labels.open = !self.track_labels.open;
+        self.windows.track_labels.open = !self.windows.track_labels.open;
     }
 
     /// Opens the Custom Map dialog pre-populated with a picked or drag-and-dropped image file.
     pub fn set_picked_map_path(&mut self, path: &Path, overrides: &BTreeMap<String, MapInfo>) {
-        self.custom_map.set_picked_path(path, overrides);
+        self.windows.custom_map.set_picked_path(path, overrides);
     }
 
     /// Displays an error from saving or validating settings.
     pub fn show_problem(&mut self, problem: String) {
-        self.settings.problem = Some(problem);
-        self.settings.open = true;
+        self.windows.settings.problem = Some(problem);
+        self.windows.settings.open = true;
     }
 
     /// Displays a non-blocking error banner (e.g. when a recording can't be opened).
@@ -333,41 +332,24 @@ impl Gui {
     pub fn frame(&mut self, window: &Window, status: &Status) -> (GuiFrame, Vec<Command>) {
         let mut commands = Vec::new();
         let input = self.winit.take_egui_input(window);
-        let settings = &mut self.settings;
-        let track_info = &mut self.track_info;
-        let track_labels = &mut self.track_labels;
-        let server = &mut self.server;
-        let custom_map = &mut self.custom_map;
-        let notepad = &mut self.notepad;
-        let coalition = &mut self.coalition;
+        let windows = &mut self.windows;
         let contact_menu = &mut self.contact_menu;
         let alerts = &mut self.alerts;
         let notice = &mut self.notice;
         let output = self.ctx.run_ui(input, |ui| {
-            menu_bar(
-                ui,
-                status,
-                settings,
-                track_info,
-                track_labels,
-                server,
-                custom_map,
-                notepad,
-                coalition,
-                &mut commands,
-            );
+            menu_bar(ui, status, windows, &mut commands);
             notice_bar(ui, notice);
-            playback::show(ui, status, server, &mut commands);
+            playback::show(ui, status, &mut windows.server, &mut commands);
             hud::show(ui, status, &mut commands);
             alerts.show(ui, status, &mut commands);
-            track_info.show(ui, status, contact_menu, &mut commands);
-            track_labels.show(ui, status, &mut commands);
-            server.show(ui, status, &mut commands);
-            custom_map.show(ui, status, &mut commands);
-            notepad.show(ui, status, &mut commands);
-            coalition.show(ui, status, &mut commands);
+            windows.track_info.show(ui, status, contact_menu, &mut commands);
+            windows.track_labels.show(ui, status, &mut commands);
+            windows.server.show(ui, status, &mut commands);
+            windows.custom_map.show(ui, status, &mut commands);
+            windows.notepad.show(ui, status, &mut commands);
+            windows.coalition.show(ui, status, &mut commands);
             contact_menu.show(ui, &mut commands);
-            settings.show(ui, status, &mut commands);
+            windows.settings.show(ui, status, &mut commands);
             handle_global_menu_shortcuts(ui.ctx(), status, &mut commands);
         });
         self.winit
@@ -424,45 +406,34 @@ fn handle_global_menu_shortcuts(ctx: &egui::Context, status: &Status, commands: 
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn menu_bar(
     ui: &mut egui::Ui,
     status: &Status,
-    settings: &mut settings::Settings,
-    track_info: &mut track_info::TrackInfo,
-    track_labels: &mut track_labels::TrackLabelsWindow,
-    server: &mut server::ServerWindow,
-    custom_map: &mut custom_map::CustomMapDialog,
-    notepad: &mut notepad::NotepadWindow,
-    coalition: &mut coalition::CoalitionWindow,
+    windows: &mut Windows,
     commands: &mut Vec<Command>,
 ) {
     egui::Panel::top("menu bar").show(ui, |ui| {
         menu::bar(ui, |ui| {
             menu::bar_menu(ui, "&File", |ui| {
-                file_menu(ui, status, server, custom_map, commands);
-            });
-            menu::bar_menu(ui, "&View", |ui| {
-                view_menu(
+                file_menu(
                     ui,
                     status,
-                    settings,
-                    track_info,
-                    track_labels,
-                    server,
-                    notepad,
-                    coalition,
+                    &mut windows.server,
+                    &mut windows.custom_map,
                     commands,
                 );
             });
+            menu::bar_menu(ui, "&View", |ui| {
+                view_menu(ui, status, windows, commands);
+            });
             menu::bar_menu(ui, "&Map", |ui| {
-                map_menu(ui, status, custom_map, commands);
+                map_menu(ui, status, &mut windows.custom_map, commands);
             });
             menu::bar_menu(ui, "&Layers", |ui| {
-                layers_menu(ui, status, track_labels, commands);
+                layers_menu(ui, status, &mut windows.track_labels, commands);
             });
             menu::bar_menu(ui, "&Controller", |ui| {
-                controller_menu(ui, status, coalition, commands);
+                controller_menu(ui, status, &mut windows.coalition, commands);
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.weak(concat!("v", env!("CARGO_PKG_VERSION")));
@@ -560,16 +531,10 @@ fn file_menu(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn view_menu(
     ui: &mut egui::Ui,
     status: &Status,
-    settings: &mut settings::Settings,
-    track_info: &mut track_info::TrackInfo,
-    track_labels: &mut track_labels::TrackLabelsWindow,
-    server: &mut server::ServerWindow,
-    notepad: &mut notepad::NotepadWindow,
-    coalition: &mut coalition::CoalitionWindow,
+    windows: &mut Windows,
     commands: &mut Vec<Command>,
 ) {
     let keys = &status.config.keys;
@@ -585,49 +550,49 @@ fn view_menu(
         ui.close();
     }
     ui.separator();
-    if menu::toggle_item(ui, server.open, "&Telemetry Server", "").clicked() {
-        server.open = !server.open;
+    if menu::toggle_item(ui, windows.server.open, "&Telemetry Server", "").clicked() {
+        windows.server.open = !windows.server.open;
         ui.close();
     }
-    if menu::toggle_item(ui, track_info.open, "Track &Information", "").clicked() {
-        track_info.open = !track_info.open;
+    if menu::toggle_item(ui, windows.track_info.open, "Track &Information", "").clicked() {
+        windows.track_info.open = !windows.track_info.open;
         ui.close();
     }
     if menu::toggle_item(
         ui,
-        track_labels.open,
+        windows.track_labels.open,
         "&Label Editor",
         &first_shortcut(&keys.toggle_label_editor),
     )
     .clicked()
     {
-        track_labels.open = !track_labels.open;
+        windows.track_labels.open = !windows.track_labels.open;
         ui.close();
     }
     if menu::toggle_item(
         ui,
-        notepad.open,
+        windows.notepad.open,
         "&GCI Scratchpad",
         &first_shortcut(&keys.toggle_notepad),
     )
     .clicked()
     {
-        notepad.open = !notepad.open;
+        windows.notepad.open = !windows.notepad.open;
         ui.close();
     }
-    if menu::toggle_item(ui, coalition.open, "&Coalition Relations", "").clicked() {
-        coalition.open = !coalition.open;
+    if menu::toggle_item(ui, windows.coalition.open, "&Coalition Relations", "").clicked() {
+        windows.coalition.open = !windows.coalition.open;
         ui.close();
     }
     if menu::toggle_item(
         ui,
-        settings.open,
+        windows.settings.open,
         "&Settings",
         &first_shortcut(&keys.toggle_settings),
     )
     .clicked()
     {
-        settings.open = !settings.open;
+        windows.settings.open = !windows.settings.open;
         ui.close();
     }
 }

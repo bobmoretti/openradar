@@ -130,14 +130,17 @@ impl Settings {
                         if name == "labels" {
                             ui.label("Edited visually in View -> Label Editor (L).");
                         } else {
+                            let mut edit_ctx = EditContext {
+                                root: &schema,
+                                special: &mut special,
+                                query: query.as_ref(),
+                            };
                             edit(
                                 ui,
-                                &schema,
+                                &mut edit_ctx,
                                 section,
                                 value,
                                 egui::Id::NULL.with(name),
-                                &mut special,
-                                query.as_ref(),
                                 &section_ctx,
                             );
                         }
@@ -429,44 +432,47 @@ fn map_picker(ui: &mut Ui, id: egui::Id, maps: &[MapEntry], value: &mut Value) -
     true
 }
 
+struct EditContext<'a, 's> {
+    root: &'a Value,
+    special: Special<'s>,
+    query: Option<&'a SearchQuery>,
+}
+
 /// Widgets for `value`, which `schema` describes. Objects recurse; everything else is one row.
-#[allow(clippy::too_many_arguments)]
 fn edit(
     ui: &mut Ui,
-    root: &Value,
+    ctx: &mut EditContext<'_, '_>,
     schema: &Value,
     value: &mut Value,
     id: egui::Id,
-    special: Special,
-    query: Option<&SearchQuery>,
     parent_ctx: &str,
 ) {
     let Some(members) = value.as_object_mut() else {
         return;
     };
     for (name, member) in members {
-        let member_schema = property(root, schema, name);
-        if let Some(q) = query
-            && !node_matches(root, member_schema, name, member, parent_ctx, q)
+        let member_schema = property(ctx.root, schema, name);
+        if let Some(q) = ctx.query
+            && !node_matches(ctx.root, member_schema, name, member, parent_ctx, q)
         {
             continue;
         }
         let id = id.with(name);
         if member.is_object() {
-            let child_ctx = node_context(root, member_schema, name, parent_ctx);
+            let child_ctx = node_context(ctx.root, member_schema, name, parent_ctx);
             let mut header = egui::CollapsingHeader::new(title(name)).id_salt(id);
-            if query.is_some() {
+            if ctx.query.is_some() {
                 header = header.id_salt(("settings_search_sub", id)).open(Some(true));
             }
             header.show(ui, |ui| {
-                if let Some(text) = description(root, member_schema) {
+                if let Some(text) = description(ctx.root, member_schema) {
                     ui.weak(text);
                 }
-                edit(ui, root, member_schema, member, id, special, query, &child_ctx);
+                edit(ui, ctx, member_schema, member, id, &child_ctx);
             });
             continue;
         }
-        let desc = description(root, member_schema);
+        let desc = description(ctx.root, member_schema);
         ui.horizontal(|ui| {
             let size = egui::vec2(LABEL_WIDTH, ui.spacing().interact_size.y);
             let layout = egui::Layout::left_to_right(egui::Align::Center);
@@ -477,11 +483,11 @@ fn edit(
                     label.on_hover_text(text);
                 }
             });
-            if !special(ui, id, member) {
-                leaf(ui, resolve(root, member_schema), member, id);
+            if !(ctx.special)(ui, id, member) {
+                leaf(ui, resolve(ctx.root, member_schema), member, id);
             }
         });
-        if query.is_some()
+        if ctx.query.is_some()
             && let Some(text) = desc
         {
             ui.label(egui::RichText::new(text).small().weak());

@@ -130,7 +130,6 @@ pub fn build_selected_inspect(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn build_context_target(
     world: &World,
     picture: &cluster::DisplayPicture,
@@ -207,71 +206,37 @@ pub fn member_row(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Per-frame scope inputs needed to build a contact or formation hover card and threat links.
+pub struct HoverCardContext<'a> {
+    pub world: &'a World,
+    pub picture: &'a cluster::DisplayPicture,
+    pub hostiles: &'a [threats::HostileGroup],
+    pub bullseye_world: Option<DVec2>,
+    pub mag_var_deg: f64,
+    pub camera: &'a view::Camera,
+    pub scale_factor: f64,
+    pub cursor_logical: [f32; 2],
+    pub radar: &'a config::Radar,
+    pub threats: &'a config::Threats,
+    pub controller: &'a config::Controller,
+    pub overrides: &'a tactical::ContactOverrides,
+}
+
 pub fn build_hover_card(
-    world: &World,
-    picture: &cluster::DisplayPicture,
     target: cluster::PickTarget,
-    hostiles: &[threats::HostileGroup],
-    bullseye_world: Option<DVec2>,
-    mag_var_deg: f64,
-    camera: &view::Camera,
-    scale_factor: f64,
-    cursor_logical: [f32; 2],
-    radar: &config::Radar,
-    threat_cfg: &config::Threats,
-    controller: &config::Controller,
-    overrides: &tactical::ContactOverrides,
+    ctx: &HoverCardContext<'_>,
 ) -> (Option<gui::HoverCard>, Option<gui::ThreatLinks>) {
     match target {
-        cluster::PickTarget::Group(idx) => build_group_hover_card(
-            world,
-            picture,
-            idx,
-            hostiles,
-            bullseye_world,
-            mag_var_deg,
-            camera,
-            scale_factor,
-            cursor_logical,
-            radar,
-            threat_cfg,
-            controller,
-            overrides,
-        ),
-        cluster::PickTarget::Track(id) => build_track_hover_card(
-            world,
-            id,
-            hostiles,
-            bullseye_world,
-            mag_var_deg,
-            camera,
-            scale_factor,
-            cursor_logical,
-            threat_cfg,
-            controller,
-            overrides,
-        ),
+        cluster::PickTarget::Group(idx) => build_group_hover_card(idx, ctx),
+        cluster::PickTarget::Track(id) => build_track_hover_card(id, ctx),
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build_group_hover_card(
-    world: &World,
-    picture: &cluster::DisplayPicture,
     idx: usize,
-    hostiles: &[threats::HostileGroup],
-    bullseye_world: Option<DVec2>,
-    mag_var_deg: f64,
-    camera: &view::Camera,
-    scale_factor: f64,
-    cursor_logical: [f32; 2],
-    radar: &config::Radar,
-    threat_cfg: &config::Threats,
-    controller: &config::Controller,
-    overrides: &tactical::ContactOverrides,
+    ctx: &HoverCardContext<'_>,
 ) -> (Option<gui::HoverCard>, Option<gui::ThreatLinks>) {
-    let Some(group) = picture.groups.get(idx) else {
+    let Some(group) = ctx.picture.groups.get(idx) else {
         return (None, None);
     };
     const MAX_PREVIEW: usize = 8;
@@ -279,23 +244,14 @@ fn build_group_hover_card(
         .members
         .iter()
         .take(MAX_PREVIEW)
-        .filter_map(|&id| member_row(world, id, radar, controller, overrides))
+        .filter_map(|&id| member_row(ctx.world, id, ctx.radar, ctx.controller, ctx.overrides))
         .collect();
     let overflow = group.members.len().saturating_sub(MAX_PREVIEW);
 
-    let (ref_world, callouts) = evaluate_group_threats(
-        world,
-        group,
-        hostiles,
-        bullseye_world,
-        mag_var_deg,
-        threat_cfg,
-        controller,
-        overrides,
-    );
-    let links = make_threat_links(camera, scale_factor, ref_world, &callouts);
+    let (ref_world, callouts) = evaluate_group_threats(group, ctx);
+    let links = make_threat_links(ctx.camera, ctx.scale_factor, ref_world, &callouts);
     let card = gui::HoverCard {
-        cursor_logical,
+        cursor_logical: ctx.cursor_logical,
         title: group_title(&group.kind),
         subtitle: None,
         members,
@@ -305,22 +261,15 @@ fn build_group_hover_card(
     (Some(card), links)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn evaluate_group_threats(
-    world: &World,
     group: &cluster::AirGroup,
-    hostiles: &[threats::HostileGroup],
-    bullseye_world: Option<DVec2>,
-    mag_var_deg: f64,
-    threat_cfg: &config::Threats,
-    controller: &config::Controller,
-    overrides: &tactical::ContactOverrides,
+    ctx: &HoverCardContext<'_>,
 ) -> ([f32; 2], Vec<threats::ThreatCallout>) {
-    if !threat_cfg.enabled || hostiles.is_empty() {
+    if !ctx.threats.enabled || ctx.hostiles.is_empty() {
         return (group.pos, Vec::new());
     }
-    let entities = world.entities();
-    let kinematics = world.display_kinematics();
+    let entities = ctx.world.entities();
+    let kinematics = ctx.world.display_kinematics();
     let visuals = entities.visual();
     let flights = entities.flight();
     let mut sum_pos = DVec2::ZERO;
@@ -331,7 +280,13 @@ fn evaluate_group_threats(
         let Some(row) = entities.row_of(id) else {
             continue;
         };
-        let aff = tactical::resolve_affiliation(world, id, visuals[row], controller, overrides);
+        let aff = tactical::resolve_affiliation(
+            ctx.world,
+            id,
+            visuals[row],
+            ctx.controller,
+            ctx.overrides,
+        );
         if aff == tactical::Affiliation::Hostile {
             continue;
         }
@@ -350,50 +305,44 @@ fn evaluate_group_threats(
     let n = ref_ids.len() as f64;
     let centroid = sum_pos / n;
     let callouts = threats::evaluate_threats(
-        centroid,
-        sum_vel / n,
-        sum_alt / ref_ids.len() as f32,
-        &ref_ids,
-        hostiles,
-        bullseye_world,
-        mag_var_deg,
-        threat_cfg,
+        &threats::ThreatReference {
+            pos: centroid,
+            vel_kt: sum_vel / n,
+            alt_m: sum_alt / ref_ids.len() as f32,
+            ids: &ref_ids,
+        },
+        &threats::ThreatContext {
+            hostiles: ctx.hostiles,
+            bullseye_world: ctx.bullseye_world,
+            mag_var_deg: ctx.mag_var_deg,
+            cfg: ctx.threats,
+        },
     );
     ([centroid.x as f32, centroid.y as f32], callouts)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build_track_hover_card(
-    world: &World,
     id: ObjectId,
-    hostiles: &[threats::HostileGroup],
-    bullseye_world: Option<DVec2>,
-    mag_var_deg: f64,
-    camera: &view::Camera,
-    scale_factor: f64,
-    cursor_logical: [f32; 2],
-    threat_cfg: &config::Threats,
-    controller: &config::Controller,
-    overrides: &tactical::ContactOverrides,
+    ctx: &HoverCardContext<'_>,
 ) -> (Option<gui::HoverCard>, Option<gui::ThreatLinks>) {
-    if !threat_cfg.enabled || hostiles.is_empty() {
+    if !ctx.threats.enabled || ctx.hostiles.is_empty() {
         return (None, None);
     }
-    let entities = world.entities();
+    let entities = ctx.world.entities();
     let Some(row) = entities.row_of(id) else {
         return (None, None);
     };
     let aff = tactical::resolve_affiliation(
-        world,
+        ctx.world,
         id,
         entities.visual()[row],
-        controller,
-        overrides,
+        ctx.controller,
+        ctx.overrides,
     );
     if aff == tactical::Affiliation::Hostile {
         return (None, None);
     }
-    let kin = world.display_kinematics()[row];
+    let kin = ctx.world.display_kinematics()[row];
     let flight = entities.flight()[row];
     let meta = entities.meta()[row];
     let ref_pos = DVec2::new(kin.pos[0] as f64, kin.pos[1] as f64);
@@ -402,29 +351,33 @@ fn build_track_hover_card(
     let ref_vel_kt = DVec2::new(s, c) * ref_tas_kt;
 
     let callouts = threats::evaluate_threats(
-        ref_pos,
-        ref_vel_kt,
-        kin.alt,
-        &[id],
-        hostiles,
-        bullseye_world,
-        mag_var_deg,
-        threat_cfg,
+        &threats::ThreatReference {
+            pos: ref_pos,
+            vel_kt: ref_vel_kt,
+            alt_m: kin.alt,
+            ids: &[id],
+        },
+        &threats::ThreatContext {
+            hostiles: ctx.hostiles,
+            bullseye_world: ctx.bullseye_world,
+            mag_var_deg: ctx.mag_var_deg,
+            cfg: ctx.threats,
+        },
     );
     if callouts.is_empty() {
         return (None, None);
     }
 
-    let name = tactical::display_name_with(world, id, &meta, overrides);
+    let name = tactical::display_name_with(ctx.world, id, &meta, ctx.overrides);
     let title = if name.is_empty() {
         format!("{id}")
     } else {
         name
     };
     let subtitle = tactical::air_telemetry_line(&kin, &flight);
-    let links = make_threat_links(camera, scale_factor, kin.pos, &callouts);
+    let links = make_threat_links(ctx.camera, ctx.scale_factor, kin.pos, &callouts);
     let card = gui::HoverCard {
-        cursor_logical,
+        cursor_logical: ctx.cursor_logical,
         title,
         subtitle,
         members: Vec::new(),

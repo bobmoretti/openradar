@@ -4,12 +4,12 @@ use bytemuck::{Pod, Zeroable};
 use glam::DVec2;
 use etch_gpu::ash::vk;
 use etch_gpu::{Blend, GpuSlice, Pass, PipelineDesc, PipelineHandle, VulkanCore, shader};
-use orng_world::{ObjectId, World};
+use orng_world::World;
 
-use crate::cluster::{DisplayPicture, GroupKind, PickTarget};
-use crate::config::{Controller, Radar};
-use crate::tactical::{self, Category, ContactOverrides};
-use crate::view::Camera;
+use super::WorldRenderContext;
+use crate::cluster::{GroupKind, PickTarget};
+use crate::config::Radar;
+use crate::tactical::{self, Category};
 
 const FLAG_AIR_DEFENSE: u32 = 1 << 6;
 const FLAG_HOVERED: u32 = 1 << 7;
@@ -81,20 +81,18 @@ impl Markers {
     }
 
     /// Draws visible individual entity symbols and stacked kinematic formation clusters.
-    #[allow(clippy::too_many_arguments)]
-    pub fn draw(
-        &mut self,
-        pass: &mut Pass,
-        world: &World,
-        picture: &DisplayPicture,
-        camera: &Camera,
-        radar: &Radar,
-        controller: &Controller,
-        overrides: &ContactOverrides,
-        scale_factor: f64,
-        hovered: Option<PickTarget>,
-        selected_ids: &[ObjectId],
-    ) {
+    pub(super) fn draw(&mut self, pass: &mut Pass, world: &World, ctx: &WorldRenderContext<'_>) {
+        let WorldRenderContext {
+            picture,
+            camera,
+            radar,
+            controller,
+            overrides,
+            scale_factor,
+            hovered,
+            selected_ids,
+            ..
+        } = *ctx;
         let entities = world.entities();
         if entities.is_empty() {
             return;

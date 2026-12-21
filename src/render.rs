@@ -29,6 +29,24 @@ use crate::config::{
 use crate::tactical::{self, Category, ContactOverrides};
 use crate::view::Camera;
 
+/// Shared per-frame inputs for tactical overlays, markers, and world labels.
+struct WorldRenderContext<'a> {
+    pub picture: &'a DisplayPicture,
+    pub camera: &'a Camera,
+    pub bullseye_grid: Option<&'a BullseyeGrid>,
+    pub layers: &'a Layers,
+    pub radar: &'a Radar,
+    pub labels: &'a LabelsConfig,
+    pub trails: &'a Trails,
+    pub controller: &'a Controller,
+    pub overrides: &'a ContactOverrides,
+    pub mag_var_deg: f64,
+    pub scale_factor: f64,
+    pub sim_moving: bool,
+    pub hovered: Option<PickTarget>,
+    pub selected_ids: &'a [ObjectId],
+}
+
 /// Content to render in one frame.
 pub struct FrameView<'a> {
     /// Theater map texture, screen rectangle, and opacity (`0..=1`).
@@ -212,38 +230,24 @@ impl Renderer {
             } else {
                 None
             };
-            build_tactical_overlays(
-                world,
+            let ctx = WorldRenderContext {
                 picture,
                 camera,
-                bullseye_grid.as_ref(),
-                &view.layers,
-                &view.radar,
-                &view.trails,
-                view.controller,
-                view.overrides,
-                view.hovered,
-                view.selected_ids,
-                view.scale_factor,
-                circle_buf,
-                line_buf,
-            );
-            labels.prepare_world(
-                world,
-                picture,
-                camera,
-                bullseye_grid.as_ref(),
-                &view.layers,
-                &view.radar,
-                view.labels,
-                view.controller,
-                view.mag_var_deg,
-                view.hovered,
-                view.selected_ids,
-                view.overrides,
-                view.scale_factor,
-                view.sim_moving,
-            );
+                bullseye_grid: bullseye_grid.as_ref(),
+                layers: &view.layers,
+                radar: &view.radar,
+                labels: view.labels,
+                trails: &view.trails,
+                controller: view.controller,
+                overrides: view.overrides,
+                mag_var_deg: view.mag_var_deg,
+                scale_factor: view.scale_factor,
+                sim_moving: view.sim_moving,
+                hovered: view.hovered,
+                selected_ids: view.selected_ids,
+            };
+            build_tactical_overlays(world, &ctx, circle_buf, line_buf);
+            labels.prepare_world(world, &ctx);
         }
 
         if let Some((start, end)) = view.braa_ruler {
@@ -266,18 +270,23 @@ impl Renderer {
             circles.draw(pass, circle_buf, &view.camera);
             lines.draw(pass, line_buf, &view.camera, view.time_s);
             if let Some((world, picture, camera)) = &view.entities {
-                markers.draw(
-                    pass,
-                    world,
+                let ctx = WorldRenderContext {
                     picture,
                     camera,
-                    &view.radar,
-                    view.controller,
-                    view.overrides,
-                    view.scale_factor,
-                    view.hovered,
-                    view.selected_ids,
-                );
+                    bullseye_grid: None,
+                    layers: &view.layers,
+                    radar: &view.radar,
+                    labels: view.labels,
+                    trails: &view.trails,
+                    controller: view.controller,
+                    overrides: view.overrides,
+                    mag_var_deg: view.mag_var_deg,
+                    scale_factor: view.scale_factor,
+                    sim_moving: view.sim_moving,
+                    hovered: view.hovered,
+                    selected_ids: view.selected_ids,
+                };
+                markers.draw(pass, world, &ctx);
             }
             labels.draw(pass);
             if let Some(frame) = &view.gui {
@@ -359,23 +368,22 @@ fn build_annotations(
 }
 
 /// Populates bullseye grid, track history trails, radar lock lines, and airborne velocity vectors.
-#[allow(clippy::too_many_arguments)]
 fn build_tactical_overlays(
     world: &mut World,
-    picture: &DisplayPicture,
-    camera: &Camera,
-    bullseye_grid: Option<&BullseyeGrid>,
-    layers: &Layers,
-    radar: &Radar,
-    trails: &Trails,
-    controller: &Controller,
-    overrides: &ContactOverrides,
-    hovered: Option<PickTarget>,
-    selected_ids: &[ObjectId],
-    scale_factor: f64,
+    ctx: &WorldRenderContext<'_>,
     circles: &mut Vec<CircleInstance>,
     lines: &mut Vec<LineInstance>,
 ) {
+    let WorldRenderContext {
+        picture,
+        bullseye_grid,
+        layers,
+        radar,
+        controller,
+        overrides,
+        scale_factor,
+        ..
+    } = *ctx;
     let px = scale_factor as f32;
 
     // 1. Dynamic bullseye range rings and magnetic radial spokes.
@@ -385,20 +393,7 @@ fn build_tactical_overlays(
 
     // 1b. Historical flight trails (fading polyline or timed radar breadcrumb dots).
     if layers.trails {
-        emit_track_trails(
-            world,
-            picture,
-            camera,
-            radar,
-            trails,
-            controller,
-            overrides,
-            hovered,
-            selected_ids,
-            scale_factor,
-            circles,
-            lines,
-        );
+        emit_track_trails(world, ctx, circles, lines);
     }
 
     // 2. Radar lock lines (animated pulse routed cleanly through displayed cluster positions).
@@ -509,21 +504,24 @@ fn build_tactical_overlays(
 }
 
 /// Emits fading line or timed radar breadcrumb trails behind eligible airborne/missile contacts.
-#[allow(clippy::too_many_arguments)]
 fn emit_track_trails(
     world: &World,
-    picture: &DisplayPicture,
-    camera: &Camera,
-    radar: &Radar,
-    trails: &Trails,
-    controller: &Controller,
-    overrides: &ContactOverrides,
-    hovered: Option<PickTarget>,
-    selected_ids: &[ObjectId],
-    scale_factor: f64,
+    ctx: &WorldRenderContext<'_>,
     circles: &mut Vec<CircleInstance>,
     lines: &mut Vec<LineInstance>,
 ) {
+    let WorldRenderContext {
+        picture,
+        camera,
+        radar,
+        trails,
+        controller,
+        overrides,
+        hovered,
+        selected_ids,
+        scale_factor,
+        ..
+    } = *ctx;
     let now = world.display_time();
     if !now.is_finite() {
         return;

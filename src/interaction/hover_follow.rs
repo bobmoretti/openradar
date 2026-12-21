@@ -409,16 +409,20 @@ mod tests {
             clustering: false,
             ..Default::default()
         };
-        clusters.build(
+        let radar = Radar::default();
+        let cfg = Clustering::default();
+        let controller = Controller::default();
+        let overrides = ContactOverrides::default();
+        clusters.build(&crate::cluster::ClusterContext {
             world,
             camera,
-            &layers,
-            &Radar::default(),
-            &Clustering::default(),
-            &Controller::default(),
-            &ContactOverrides::default(),
-            1.0,
-        )
+            layers: &layers,
+            radar: &radar,
+            cfg: &cfg,
+            controller: &controller,
+            overrides: &overrides,
+            scale_factor: 1.0,
+        })
     }
 
     fn camera_at(center_x: f64, center_y: f64) -> Camera {

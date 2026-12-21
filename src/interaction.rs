@@ -13,6 +13,18 @@ pub use self::hover_follow::HoverContext;
 use self::hover_follow::{HoverFollowTracker, PICK_RADIUS_LOGICAL_PX};
 use crate::{cluster, config, gui, scope_view, tactical, view};
 
+/// Scope inputs needed to detect right-click vs. pan and open a contact context menu.
+pub struct RightClickContext<'a> {
+    pub ui_consumed: bool,
+    pub drag_threshold: f64,
+    pub scale_factor: f64,
+    pub view: &'a view::Controller,
+    pub world: Option<&'a World>,
+    pub picture: &'a cluster::DisplayPicture,
+    pub config: &'a config::Config,
+    pub overrides: &'a tactical::ContactOverrides,
+}
+
 #[derive(Default)]
 pub struct ScopeInteraction {
     /// Contact or cluster currently under the cursor.
@@ -174,33 +186,25 @@ impl ScopeInteraction {
     }
 
     /// Handles right-button click-vs-pan detection to trigger the per-contact context menu.
-    #[allow(clippy::too_many_arguments)]
     pub fn handle_right_event(
         &mut self,
         event: &WindowEvent,
-        ui_consumed: bool,
-        drag_threshold: f64,
-        scale_factor: f64,
-        view: &view::Controller,
-        world: Option<&World>,
-        picture: &cluster::DisplayPicture,
-        config: &config::Config,
-        overrides: &tactical::ContactOverrides,
+        ctx: &RightClickContext<'_>,
     ) -> Option<gui::ContextTarget> {
         match event {
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button: MouseButton::Right,
                 ..
-            } if !ui_consumed => {
-                self.right_press = view.cursor();
+            } if !ctx.ui_consumed => {
+                self.right_press = ctx.view.cursor();
                 self.right_dragged = false;
                 None
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let start_px = self.right_press?;
                 let cur = DVec2::new(position.x, position.y);
-                if cur.distance(start_px) >= drag_threshold {
+                if cur.distance(start_px) >= ctx.drag_threshold {
                     self.right_dragged = true;
                 }
                 None
@@ -209,15 +213,7 @@ impl ScopeInteraction {
                 state: ElementState::Released,
                 button: MouseButton::Right,
                 ..
-            } => self.finish_right_release(
-                ui_consumed,
-                scale_factor,
-                view,
-                world,
-                picture,
-                config,
-                overrides,
-            ),
+            } => self.finish_right_release(ctx),
             WindowEvent::Focused(false) => {
                 self.right_press = None;
                 self.right_dragged = false;
@@ -227,44 +223,34 @@ impl ScopeInteraction {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn finish_right_release(
-        &mut self,
-        ui_consumed: bool,
-        scale_factor: f64,
-        view: &view::Controller,
-        world: Option<&World>,
-        picture: &cluster::DisplayPicture,
-        config: &config::Config,
-        overrides: &tactical::ContactOverrides,
-    ) -> Option<gui::ContextTarget> {
+    fn finish_right_release(&mut self, ctx: &RightClickContext<'_>) -> Option<gui::ContextTarget> {
         let press_px = self.right_press.take()?;
         let was_drag = std::mem::take(&mut self.right_dragged);
-        if was_drag || ui_consumed {
+        if was_drag || ctx.ui_consumed {
             return None;
         }
-        let world = world?;
-        let cursor_px = view.cursor().unwrap_or(press_px);
+        let world = ctx.world?;
+        let cursor_px = ctx.view.cursor().unwrap_or(press_px);
         let pos_logical = [
-            (cursor_px.x / scale_factor) as f32,
-            (cursor_px.y / scale_factor) as f32,
+            (cursor_px.x / ctx.scale_factor) as f32,
+            (cursor_px.y / ctx.scale_factor) as f32,
         ];
         let target = self.hovered.or_else(|| {
-            picture.pick_nearest(
+            ctx.picture.pick_nearest(
                 world,
-                view.camera(),
+                ctx.view.camera(),
                 cursor_px,
-                PICK_RADIUS_LOGICAL_PX * scale_factor,
+                PICK_RADIUS_LOGICAL_PX * ctx.scale_factor,
             )
         })?;
         scope_view::build_context_target(
             world,
-            picture,
+            ctx.picture,
             target,
             pos_logical,
-            &config.radar,
-            &config.controller,
-            overrides,
+            &ctx.config.radar,
+            &ctx.config.controller,
+            ctx.overrides,
         )
     }
 }
