@@ -19,7 +19,7 @@ pub use schema::{
     RadarColors, Server, Text, TextScale, Threats, Trails,
 };
 pub use types::{
-    AlertBeacons, BullseyeLabelMode, BullseyePointer, Color, ColorMode, IconSet, KeyChord,
-    MouseButton, NorthMode, TrailScope, TrailStyle, Vsync,
+    AlertBeacons, BullseyeLabelMode, BullseyePointer, Color, ColorMode, HoverFollow, IconSet,
+    KeyChord, MouseButton, NorthMode, TrailScope, TrailStyle, Vsync,
 };
 pub use watch::watch;

@@ -26,7 +26,7 @@ use winit::window::Window;
 use crate::cluster::AffiliationCounts;
 use crate::config::{
     AlertBeacons, BullseyeLabelMode, BullseyePointer, Color, ColorMode, Config, Controller,
-    IconSet, MapInfo, Server, TrailScope, TrailStyle,
+    HoverFollow, IconSet, MapInfo, Server, TrailScope, TrailStyle,
 };
 use crate::render::GuiFrame;
 use crate::tactical::{self, Affiliation, TrackSnapshot};
@@ -713,6 +713,7 @@ fn layers_menu(
     let mut radar = status.config.radar;
     let mut trails = status.config.trails;
     let mut threats = status.config.threats;
+    let mut mouse = status.config.mouse.clone();
     let mut changed = false;
 
     changed |= menu::checkbox(ui, &mut layers.fixed_wing, "&Fixed Wing").changed();
@@ -814,6 +815,13 @@ fn layers_menu(
     .changed();
     ui.separator();
     changed |= menu::checkbox(ui, &mut threats.enabled, "&Hover Threat Callouts").changed();
+    menu::submenu_indented(ui, "Hover Follo&w", |ui| {
+        for mode in HoverFollow::ALL {
+            if menu::radio(ui, &mut mouse.hover_follow, mode, mode.label()).changed() {
+                changed = true;
+            }
+        }
+    });
     changed |=
         menu::checkbox(ui, &mut threats.show_map_links, "Threat Map Links && Badges").changed();
     changed |= menu::checkbox(ui, &mut threats.show_bullseye, "Threat Bullseye Column").changed();
@@ -840,6 +848,7 @@ fn layers_menu(
     next.radar = radar;
     next.trails = trails;
     next.threats = threats;
+    next.mouse = mouse;
     commands.push(Command::SetConfig(Box::new(next)));
 }
 

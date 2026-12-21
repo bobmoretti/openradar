@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 use winit::keyboard::{KeyCode, ModifiersState};
 
 use super::types::{
-    AlertBeacons, BullseyeLabelMode, BullseyePointer, Color, ColorMode, IconSet, KeyChord,
-    MouseButton, NorthMode, TrailScope, TrailStyle, Vsync,
+    AlertBeacons, BullseyeLabelMode, BullseyePointer, Color, ColorMode, HoverFollow, IconSet,
+    KeyChord, MouseButton, NorthMode, TrailScope, TrailStyle, Vsync,
 };
 
 /// OpenRadar NG settings.
@@ -1235,12 +1235,16 @@ pub struct Mouse {
     /// Buttons that drag the map: "left", "right", "middle", "back", "forward".
     #[garde(skip)]
     pub pan_buttons: Vec<MouseButton>,
+    /// How hovering follows a moving contact: "off", "sticky", or "cursor".
+    #[garde(skip)]
+    pub hover_follow: HoverFollow,
 }
 
 impl Default for Mouse {
     fn default() -> Self {
         Self {
             pan_buttons: vec![MouseButton::Right, MouseButton::Middle],
+            hover_follow: HoverFollow::Off,
         }
     }
 }

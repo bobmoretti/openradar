@@ -1,10 +1,16 @@
 //! Radar scope pointer interaction: left-click track/group selection, left-drag BRAA ruler,
-//! and right-click (click-vs-drag) contact context menu triggering.
+//! sticky/cursor hover following, and right-click (click-vs-drag) contact context menu triggering.
+
+mod hover_follow;
 
 use glam::DVec2;
 use orng_world::{ObjectId, World};
+use winit::dpi::PhysicalPosition;
 use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::window::Window;
 
+pub use self::hover_follow::HoverContext;
+use self::hover_follow::{HoverFollowTracker, PICK_RADIUS_LOGICAL_PX};
 use crate::{cluster, config, gui, scope_view, tactical, view};
 
 #[derive(Default)]
@@ -13,6 +19,8 @@ pub struct ScopeInteraction {
     pub hovered: Option<cluster::PickTarget>,
     /// Selected track ID (len == 1) or group member IDs (len >= 2).
     pub selected: Vec<ObjectId>,
+    /// Sticky hover and OS cursor-following state.
+    hover_follow: HoverFollowTracker,
     /// Left-button press origin `(screen_px, world_m)` for click-to-select vs drag BRAA ruler.
     left_press: Option<(DVec2, DVec2)>,
     /// True once left-button movement exceeds drag threshold (active BRAA ruler).
@@ -27,10 +35,28 @@ impl ScopeInteraction {
     pub fn clear(&mut self) {
         self.hovered = None;
         self.selected.clear();
+        self.hover_follow.clear();
         self.left_press = None;
         self.ruler_active = false;
         self.right_press = None;
         self.right_dragged = false;
+    }
+
+    /// Feeds pointer/focus window events into the hover-follow tracker before per-frame picking.
+    pub fn handle_hover_event(&mut self, event: &WindowEvent, scale_factor: f64) {
+        self.hover_follow.on_window_event(event, scale_factor);
+    }
+
+    /// Updates `self.hovered` according to `ctx.mode` and applies any OS cursor warp on `window`.
+    pub fn update_hover(&mut self, window: &Window, ctx: HoverContext<'_>) {
+        let update = self.hover_follow.update(&ctx, window.has_focus());
+        self.hovered = update.hovered;
+        if let Some(warp_px) = update.warp_to {
+            let ok = window
+                .set_cursor_position(PhysicalPosition::new(warp_px.x, warp_px.y))
+                .is_ok();
+            self.hover_follow.record_warp_result(warp_px, ok);
+        }
     }
 
     pub fn select_track(&mut self, id: Option<ObjectId>) -> bool {
@@ -219,7 +245,12 @@ impl ScopeInteraction {
             (cursor_px.y / scale_factor) as f32,
         ];
         let target = self.hovered.or_else(|| {
-            picture.pick_nearest(world, view.camera(), cursor_px, 40.0 * scale_factor)
+            picture.pick_nearest(
+                world,
+                view.camera(),
+                cursor_px,
+                PICK_RADIUS_LOGICAL_PX * scale_factor,
+            )
         })?;
         scope_view::build_context_target(
             world,

@@ -247,6 +247,8 @@ seek_forward_large = ["Shift+BracketRight"]
 [mouse]
 # Buttons that drag the map: "left", "right", "middle", "back", "forward".
 pan_buttons = ["right", "middle"]
+# How hovering follows a moving contact: "off", "sticky", or "cursor".
+hover_follow = "cursor"
 
 # Map names and theater sizes, keyed by asset path.
 # Use for custom maps or to override built-in metadata. For example:

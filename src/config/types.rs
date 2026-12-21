@@ -350,6 +350,31 @@ impl IconSet {
     }
 }
 
+/// How hovering a moving contact behaves as the contact moves across the scope.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HoverFollow {
+    /// Standard fixed-radius picking; hover drops once the contact leaves the pick radius.
+    #[default]
+    Off,
+    /// Keep the hovered contact latched while the mouse is still so labels and threat callouts follow it.
+    Sticky,
+    /// Move the OS cursor along with the hovered contact (falls back to `sticky` if cursor warp is unsupported).
+    Cursor,
+}
+
+impl HoverFollow {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Sticky, Self::Cursor];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Sticky => "Sticky Hover",
+            Self::Cursor => "Follow with Cursor",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

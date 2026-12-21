@@ -739,12 +739,17 @@ impl App {
         let map_cursor = (!state.gui.wants_pointer())
             .then(|| state.view.cursor())
             .flatten();
-        state.interaction.hovered = match (world, map_cursor) {
-            (Some(world), Some(cursor)) => {
-                picture.pick_nearest(world, &camera, cursor, 40.0 * scale_factor)
-            }
-            _ => None,
-        };
+        state.interaction.update_hover(
+            &state.window,
+            interaction::HoverContext {
+                mode: self.config.mouse.hover_follow,
+                world,
+                picture: &picture,
+                camera: &camera,
+                cursor: map_cursor,
+                scale_factor,
+            },
+        );
         let braa_ruler = state
             .interaction
             .active_braa_ruler(&camera, state.view.cursor());
@@ -1163,6 +1168,9 @@ impl ApplicationHandler<UserEvent> for App {
         }
 
         let Some(state) = &mut self.state else { return };
+        state
+            .interaction
+            .handle_hover_event(&event, state.scale_factor());
         let left_is_pan = self
             .config
             .mouse
