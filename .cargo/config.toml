@@ -1,7 +1,9 @@
-# Optional untracked local overrides (e.g. local `[patch]` entries for `etch`).
-include = [{ path = "config.local.toml", optional = true }]
+# Opt-in local overrides (e.g. local `[patch]` for `etch` + `target/Cargo.lock`) live in
+# the gitignored `.cargo/config.local.toml` and are enabled explicitly via:
+#   cargo local <command>   (alias for `cargo --config .cargo/config.local.toml <command>`)
 
 [alias]
 xtask = "run --package xtask --"
 replay = "run --package replay --"
 trtt-server = "run --package trtt-server --"
+local = ["--config", ".cargo/config.local.toml"]
